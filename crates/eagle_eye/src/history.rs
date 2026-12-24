@@ -1,0 +1,486 @@
+//! Recorded samples and the time axis that charts share.
+
+use std::{
+    collections::VecDeque,
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use eagle_eye_metrics::{ProcessSample, Snapshot};
+
+/// The number of samples to keep: one hour at one sample per second.
+const CAPACITY: usize = 3_600;
+
+/// The number of processes to keep per measurement in a past snapshot.
+///
+/// A full process list for every second of an hour would take more than
+/// 100 MB. The busiest processes answer the question "what caused this?".
+const RECORDED_PER_MEASUREMENT: usize = 12;
+
+/// The largest number of series in one chart.
+pub const MAX_SERIES: usize = 3;
+
+/// A sample gap longer than this many typical intervals breaks the chart line,
+/// for example after the Mac wakes from sleep.
+const GAP_FACTOR: i64 = 4;
+
+/// Milliseconds since the Unix epoch.
+pub type Millis = i64;
+
+/// Converts a system time into chart time.
+pub fn millis(time: SystemTime) -> Millis {
+    time.duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis() as Millis)
+}
+
+/// Converts chart time into a system time.
+pub fn system_time(time: Millis) -> SystemTime {
+    UNIX_EPOCH + Duration::from_millis(time.max(0).unsigned_abs())
+}
+
+/// One plotted measurement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(usize)]
+pub enum Series {
+    CpuUser,
+    CpuSystem,
+    MemoryApp,
+    MemoryWired,
+    MemoryCompressed,
+    Gpu,
+    GpuRenderer,
+    GpuTiler,
+    NetworkReceive,
+    NetworkSend,
+    DiskRead,
+    DiskWrite,
+    PowerCpu,
+    PowerGpu,
+    PowerNeuralEngine,
+    ChipTemperature,
+}
+
+impl Series {
+    const COUNT: usize = Self::ChipTemperature as usize + 1;
+
+    const ALL: [Self; Self::COUNT] = [
+        Self::CpuUser,
+        Self::CpuSystem,
+        Self::MemoryApp,
+        Self::MemoryWired,
+        Self::MemoryCompressed,
+        Self::Gpu,
+        Self::GpuRenderer,
+        Self::GpuTiler,
+        Self::NetworkReceive,
+        Self::NetworkSend,
+        Self::DiskRead,
+        Self::DiskWrite,
+        Self::PowerCpu,
+        Self::PowerGpu,
+        Self::PowerNeuralEngine,
+        Self::ChipTemperature,
+    ];
+
+    /// Reads the plotted value. An unavailable reading plots as zero.
+    pub fn value(self, snapshot: &Snapshot) -> f32 {
+        let memory = &snapshot.memory;
+        let memory_share = |bytes: u64| bytes as f32 / memory.total.max(1) as f32;
+        let gpu = snapshot.gpu.unwrap_or_default();
+        let power = &snapshot.power;
+        match self {
+            Self::CpuUser => snapshot.cpu.total.user,
+            Self::CpuSystem => snapshot.cpu.total.system,
+            Self::MemoryApp => memory_share(memory.app),
+            Self::MemoryWired => memory_share(memory.wired),
+            Self::MemoryCompressed => memory_share(memory.compressed),
+            Self::Gpu => gpu.device,
+            Self::GpuRenderer => gpu.renderer,
+            Self::GpuTiler => gpu.tiler,
+            Self::NetworkReceive => snapshot.network.receive_rate as f32,
+            Self::NetworkSend => snapshot.network.send_rate as f32,
+            Self::DiskRead => snapshot.disk.read_rate as f32,
+            Self::DiskWrite => snapshot.disk.write_rate as f32,
+            Self::PowerCpu => power.cpu.unwrap_or(0.0),
+            Self::PowerGpu => power.gpu.unwrap_or(0.0),
+            Self::PowerNeuralEngine => power.neural_engine.unwrap_or(0.0),
+            Self::ChipTemperature => power.chip_celsius.unwrap_or(0.0),
+        }
+    }
+}
+
+/// The part of the history that charts show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TimeWindow {
+    pub start: Millis,
+    pub end: Millis,
+}
+
+impl TimeWindow {
+    pub fn ending_at(end: Millis, length: Duration) -> Self {
+        Self {
+            start: end - length.as_millis() as Millis,
+            end,
+        }
+    }
+
+    /// Returns the horizontal position of `time`, where 0 is the left edge and
+    /// 1 is the right edge.
+    pub fn position(self, time: Millis) -> f32 {
+        (time - self.start) as f32 / (self.end - self.start).max(1) as f32
+    }
+
+    /// Returns the time at a horizontal position.
+    pub fn time_at(self, position: f32) -> Millis {
+        self.start + ((self.end - self.start) as f32 * position.clamp(0.0, 1.0)) as Millis
+    }
+
+    /// Returns the length of time that one chart point covers.
+    ///
+    /// Buckets start at multiples of their length, not at the window edge.
+    /// Points therefore keep their values while the window moves.
+    fn bucket(self, max_points: usize) -> Millis {
+        ((self.end - self.start) / max_points as Millis).max(1)
+    }
+}
+
+/// One horizontal position in a chart and the value of each series.
+///
+/// Values without a series are zero.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ChartPoint {
+    pub time: Millis,
+    pub values: [f32; MAX_SERIES],
+}
+
+impl ChartPoint {
+    pub fn total(&self) -> f32 {
+        self.values.iter().sum()
+    }
+}
+
+/// An unbroken chart line.
+pub type Segment = Vec<ChartPoint>;
+
+/// Recorded samples, oldest first.
+///
+/// Plotted values live in one column per series. Drawing a chart reads only the
+/// columns that it needs.
+#[derive(Debug, Default)]
+pub struct History {
+    times: VecDeque<Millis>,
+    columns: [VecDeque<f32>; Series::COUNT],
+    cores: Vec<VecDeque<f32>>,
+    snapshots: VecDeque<Arc<Snapshot>>,
+}
+
+impl History {
+    /// Appends the newest sample.
+    ///
+    /// The history keeps the full process list only for the newest sample. Times
+    /// must not decrease, because the lookups use binary search.
+    pub fn push(&mut self, snapshot: Arc<Snapshot>) {
+        debug_assert!(self.latest_time() <= Some(millis(snapshot.taken_at)));
+        if let Some(previous) = self.snapshots.back_mut() {
+            *previous = Arc::new(summarize(previous));
+        }
+        if self.times.len() == CAPACITY {
+            self.times.pop_front();
+            self.snapshots.pop_front();
+            for column in self.columns.iter_mut().chain(&mut self.cores) {
+                column.pop_front();
+            }
+        }
+
+        self.times.push_back(millis(snapshot.taken_at));
+        for series in Series::ALL {
+            self.columns[series as usize].push_back(series.value(&snapshot));
+        }
+        if self.cores.is_empty() {
+            self.cores
+                .resize_with(snapshot.cpu.cores.len(), VecDeque::new);
+        }
+        for (core, column) in self.cores.iter_mut().enumerate() {
+            let load = snapshot.cpu.cores.get(core).copied().unwrap_or_default();
+            column.push_back(load.busy());
+        }
+        self.snapshots.push_back(snapshot);
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.times.is_empty()
+    }
+
+    pub fn latest(&self) -> Option<&Arc<Snapshot>> {
+        self.snapshots.back()
+    }
+
+    pub fn oldest_time(&self) -> Option<Millis> {
+        self.times.front().copied()
+    }
+
+    pub fn latest_time(&self) -> Option<Millis> {
+        self.times.back().copied()
+    }
+
+    /// Returns the sample closest to `time`.
+    pub fn nearest(&self, time: Millis) -> Option<(Millis, &Arc<Snapshot>)> {
+        let after = self.times.partition_point(|&sampled| sampled < time);
+        let index = match (after.checked_sub(1), self.times.get(after)) {
+            (Some(before), Some(&next)) if time - self.times[before] <= next - time => before,
+            (Some(before), None) => before,
+            (_, Some(_)) => after,
+            (None, None) => return None,
+        };
+        Some((self.times[index], &self.snapshots[index]))
+    }
+
+    /// Returns the time of the sample that is `offset` samples away from
+    /// `time`. The result stays inside the history.
+    pub fn step(&self, time: Millis, offset: isize) -> Option<Millis> {
+        let index = self
+            .times
+            .partition_point(|&sampled| sampled < time)
+            .min(self.times.len().checked_sub(1)?);
+        let target = index
+            .saturating_add_signed(offset)
+            .min(self.times.len() - 1);
+        self.times.get(target).copied()
+    }
+
+    /// Returns chart points for up to [`MAX_SERIES`] series inside `window`.
+    ///
+    /// If several samples share one point, the sample with the largest total
+    /// represents them. Short peaks stay visible in long windows.
+    pub fn points(
+        &self,
+        series: impl IntoIterator<Item = Series>,
+        window: TimeWindow,
+        max_points: usize,
+    ) -> Vec<Segment> {
+        let mut columns = [None; MAX_SERIES];
+        for (column, series) in columns.iter_mut().zip(series) {
+            *column = Some(&self.columns[series as usize]);
+        }
+        self.segments(columns, window, max_points)
+    }
+
+    pub fn core_count(&self) -> usize {
+        self.cores.len()
+    }
+
+    /// Returns the busy share of one processor core inside `window`.
+    pub fn core_points(&self, core: usize, window: TimeWindow, max_points: usize) -> Vec<Segment> {
+        let mut columns = [None; MAX_SERIES];
+        columns[0] = self.cores.get(core);
+        self.segments(columns, window, max_points)
+    }
+
+    fn segments(
+        &self,
+        columns: [Option<&VecDeque<f32>>; MAX_SERIES],
+        window: TimeWindow,
+        max_points: usize,
+    ) -> Vec<Segment> {
+        // One extra sample on the left lets the line reach the chart edge.
+        let first = self
+            .times
+            .partition_point(|&time| time < window.start)
+            .saturating_sub(1);
+        let last = self.times.partition_point(|&time| time <= window.end);
+        if first >= last {
+            return Vec::new();
+        }
+
+        let bucket = window.bucket(max_points);
+        let longest_step = (self.typical_interval(first, last) * GAP_FACTOR).max(bucket * 2);
+        let mut segments = Vec::new();
+        let mut segment = Segment::new();
+        for index in first..last {
+            let point = ChartPoint {
+                time: self.times[index],
+                values: columns.map(|column| column.map_or(0.0, |column| column[index])),
+            };
+            match segment.last_mut() {
+                Some(last) if last.time / bucket == point.time / bucket => {
+                    if point.total() > last.total() {
+                        last.values = point.values;
+                    }
+                }
+                Some(last) if point.time - last.time > longest_step => {
+                    segments.push(std::mem::take(&mut segment));
+                    segment.push(point);
+                }
+                _ => segment.push(point),
+            }
+        }
+        segments.push(segment);
+        segments
+    }
+
+    /// Returns the shortest interval between the last samples of a range.
+    ///
+    /// The minimum ignores gaps, such as the time that the Mac was asleep.
+    fn typical_interval(&self, first: usize, last: usize) -> Millis {
+        const INSPECTED: usize = 8;
+        let start = last.saturating_sub(INSPECTED).max(first);
+        (start + 1..last)
+            .map(|index| self.times[index] - self.times[index - 1])
+            .min()
+            .unwrap_or(1_000)
+            .max(1)
+    }
+}
+
+/// Copies a snapshot but keeps only the busiest processes.
+fn summarize(snapshot: &Snapshot) -> Snapshot {
+    Snapshot {
+        processes: busiest(&snapshot.processes),
+        cpu: snapshot.cpu.clone(),
+        network: snapshot.network.clone(),
+        disk: snapshot.disk.clone(),
+        power: snapshot.power.clone(),
+        ..*snapshot
+    }
+}
+
+fn busiest(processes: &[ProcessSample]) -> Vec<ProcessSample> {
+    if processes.len() <= RECORDED_PER_MEASUREMENT {
+        return processes.to_vec();
+    }
+    let measurements: [fn(&ProcessSample) -> f64; 5] = [
+        |process| {
+            process
+                .usage
+                .map_or(0.0, |usage| f64::from(usage.cpu_percent))
+        },
+        |process| process.usage.map_or(0.0, |usage| usage.memory as f64),
+        |process| process.usage.map_or(0.0, |usage| usage.disk_rate()),
+        |process| process.usage.map_or(0.0, |usage| f64::from(usage.watts)),
+        |process| f64::from(process.gpu),
+    ];
+    let mut order: Vec<usize> = (0..processes.len()).collect();
+    let mut selected: Vec<usize> =
+        Vec::with_capacity(measurements.len() * RECORDED_PER_MEASUREMENT);
+    for measure in measurements {
+        order.select_nth_unstable_by(RECORDED_PER_MEASUREMENT, |&a, &b| {
+            measure(&processes[b]).total_cmp(&measure(&processes[a]))
+        });
+        selected.extend(
+            order[..RECORDED_PER_MEASUREMENT]
+                .iter()
+                .filter(|&&index| measure(&processes[index]) > 0.0),
+        );
+    }
+    selected.sort_unstable();
+    selected.dedup();
+    selected
+        .into_iter()
+        .map(|index| processes[index].clone())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fixtures;
+
+    fn history(times: &[Millis], user: impl Fn(usize) -> f32) -> History {
+        let mut history = History::default();
+        for (index, &time) in times.iter().enumerate() {
+            let mut snapshot = fixtures::snapshot(index as u64);
+            snapshot.taken_at = system_time(time);
+            snapshot.cpu.total.user = user(index);
+            snapshot.cpu.total.system = 0.0;
+            history.push(Arc::new(snapshot));
+        }
+        history
+    }
+
+    #[test]
+    fn finds_the_nearest_sample() {
+        let history = history(&[1_000, 2_000, 5_000], |_| 0.0);
+        assert_eq!(history.nearest(0).unwrap().0, 1_000);
+        assert_eq!(history.nearest(1_400).unwrap().0, 1_000);
+        assert_eq!(history.nearest(1_600).unwrap().0, 2_000);
+        assert_eq!(history.nearest(9_000).unwrap().0, 5_000);
+        assert!(History::default().nearest(0).is_none());
+    }
+
+    #[test]
+    fn steps_stay_inside_the_history() {
+        let history = history(&[1_000, 2_000, 3_000], |_| 0.0);
+        assert_eq!(history.step(2_000, -1), Some(1_000));
+        assert_eq!(history.step(1_000, -1), Some(1_000));
+        assert_eq!(history.step(3_000, 5), Some(3_000));
+        assert_eq!(History::default().step(0, 1), None);
+    }
+
+    #[test]
+    fn drops_the_oldest_sample_at_capacity() {
+        let times: Vec<_> = (0..CAPACITY as Millis + 5).map(|n| n * 1_000).collect();
+        let history = history(&times, |_| 0.0);
+        assert_eq!(history.times.len(), CAPACITY);
+        assert_eq!(history.oldest_time(), Some(5_000));
+        assert!(
+            history
+                .columns
+                .iter()
+                .all(|column| column.len() == CAPACITY)
+        );
+        assert!(history.cores.iter().all(|column| column.len() == CAPACITY));
+    }
+
+    #[test]
+    fn keeps_peaks_when_samples_share_a_point() {
+        let times: Vec<_> = (0..3_600).map(|n| n * 1_000).collect();
+        let history = history(&times, |index| if index == 1_801 { 0.9 } else { 0.1 });
+        let window = TimeWindow::ending_at(3_599_000, Duration::from_secs(3_600));
+        let segments = history.points([Series::CpuUser], window, 450);
+        assert_eq!(segments.len(), 1);
+        assert!(segments[0].len() <= 451);
+        assert!(segments[0].iter().any(|point| point.values[0] == 0.9));
+    }
+
+    #[test]
+    fn breaks_the_line_at_a_gap() {
+        let history = history(&[1_000, 2_000, 3_000, 60_000, 61_000], |_| 0.5);
+        let window = TimeWindow::ending_at(61_000, Duration::from_secs(60));
+        let segments = history.points([Series::CpuUser], window, 450);
+        assert_eq!(segments.len(), 2);
+        assert_eq!(segments[1][0].time, 60_000);
+    }
+
+    #[test]
+    fn keeps_the_full_process_list_only_for_the_newest_sample() {
+        let history = history(&[1_000, 2_000], |_| 0.0);
+        let full = fixtures::snapshot(0).processes.len();
+        assert!(full > RECORDED_PER_MEASUREMENT * 2);
+        assert_eq!(history.latest().unwrap().processes.len(), full);
+        assert!(history.nearest(1_000).unwrap().1.processes.len() < full);
+    }
+
+    #[test]
+    fn records_the_busiest_process_of_each_measurement() {
+        let processes = fixtures::snapshot(0).processes;
+        let recorded = busiest(&processes);
+        let by = |measure: fn(&ProcessSample) -> f64| {
+            processes
+                .iter()
+                .max_by(|a, b| measure(a).total_cmp(&measure(b)))
+                .unwrap()
+        };
+        let gpu = by(|process| f64::from(process.gpu));
+        let memory = by(|process| process.usage.map_or(0.0, |usage| usage.memory as f64));
+        assert!(recorded.contains(gpu));
+        assert!(recorded.contains(memory));
+    }
+
+    #[test]
+    fn converts_between_time_and_position() {
+        let window = TimeWindow::ending_at(10_000, Duration::from_secs(10));
+        assert_eq!(window.position(5_000), 0.5);
+        assert_eq!(window.time_at(0.5), 5_000);
+        assert_eq!(window.time_at(2.0), 10_000);
+    }
+}

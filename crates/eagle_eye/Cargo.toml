@@ -1,0 +1,42 @@
+[package]
+name = "eagle_eye"
+description = "A GPU-accelerated system monitor for macOS"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["runtime-shaders"]
+# Compiles the Metal shaders when the app starts. Without this feature, the build
+# compiles them and requires the full Xcode installation.
+runtime-shaders = ["gpui_platform/runtime_shaders"]
+# Exposes synthetic data to the examples.
+fixtures = []
+
+[dependencies]
+eagle_eye_metrics.workspace = true
+env_logger.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
+jiff.workspace = true
+log.workspace = true
+unicode-segmentation.workspace = true
+
+[dev-dependencies]
+anyhow.workspace = true
+gpui = { workspace = true, features = ["test-support"] }
+gpui_platform = { workspace = true, features = ["test-support"] }
+
+[[example]]
+name = "frame_cost"
+required-features = ["fixtures"]
+
+[[example]]
+name = "screenshots"
+required-features = ["fixtures"]

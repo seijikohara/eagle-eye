@@ -1,0 +1,270 @@
+//! Stateless building blocks that several views use.
+
+use gpui::{
+    App, ClickEvent, Div, ElementId, Hsla, Pixels, Role, SharedString, Stateful, Toggled, Window,
+    div, prelude::*, px, relative, svg,
+};
+
+use crate::{
+    assets::Icon,
+    theme::{ActiveTheme as _, NUMERAL_FONT, Theme},
+};
+
+/// The height of buttons and text fields.
+pub const CONTROL_HEIGHT: Pixels = px(24.);
+
+/// The horizontal space between the content and the edge of the stage.
+pub const STAGE_PADDING: Pixels = px(20.);
+
+/// Prevents a button from passing the Space key to the key bindings of the
+/// window.
+pub const BUTTON_CONTEXT: &str = "Button";
+
+type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// Draws an icon in one color.
+pub fn icon(icon: Icon, color: Hsla) -> impl IntoElement {
+    svg()
+        .path(icon.path())
+        .size(px(14.))
+        .flex_none()
+        .text_color(color)
+}
+
+/// Creates the base of a control that reacts to clicks, Return, and Space.
+///
+/// Every control has a name for screen readers and a visible focus ring.
+pub fn control(
+    id: impl Into<ElementId>,
+    role: Role,
+    label: impl Into<SharedString>,
+    theme: &Theme,
+) -> Stateful<Div> {
+    let focus_ring = theme.focus_ring;
+    div()
+        .id(id)
+        .role(role)
+        .aria_label(label)
+        .key_context(BUTTON_CONTEXT)
+        .tab_index(0)
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .focus_visible(move |style| style.border_color(focus_ring))
+}
+
+/// A button with an icon, a text, or both.
+#[derive(IntoElement)]
+pub struct Button {
+    id: ElementId,
+    label: SharedString,
+    icon: Option<(Icon, Option<Hsla>)>,
+    shows_label: bool,
+    toggled: Option<bool>,
+    is_destructive: bool,
+    on_click: Option<ClickHandler>,
+}
+
+impl Button {
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            icon: None,
+            shows_label: true,
+            toggled: None,
+            is_destructive: false,
+            on_click: None,
+        }
+    }
+
+    /// Creates a button that shows only an icon. A tooltip shows the label.
+    pub fn icon_only(id: impl Into<ElementId>, label: impl Into<SharedString>, icon: Icon) -> Self {
+        Self {
+            shows_label: false,
+            ..Self::new(id, label).icon(icon)
+        }
+    }
+
+    pub fn icon(mut self, icon: Icon) -> Self {
+        self.icon = Some((icon, None));
+        self
+    }
+
+    pub fn icon_color(mut self, color: Hsla) -> Self {
+        if let Some((_, icon_color)) = &mut self.icon {
+            *icon_color = Some(color);
+        }
+        self
+    }
+
+    /// Turns the button into an on/off control.
+    pub fn toggled(mut self, toggled: bool) -> Self {
+        self.toggled = Some(toggled);
+        self
+    }
+
+    pub fn destructive(mut self) -> Self {
+        self.is_destructive = true;
+        self
+    }
+
+    pub fn on_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_click = Some(Box::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for Button {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        let is_on = self.toggled == Some(true);
+        let text_color = if self.is_destructive {
+            theme.critical
+        } else if is_on || self.shows_label {
+            theme.text
+        } else {
+            theme.text_muted
+        };
+        let (raised, hover) = (theme.raised, theme.hover);
+        let tooltip = (!self.shows_label).then(|| self.label.clone());
+        control(self.id, Role::Button, self.label.clone(), theme)
+            .when_some(self.toggled, |this, toggled| {
+                this.aria_toggled(Toggled::from(toggled))
+            })
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap_1p5()
+            .h(CONTROL_HEIGHT)
+            .min_w(CONTROL_HEIGHT)
+            .when(self.shows_label, |this| this.px_2p5())
+            .rounded(px(6.))
+            .text_color(text_color)
+            .when(self.shows_label || is_on, |this| this.bg(raised))
+            .when(!self.shows_label && !is_on, |this| {
+                this.hover(move |style| style.bg(hover))
+            })
+            .active(|style| style.opacity(0.7))
+            .when_some(self.icon, |this, (name, color)| {
+                this.child(icon(name, color.unwrap_or(text_color)))
+            })
+            .when(self.shows_label, |this| this.child(self.label))
+            .when_some(tooltip, |this, label| {
+                this.tooltip(move |_, cx| cx.new(|_| Tooltip(label.clone())).into())
+            })
+            .when_some(self.on_click, |this, handler| this.on_click(handler))
+    }
+}
+
+/// A short explanation next to the pointer.
+pub struct Tooltip(pub SharedString);
+
+impl Render for Tooltip {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        floating(cx.theme())
+            .px_2()
+            .py_1()
+            .text_size(px(11.))
+            .child(self.0.clone())
+    }
+}
+
+/// Creates a surface that appears above other content.
+pub fn floating(theme: &Theme) -> Div {
+    div()
+        .bg(theme.floating)
+        .border_1()
+        .border_color(theme.border)
+        .rounded(px(7.))
+        .shadow(vec![gpui::BoxShadow {
+            color: theme.shadow,
+            offset: gpui::point(px(0.), px(4.)),
+            blur_radius: px(14.),
+            spread_radius: px(0.),
+            inset: false,
+        }])
+        .text_color(theme.text)
+}
+
+/// A thin bar that shows how much of a capacity is in use.
+#[derive(IntoElement)]
+pub struct LevelBar {
+    pub level: f32,
+    pub color: Hsla,
+}
+
+impl RenderOnce for LevelBar {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        div()
+            .h(px(3.))
+            .w_full()
+            .rounded_full()
+            .bg(cx.theme().grid)
+            .child(
+                div()
+                    .h_full()
+                    .w(relative(self.level.clamp(0., 1.)))
+                    .rounded_full()
+                    .bg(self.color),
+            )
+    }
+}
+
+/// A reading in large numerals with a smaller unit.
+#[derive(IntoElement)]
+pub struct Reading {
+    pub text: String,
+    pub size: Pixels,
+    pub color: Hsla,
+}
+
+impl RenderOnce for Reading {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (number, unit) = split_unit(&self.text);
+        div()
+            .flex()
+            .items_baseline()
+            .gap(self.size * 0.08)
+            .whitespace_nowrap()
+            .text_color(self.color)
+            .child(
+                div()
+                    .font_family(NUMERAL_FONT)
+                    .text_size(self.size)
+                    .line_height(relative(1.))
+                    .child(number.to_owned()),
+            )
+            .when(!unit.is_empty(), |this| {
+                this.child(
+                    div()
+                        .text_size((self.size * 0.42).max(px(10.)))
+                        .text_color(cx.theme().text_muted)
+                        .child(unit.to_owned()),
+                )
+            })
+    }
+}
+
+/// Splits "9.88 MB/s" into "9.88" and "MB/s".
+fn split_unit(text: &str) -> (&str, &str) {
+    let end = text
+        .find(|character: char| !character.is_ascii_digit() && character != '.')
+        .filter(|&end| end > 0)
+        .unwrap_or(text.len());
+    (&text[..end], text[end..].trim_start())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn separates_numbers_from_units() {
+        assert_eq!(split_unit("34%"), ("34", "%"));
+        assert_eq!(split_unit("9.88 MB/s"), ("9.88", "MB/s"));
+        assert_eq!(split_unit("–"), ("–", ""));
+    }
+}

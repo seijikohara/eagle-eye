@@ -1,0 +1,361 @@
+//! Processor load per core and per core cluster.
+
+use std::{ops::Range, ptr};
+
+use mach2::{
+    kern_return::KERN_SUCCESS, mach_init::mach_host_self, mach_port::mach_port_deallocate,
+    traps::mach_task_self, vm::mach_vm_deallocate,
+};
+
+use crate::sys::{registry::Entry, sysctl};
+
+/// `PROCESSOR_CPU_LOAD_INFO` from `mach/processor_info.h`.
+const PROCESSOR_CPU_LOAD_INFO: i32 = 2;
+
+/// Share of time that a core or a group of cores spent working, from 0 to 1.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CpuLoad {
+    /// Time in user code, including low-priority work.
+    pub user: f32,
+    /// Time in the kernel.
+    pub system: f32,
+}
+
+impl CpuLoad {
+    /// Returns the total share of busy time, from 0 to 1.
+    pub fn busy(self) -> f32 {
+        self.user + self.system
+    }
+
+    /// Returns the total share of busy time as a percentage.
+    pub fn busy_percent(self) -> f32 {
+        self.busy() * 100.0
+    }
+}
+
+/// A group of identical cores, such as the performance cores.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CoreCluster {
+    /// The name that macOS gives to the core type, such as "Performance".
+    pub name: String,
+    /// The positions of the cluster's cores in [`CpuSample::cores`].
+    pub cores: Range<usize>,
+}
+
+/// Processor load since the previous sample.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CpuSample {
+    /// The average across all cores.
+    pub total: CpuLoad,
+    /// The load of each core, grouped by cluster. The fastest cluster is first.
+    pub cores: Vec<CpuLoad>,
+    /// The average number of runnable threads over 1, 5, and 15 minutes.
+    pub load_average: [f64; 3],
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Ticks {
+    user: u32,
+    system: u32,
+    idle: u32,
+    nice: u32,
+}
+
+impl Ticks {
+    /// Returns the load between two readings. The kernel counters wrap around.
+    fn load_since(self, previous: Self) -> (CpuLoad, u64) {
+        let user = u64::from(self.user.wrapping_sub(previous.user))
+            + u64::from(self.nice.wrapping_sub(previous.nice));
+        let system = u64::from(self.system.wrapping_sub(previous.system));
+        let idle = u64::from(self.idle.wrapping_sub(previous.idle));
+        let total = user + system + idle;
+        if total == 0 {
+            return (CpuLoad::default(), 0);
+        }
+        let load = CpuLoad {
+            user: user as f32 / total as f32,
+            system: system as f32 / total as f32,
+        };
+        (load, total)
+    }
+}
+
+pub(crate) struct CpuCollector {
+    /// Maps each display position to a kernel processor number.
+    order: Vec<usize>,
+    previous: Vec<Ticks>,
+}
+
+impl CpuCollector {
+    pub(crate) fn new() -> (Self, Vec<CoreCluster>) {
+        let previous = read_ticks();
+        let (order, clusters) = arrange_cores(previous.len(), &core_types(), &performance_levels());
+        (Self { order, previous }, clusters)
+    }
+
+    pub(crate) fn sample(&mut self) -> CpuSample {
+        let current = read_ticks();
+        if current.len() != self.previous.len() {
+            // The kernel did not answer. Keep the previous reading so that the
+            // next sample covers the gap.
+            return CpuSample {
+                cores: vec![CpuLoad::default(); self.order.len()],
+                load_average: load_average(),
+                ..CpuSample::default()
+            };
+        }
+
+        let mut busy = CpuLoad::default();
+        let mut elapsed_ticks = 0;
+        let loads: Vec<_> = current
+            .iter()
+            .zip(&self.previous)
+            .map(|(current, previous)| {
+                let (load, ticks) = current.load_since(*previous);
+                busy.user += load.user * ticks as f32;
+                busy.system += load.system * ticks as f32;
+                elapsed_ticks += ticks;
+                load
+            })
+            .collect();
+        self.previous = current;
+
+        let total = if elapsed_ticks == 0 {
+            CpuLoad::default()
+        } else {
+            CpuLoad {
+                user: busy.user / elapsed_ticks as f32,
+                system: busy.system / elapsed_ticks as f32,
+            }
+        };
+        CpuSample {
+            total,
+            cores: self.order.iter().map(|&index| loads[index]).collect(),
+            load_average: load_average(),
+        }
+    }
+}
+
+fn read_ticks() -> Vec<Ticks> {
+    let mut processor_count = 0;
+    let mut info = ptr::null_mut();
+    let mut info_count = 0;
+    // SAFETY: Every output pointer is writable. The host port is released
+    // right after the call.
+    let status = unsafe {
+        let host = mach_host_self();
+        let status = mach2::mach_host::host_processor_info(
+            host,
+            PROCESSOR_CPU_LOAD_INFO,
+            &mut processor_count,
+            &mut info,
+            &mut info_count,
+        );
+        mach_port_deallocate(mach_task_self(), host);
+        status
+    };
+    if status != KERN_SUCCESS || info.is_null() {
+        return Vec::new();
+    }
+
+    // SAFETY: The kernel returned `info_count` initialized integers.
+    let values = unsafe { std::slice::from_raw_parts(info.cast::<u32>(), info_count as usize) };
+    let (cores, _) = values.as_chunks::<{ libc::CPU_STATE_MAX as usize }>();
+    let ticks = cores
+        .iter()
+        .map(|core| Ticks {
+            user: core[libc::CPU_STATE_USER as usize],
+            system: core[libc::CPU_STATE_SYSTEM as usize],
+            idle: core[libc::CPU_STATE_IDLE as usize],
+            nice: core[libc::CPU_STATE_NICE as usize],
+        })
+        .collect();
+
+    // SAFETY: The kernel allocated this buffer for the caller, and `values` is
+    // no longer in use.
+    unsafe {
+        mach_vm_deallocate(
+            mach_task_self(),
+            info as u64,
+            u64::from(info_count) * size_of::<u32>() as u64,
+        );
+    }
+    ticks
+}
+
+fn load_average() -> [f64; 3] {
+    let mut averages = [0.0; 3];
+    // SAFETY: `averages` has room for three values.
+    unsafe { libc::getloadavg(averages.as_mut_ptr(), 3) };
+    averages
+}
+
+/// A core type and its number of logical cores, fastest first.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PerformanceLevel {
+    name: String,
+    cores: usize,
+}
+
+fn performance_levels() -> Vec<PerformanceLevel> {
+    let count = sysctl::read::<i32>(c"hw.nperflevels").unwrap_or(0);
+    (0..count)
+        .filter_map(|level| {
+            let name = std::ffi::CString::new(format!("hw.perflevel{level}.name")).ok()?;
+            let cores = std::ffi::CString::new(format!("hw.perflevel{level}.logicalcpu")).ok()?;
+            Some(PerformanceLevel {
+                name: sysctl::read_string(&name)?,
+                cores: usize::try_from(sysctl::read::<i32>(&cores)?).ok()?,
+            })
+        })
+        .collect()
+}
+
+/// Returns the type letter of each logical processor, such as `b'P'`.
+fn core_types() -> Vec<Option<u8>> {
+    let Some(processors) = Entry::at_path(c"IODeviceTree:/cpus") else {
+        return Vec::new();
+    };
+    let mut types = Vec::new();
+    for processor in processors.children(c"IODeviceTree") {
+        let Some(index) = processor
+            .integer("logical-cpu-id")
+            .and_then(|index| usize::try_from(index).ok())
+        else {
+            continue;
+        };
+        if types.len() <= index {
+            types.resize(index + 1, None);
+        }
+        types[index] = processor
+            .data("cluster-type")
+            .and_then(|kind| kind.first().copied());
+    }
+    types
+}
+
+/// Groups cores by type.
+///
+/// The kernel numbers cores in hardware order, which differs between chips.
+/// The device tree names the type of each core with the first letter of its
+/// performance level. If the two sources disagree, all cores form one group.
+fn arrange_cores(
+    core_count: usize,
+    core_types: &[Option<u8>],
+    levels: &[PerformanceLevel],
+) -> (Vec<usize>, Vec<CoreCluster>) {
+    let mut order = Vec::with_capacity(core_count);
+    let mut clusters = Vec::with_capacity(levels.len());
+    for level in levels {
+        let start = order.len();
+        order.extend((0..core_count).filter(|&index| {
+            core_types.get(index).copied().flatten() == level.name.bytes().next()
+        }));
+        if order.len() - start != level.cores {
+            break;
+        }
+        clusters.push(CoreCluster {
+            name: level.name.clone(),
+            cores: start..order.len(),
+        });
+    }
+
+    if clusters.is_empty() || clusters.len() != levels.len() || order.len() != core_count {
+        return (
+            (0..core_count).collect(),
+            vec![CoreCluster {
+                name: "All".to_owned(),
+                cores: 0..core_count,
+            }],
+        );
+    }
+    (order, clusters)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn level(name: &str, cores: usize) -> PerformanceLevel {
+        PerformanceLevel {
+            name: name.to_owned(),
+            cores,
+        }
+    }
+
+    #[test]
+    fn splits_ticks_into_user_and_system_shares() {
+        let previous = Ticks {
+            user: 100,
+            system: 50,
+            idle: 1_000,
+            nice: 0,
+        };
+        let current = Ticks {
+            user: 120,
+            system: 60,
+            idle: 1_060,
+            nice: 10,
+        };
+        let (load, ticks) = current.load_since(previous);
+        assert_eq!(ticks, 100);
+        assert_eq!(
+            load,
+            CpuLoad {
+                user: 0.3,
+                system: 0.1
+            }
+        );
+        assert!((load.busy_percent() - 40.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn survives_tick_counter_wraparound() {
+        let previous = Ticks {
+            user: u32::MAX - 9,
+            ..Ticks::default()
+        };
+        let current = Ticks {
+            user: 40,
+            idle: 50,
+            ..Ticks::default()
+        };
+        let (load, _) = current.load_since(previous);
+        assert_eq!(load.user, 0.5);
+    }
+
+    #[test]
+    fn lists_the_fastest_cluster_first() {
+        let types = [Some(b'E'), Some(b'E'), Some(b'P'), Some(b'P'), Some(b'P')];
+        let levels = [level("Performance", 3), level("Efficiency", 2)];
+        let (order, clusters) = arrange_cores(5, &types, &levels);
+        assert_eq!(order, [2, 3, 4, 0, 1]);
+        assert_eq!(clusters[0].cores, 0..3);
+        assert_eq!(clusters[1].cores, 3..5);
+    }
+
+    #[test]
+    fn uses_one_cluster_when_core_types_are_unknown() {
+        let (order, clusters) = arrange_cores(4, &[], &[]);
+        assert_eq!(order, [0, 1, 2, 3]);
+        assert_eq!(clusters.len(), 1);
+        assert_eq!(clusters[0].cores, 0..4);
+    }
+
+    #[test]
+    fn uses_one_cluster_when_counts_disagree() {
+        let types = [Some(b'E'), Some(b'P')];
+        let levels = [level("Performance", 2), level("Efficiency", 1)];
+        assert_eq!(arrange_cores(2, &types, &levels).1.len(), 1);
+    }
+
+    #[test]
+    fn reads_every_core_on_this_mac() {
+        let (mut collector, clusters) = CpuCollector::new();
+        let sample = collector.sample();
+        let expected = sysctl::read::<i32>(c"hw.logicalcpu").unwrap() as usize;
+        assert_eq!(sample.cores.len(), expected);
+        assert_eq!(clusters.last().unwrap().cores.end, expected);
+        assert!((0.0..=1.0001).contains(&sample.total.busy()));
+    }
+}

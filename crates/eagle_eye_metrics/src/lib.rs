@@ -1,0 +1,48 @@
+//! System and process metrics for macOS.
+//!
+//! [`Sampler`] reads kernel counters directly through Mach, `sysctl`,
+//! `libproc`, and the I/O Registry. It never starts a helper command, and it
+//! does not require administrator rights.
+//!
+//! Each call to [`Sampler::sample`] returns a [`Snapshot`]. Rates in a snapshot
+//! are averages since the previous call. A reading that the current Mac does
+//! not provide is `None`, so callers can tell "zero" from "unavailable".
+//!
+//! ```no_run
+//! use std::{thread, time::Duration};
+//!
+//! use eagle_eye_metrics::Sampler;
+//!
+//! let mut sampler = Sampler::new();
+//! thread::sleep(Duration::from_secs(1));
+//! let snapshot = sampler.sample();
+//! println!("CPU: {:.0}%", snapshot.cpu.total.busy_percent());
+//! ```
+
+#[cfg(not(target_os = "macos"))]
+compile_error!("eagle_eye_metrics supports only macOS");
+
+mod cpu;
+mod disk;
+mod gpu;
+mod host;
+mod memory;
+mod network;
+mod power;
+mod process;
+mod rate;
+mod sampler;
+mod sys;
+
+pub use cpu::{CoreCluster, CpuLoad, CpuSample};
+pub use disk::{DiskSample, Volume};
+pub use gpu::GpuSample;
+pub use host::HostInfo;
+pub use memory::{MemoryPressure, MemorySample};
+pub use network::{Interface, NetworkSample};
+pub use power::{Battery, PowerSample, ThermalPressure};
+pub use process::{
+    ProcessDetails, ProcessId, ProcessIdentity, ProcessSample, ProcessState, ProcessUsage,
+    Termination, process_details, terminate,
+};
+pub use sampler::{Sampler, Snapshot};

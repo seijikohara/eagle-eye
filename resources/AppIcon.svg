@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- An eagle eye below a straight brow. The pupil contains a load chart. -->
+  <defs>
+    <clipPath id="brow">
+      <path d="M100 924V452L924 266V924z"/>
+    </clipPath>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="#1C2329"/>
+  <circle cx="512" cy="540" r="296" fill="#FFB92E" clip-path="url(#brow)"/>
+  <circle cx="512" cy="566" r="172" fill="#1C2329"/>
+  <g fill="#F4F6F8">
+    <rect x="408" y="566" width="56" height="88" rx="28"/>
+    <rect x="484" y="478" width="56" height="176" rx="28"/>
+    <rect x="560" y="526" width="56" height="128" rx="28"/>
+  </g>
+</svg>
