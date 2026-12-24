@@ -42,15 +42,10 @@ jobs:
             echo "found=true" >>"$GITHUB_OUTPUT"
           fi
 
-  check:
-    name: Check
+  build:
+    name: Test and build the app
     needs: changes
     if: needs.changes.outputs.found == 'true'
-    uses: ./.github/workflows/ci.yml
-
-  build:
-    name: Build the app
-    needs: check
     runs-on: macos-26
     timeout-minutes: 45
     steps:
@@ -60,6 +55,10 @@ jobs:
       - name: Install the toolchain from rust-toolchain.toml
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # The tests run in this job, because each macOS job can wait a long time
+      # for a runner.
+      - name: Test
+        run: cargo test --workspace --locked
       - name: Build the app bundle
         env:
           BUILD_NUMBER: ${{ github.run_number }}
