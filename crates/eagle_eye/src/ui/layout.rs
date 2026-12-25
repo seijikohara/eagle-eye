@@ -33,8 +33,9 @@ const DETAILS_WIDTH: Pixels = px(264.);
 const DETAILS_MIN_WIDTH: Pixels = px(200.);
 /// The smallest width of the process list next to the details.
 const LIST_MIN_WIDTH: Pixels = px(270.);
-/// The smallest width of the process list with the details.
-const TABLE_MIN_WIDTH: Pixels = px(440.);
+/// The smallest width of the process list with the details, which is the sum of
+/// their smallest widths.
+const TABLE_MIN_WIDTH: Pixels = px(470.);
 
 /// A border between two areas. The user can move it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -313,6 +314,8 @@ mod tests {
         }
         assert!(layout.process_table_width() >= TABLE_MIN_WIDTH - px(0.1));
         assert!(layout.details_width() >= DETAILS_MIN_WIDTH - px(0.1));
+        let list_width = layout.process_table_width() - layout.details_width();
+        assert!(list_width >= LIST_MIN_WIDTH - px(0.1));
     }
 
     #[test]

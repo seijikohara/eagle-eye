@@ -259,6 +259,9 @@ impl Render for Workspace {
                 cx.listener(|this, _: &SortByMemory, _, cx| this.sort_by(Column::Memory, cx)),
             )
             .on_action(cx.listener(|this, _: &SortByGpu, _, cx| this.sort_by(Column::Gpu, cx)))
+            .on_action(
+                cx.listener(|this, _: &SortByNetwork, _, cx| this.sort_by(Column::Network, cx)),
+            )
             .on_action(cx.listener(|this, _: &SortByDisk, _, cx| this.sort_by(Column::Disk, cx)))
             .on_action(cx.listener(|this, _: &SortByPower, _, cx| this.sort_by(Column::Power, cx)))
             .on_action(cx.listener(|this, _: &TogglePause, _, cx| {

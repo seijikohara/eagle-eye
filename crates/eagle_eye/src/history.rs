@@ -133,7 +133,8 @@ impl TimeWindow {
 
     /// Returns the time at a horizontal position.
     pub fn time_at(self, position: f32) -> Millis {
-        self.start + ((self.end - self.start) as f32 * position.clamp(0.0, 1.0)) as Millis
+        let offset = (self.end - self.start) as f32 * position.clamp(0.0, 1.0);
+        self.start + offset.round() as Millis
     }
 
     /// Returns the length of time that one chart point covers.
@@ -340,7 +341,7 @@ fn busiest(processes: &[ProcessSample]) -> Vec<ProcessSample> {
     if processes.len() <= RECORDED_PER_MEASUREMENT {
         return processes.to_vec();
     }
-    let measurements: [fn(&ProcessSample) -> f64; 5] = [
+    let measurements: [fn(&ProcessSample) -> f64; 6] = [
         |process| {
             process
                 .usage
@@ -350,6 +351,7 @@ fn busiest(processes: &[ProcessSample]) -> Vec<ProcessSample> {
         |process| process.usage.map_or(0.0, |usage| usage.disk_rate()),
         |process| process.usage.map_or(0.0, |usage| f64::from(usage.watts)),
         |process| f64::from(process.gpu),
+        |process| process.network.map_or(0.0, |traffic| traffic.rate()),
     ];
     let mut order: Vec<usize> = (0..processes.len()).collect();
     let mut selected: Vec<usize> =
@@ -483,8 +485,21 @@ mod tests {
         };
         let gpu = by(|process| f64::from(process.gpu));
         let memory = by(|process| process.usage.map_or(0.0, |usage| usage.memory as f64));
+        let network = by(|process| process.network.map_or(0.0, |traffic| traffic.rate()));
         assert!(recorded.contains(gpu));
+        assert!(recorded.contains(network));
         assert!(recorded.contains(memory));
+    }
+
+    #[test]
+    fn the_position_of_a_sample_leads_back_to_the_sample() {
+        for minutes in [1, 5, 15, 60] {
+            let window =
+                TimeWindow::ending_at(1_767_225_600_000, Duration::from_secs(minutes * 60));
+            for time in (window.start..=window.end).step_by(499) {
+                assert_eq!(window.time_at(window.position(time)), time);
+            }
+        }
     }
 
     #[test]

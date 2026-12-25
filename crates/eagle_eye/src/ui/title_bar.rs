@@ -270,7 +270,7 @@ impl TitleBar {
 
     fn render_alert(&self, index: usize, alert: Alert, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let sort = Column::for_resource(alert.condition.resource()).and_then(actions::sort_by);
+        let sort = actions::sort_by(Column::for_resource(alert.condition.resource()));
         let hover = theme.hover;
         let (mark, period) = match alert.ended_at {
             None => (

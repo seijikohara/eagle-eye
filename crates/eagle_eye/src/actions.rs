@@ -41,6 +41,8 @@ actions!(
         SortByMemory,
         /// Sorts the processes by GPU use.
         SortByGpu,
+        /// Sorts the processes by network traffic.
+        SortByNetwork,
         /// Sorts the processes by disk use.
         SortByDisk,
         /// Sorts the processes by power use.
@@ -115,8 +117,9 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-1", SortByCpu, window),
         KeyBinding::new("cmd-2", SortByMemory, window),
         KeyBinding::new("cmd-3", SortByGpu, window),
-        KeyBinding::new("cmd-4", SortByDisk, window),
-        KeyBinding::new("cmd-5", SortByPower, window),
+        KeyBinding::new("cmd-4", SortByNetwork, window),
+        KeyBinding::new("cmd-5", SortByDisk, window),
+        KeyBinding::new("cmd-6", SortByPower, window),
         KeyBinding::new("space", TogglePause, outside_controls),
         KeyBinding::new("cmd-l", ReturnToLive, window),
         KeyBinding::new("left", StepBack, outside_text),
@@ -155,6 +158,7 @@ pub fn sort_by(column: Column) -> Option<Box<dyn Action>> {
         Column::Cpu => Some(Box::new(SortByCpu)),
         Column::Memory => Some(Box::new(SortByMemory)),
         Column::Gpu => Some(Box::new(SortByGpu)),
+        Column::Network => Some(Box::new(SortByNetwork)),
         Column::Disk => Some(Box::new(SortByDisk)),
         Column::Power => Some(Box::new(SortByPower)),
         Column::Name | Column::Pid | Column::User | Column::Path => None,
@@ -195,6 +199,7 @@ impl MenuState {
                 Column::Cpu => MenuItem::action(name, SortByCpu),
                 Column::Memory => MenuItem::action(name, SortByMemory),
                 Column::Gpu => MenuItem::action(name, SortByGpu),
+                Column::Network => MenuItem::action(name, SortByNetwork),
                 Column::Disk => MenuItem::action(name, SortByDisk),
                 _ => MenuItem::action(name, SortByPower),
             };

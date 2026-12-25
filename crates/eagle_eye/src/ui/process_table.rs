@@ -44,13 +44,16 @@ const BAR_WIDTH: Pixels = px(72.);
 const VALUE_PADDING: Pixels = px(4.);
 
 /// Columns that disappear first if the window is narrow.
-const OPTIONAL_COLUMNS: [Column; 6] = [
+const OPTIONAL_COLUMNS: [Column; 9] = [
     Column::Path,
     Column::User,
     Column::Pid,
     Column::Power,
     Column::Disk,
+    Column::Network,
     Column::Gpu,
+    Column::Memory,
+    Column::Cpu,
 ];
 
 /// Shows the processes of the displayed sample.
@@ -69,6 +72,7 @@ pub struct ProcessTable {
     details: Option<ProcessDetails>,
     /// Whether the window is wide enough for the path column.
     shows_path: bool,
+    shows_bars: bool,
     icons: Entity<AppIcons>,
     filter: Entity<TextInput>,
     focus_handle: FocusHandle,
@@ -106,6 +110,7 @@ impl ProcessTable {
             selected_process: None,
             details: None,
             shows_path: false,
+            shows_bars: true,
             icons,
             filter,
             focus_handle: cx.focus_handle(),
@@ -308,15 +313,12 @@ impl ProcessTable {
         .detach();
     }
 
-    /// Returns the columns that fit into `width`.
+    /// Returns the columns that fit into `width` together with the bars. The
+    /// name and the column that determines the order are always visible.
     pub(super) fn visible_columns(&self, width: Pixels) -> Vec<Column> {
         let mut columns = Column::ALL.to_vec();
         for optional in OPTIONAL_COLUMNS {
-            let fixed: Pixels = columns
-                .iter()
-                .map(|&column| column_width(column).unwrap_or_else(|| min_width(column)))
-                .fold(BAR_WIDTH, |sum, width| sum + width);
-            if fixed <= width {
+            if total_width(&columns) + BAR_WIDTH <= width {
                 break;
             }
             if optional != self.options.sort.column {
@@ -534,7 +536,12 @@ impl ProcessTable {
                     .child(div().flex_none().w(px(14.)).children(toggle))
             })
             .child(render_icon(process_icon, ROW_ICON_SIZE, theme))
-            .child(div().truncate().child(row.process.identity.name.clone()))
+            .child(
+                div()
+                    .debug_selector(|| format!("name-{index}"))
+                    .truncate()
+                    .child(row.process.identity.name.clone()),
+            )
             .into_any_element()
     }
 
@@ -562,7 +569,7 @@ impl ProcessTable {
             .text_color(color)
             // The highlighted column uses the color of its resource, like the
             // chart above the table.
-            .when_some(highlight, |this, resource| {
+            .when_some(highlight.filter(|_| self.shows_bars), |this, resource| {
                 this.child(
                     div()
                         .flex()
@@ -606,7 +613,7 @@ impl ProcessTable {
             _ => element,
         };
         match column_width(column) {
-            Some(width) if self.highlighted_resource(column).is_some() => {
+            Some(width) if self.shows_bars && self.highlighted_resource(column).is_some() => {
                 element.flex_none().w(width + BAR_WIDTH)
             }
             Some(width) => element.flex_none().w(width),
@@ -792,6 +799,10 @@ impl ProcessTable {
                 facts.push(("CPU time", format::duration(cpu_time)));
             }
         }
+        if let Some(traffic) = process.network {
+            facts.push(("Received", format::rate(traffic.receive_rate)));
+            facts.push(("Sent", format::rate(traffic.send_rate)));
+        }
         if let Some(usage) = process.usage {
             facts.push(("Disk read", format::rate(usage.disk_read_rate)));
             facts.push(("Disk written", format::rate(usage.disk_write_rate)));
@@ -826,10 +837,18 @@ fn column_width(column: Column) -> Option<Pixels> {
         Column::Name | Column::Path => None,
         Column::Cpu | Column::Gpu | Column::Power => Some(px(76.)),
         Column::Memory => Some(px(84.)),
-        Column::Disk => Some(px(92.)),
+        Column::Network | Column::Disk => Some(px(92.)),
         Column::Pid => Some(px(68.)),
         Column::User => Some(px(116.)),
     }
+}
+
+/// Returns the smallest width that `columns` need.
+fn total_width(columns: &[Column]) -> Pixels {
+    columns
+        .iter()
+        .map(|&column| column_width(column).unwrap_or_else(|| min_width(column)))
+        .fold(px(0.), |sum, width| sum + width)
 }
 
 /// Returns the smallest width of a column that grows with the window.
@@ -855,6 +874,7 @@ impl Render for ProcessTable {
         let width = layout.process_table_width() - inspector_width - PANEL_PADDING * 2.;
         let columns = self.visible_columns(width);
         self.shows_path = columns.contains(&Column::Path);
+        self.shows_bars = total_width(&columns) + BAR_WIDTH <= width;
         div()
             .id("process-table")
             .track_focus(&self.focus_handle)

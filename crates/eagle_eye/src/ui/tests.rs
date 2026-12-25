@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use gpui::{
     AppContext as _, Entity, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
-    MouseUpEvent, Pixels, Point, TestAppContext, VisualTestContext, point, px,
+    MouseExitEvent, MouseUpEvent, Pixels, Point, TestAppContext, VisualTestContext, point, px,
 };
 
 use super::{
@@ -141,6 +141,38 @@ fn every_chart_marks_the_moment_below_the_pointer(cx: &mut TestAppContext) {
     // The title bar contains no chart.
     cx.simulate_mouse_move(point(px(400.), px(10.)), None, Modifiers::default());
     assert_eq!(mark(cx), None);
+}
+
+#[gpui::test]
+fn the_mark_disappears_with_the_pointer(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    let has_mark = |cx: &VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let timeline = workspace.panels[0].read(cx).timeline.read(cx);
+            timeline.crosshair.read(cx).mark().is_some()
+        })
+    };
+    let outside = point(px(-20.), px(150.));
+    // A fast pointer leaves the window without a movement outside the chart.
+    cx.simulate_mouse_move(cpu_chart(300.), None, Modifiers::default());
+    assert!(has_mark(cx));
+    cx.simulate_event(MouseExitEvent {
+        position: outside,
+        ..MouseExitEvent::default()
+    });
+    assert!(!has_mark(cx));
+
+    // A drag continues outside the window until the button is up.
+    cx.simulate_mouse_down(cpu_chart(300.), MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(outside, MouseButton::Left, Modifiers::default());
+    cx.simulate_event(MouseExitEvent {
+        position: outside,
+        pressed_button: Some(MouseButton::Left),
+        ..MouseExitEvent::default()
+    });
+    assert!(has_mark(cx));
+    cx.simulate_mouse_up(outside, MouseButton::Left, Modifiers::default());
+    assert!(!has_mark(cx));
 }
 
 #[gpui::test]
@@ -442,10 +474,22 @@ fn the_path_appears_only_in_a_wide_window(cx: &mut TestAppContext) {
 fn the_smallest_window_accepts_every_command(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx);
     cx.simulate_resize(MIN_SIZE);
-    cx.simulate_keystrokes("cmd-4 down shift-cmd-a space");
+    cx.simulate_keystrokes("cmd-5 down shift-cmd-a space");
     assert_eq!(sort_column(&workspace, cx), Column::Disk);
     assert!(selected_pid(&workspace, cx).is_some());
     assert!(pinned_time(&workspace, cx).is_some());
+}
+
+#[gpui::test]
+fn the_names_stay_readable_next_to_the_details(cx: &mut TestAppContext) {
+    let (_, cx) = open(cx);
+    cx.simulate_resize(MIN_SIZE);
+    cx.simulate_keystrokes("down");
+    for (key, column) in (1..).zip(Column::MEASUREMENTS) {
+        cx.simulate_keystrokes(&format!("cmd-{key}"));
+        let name = cx.debug_bounds("name-0").unwrap();
+        assert!(name.size.width > px(35.), "{column:?}: {name:?}");
+    }
 }
 
 #[gpui::test]

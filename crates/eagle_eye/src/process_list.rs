@@ -5,7 +5,7 @@ use std::{
     collections::{HashMap, HashSet},
 };
 
-use eagle_eye_metrics::{ProcessId, ProcessSample, ProcessUsage};
+use eagle_eye_metrics::{ProcessId, ProcessSample, ProcessTraffic, ProcessUsage};
 
 use crate::{format, resource::Resource};
 
@@ -19,6 +19,7 @@ pub enum Column {
     Cpu,
     Memory,
     Gpu,
+    Network,
     Disk,
     Power,
     Pid,
@@ -27,11 +28,12 @@ pub enum Column {
 }
 
 impl Column {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Name,
         Self::Cpu,
         Self::Memory,
         Self::Gpu,
+        Self::Network,
         Self::Disk,
         Self::Power,
         Self::Pid,
@@ -40,8 +42,14 @@ impl Column {
     ];
 
     /// The columns that measure resource use.
-    pub const MEASUREMENTS: [Self; 5] =
-        [Self::Cpu, Self::Memory, Self::Gpu, Self::Disk, Self::Power];
+    pub const MEASUREMENTS: [Self; 6] = [
+        Self::Cpu,
+        Self::Memory,
+        Self::Gpu,
+        Self::Network,
+        Self::Disk,
+        Self::Power,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -49,6 +57,7 @@ impl Column {
             Self::Cpu => "CPU %",
             Self::Memory => "Memory",
             Self::Gpu => "GPU %",
+            Self::Network => "Network",
             Self::Disk => "Disk",
             Self::Power => "Power",
             Self::Pid => "PID",
@@ -58,16 +67,14 @@ impl Column {
     }
 
     /// Returns the column that ranks processes by their use of `resource`.
-    ///
-    /// macOS does not report network traffic per process.
-    pub fn for_resource(resource: Resource) -> Option<Self> {
+    pub fn for_resource(resource: Resource) -> Self {
         match resource {
-            Resource::Cpu => Some(Self::Cpu),
-            Resource::Memory => Some(Self::Memory),
-            Resource::Gpu => Some(Self::Gpu),
-            Resource::Network => None,
-            Resource::Disk => Some(Self::Disk),
-            Resource::Energy => Some(Self::Power),
+            Resource::Cpu => Self::Cpu,
+            Resource::Memory => Self::Memory,
+            Resource::Gpu => Self::Gpu,
+            Resource::Network => Self::Network,
+            Resource::Disk => Self::Disk,
+            Resource::Energy => Self::Power,
         }
     }
 
@@ -75,7 +82,7 @@ impl Column {
     pub fn resource(self) -> Option<Resource> {
         Resource::ALL
             .into_iter()
-            .find(|&resource| Self::for_resource(resource) == Some(self))
+            .find(|&resource| Self::for_resource(resource) == self)
     }
 
     /// Returns whether the column measures resource use.
@@ -102,6 +109,7 @@ impl Column {
             Self::Cpu => Some(|process| usage(process, |usage| f64::from(usage.cpu_percent))),
             Self::Memory => Some(|process| usage(process, |usage| usage.memory as f64)),
             Self::Gpu => Some(|process| Some(f64::from(process.gpu))),
+            Self::Network => Some(|process| process.network.map(|traffic| traffic.rate())),
             Self::Disk => Some(|process| usage(process, |usage| usage.disk_rate())),
             Self::Power => Some(|process| usage(process, |usage| f64::from(usage.watts))),
             Self::Name | Self::Pid | Self::User | Self::Path => None,
@@ -134,7 +142,7 @@ impl Column {
             Self::Cpu => |percent| format::process_percent(percent as f32),
             Self::Memory => |bytes| format::memory(bytes as u64),
             Self::Gpu => |share| format::process_percent(share as f32 * 100.0),
-            Self::Disk => format::rate,
+            Self::Network | Self::Disk => format::rate,
             Self::Power => |watts| format!("{watts:.2} W"),
         };
         self.value(process)
@@ -345,6 +353,13 @@ impl<'a> Tree<'a> {
             let child = self.totals[child].clone();
             let total = &mut self.totals[index];
             total.gpu = (total.gpu + child.gpu).min(1.0);
+            total.network = match (total.network, child.network) {
+                (Some(total), Some(child)) => Some(ProcessTraffic {
+                    receive_rate: total.receive_rate + child.receive_rate,
+                    send_rate: total.send_rate + child.send_rate,
+                }),
+                (total, child) => total.or(child),
+            };
             total.usage = match (total.usage, child.usage) {
                 (Some(total), Some(child)) => Some(ProcessUsage {
                     cpu_percent: total.cpu_percent + child.cpu_percent,
@@ -471,6 +486,29 @@ mod tests {
         let visible = process(2, 1, "zsh", Some(12.34));
         assert_eq!(Column::Cpu.text(&visible), "12.3");
         assert_eq!(Column::Cpu.text_with_unit(&visible), "12.3%");
+    }
+
+    #[test]
+    fn ranks_processes_by_received_and_sent_data() {
+        let mut processes = family();
+        let mut transfer = |index: usize, receive_rate, send_rate| {
+            processes[index].network = Some(ProcessTraffic {
+                receive_rate,
+                send_rate,
+            });
+        };
+        transfer(2, 2_000.0, 0.0);
+        transfer(4, 1_000.0, 1_500.0);
+        processes[5].network = None;
+        let options = Options {
+            sort: Sort::by(Column::Network),
+            ..Options::default()
+        };
+        let rows = arrange(&processes, &options);
+        let first: Vec<_> = names(&rows).into_iter().take(2).collect();
+        assert_eq!(first, [(0, "editor"), (0, "Browser Tab")]);
+        let last = &rows.last().unwrap().process;
+        assert_eq!(Column::Network.text(last), format::UNAVAILABLE);
     }
 
     #[test]

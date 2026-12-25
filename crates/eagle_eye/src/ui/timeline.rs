@@ -1,13 +1,13 @@
 //! The interactive chart of one resource.
 
-use std::sync::Arc;
+use std::{mem, sync::Arc};
 
 use eagle_eye_metrics::Snapshot;
 use gpui::{
     App, Bounds, Context, CursorStyle, DispatchPhase, Entity, Hitbox, HitboxBehavior, IntoElement,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, Role,
-    StyleRefinement, Subscription, Window, anchored, canvas, deferred, div, fill, point,
-    prelude::*, px, size,
+    MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
+    Render, Role, StyleRefinement, Subscription, Window, anchored, canvas, deferred, div, fill,
+    point, prelude::*, px, size,
 };
 
 use crate::{
@@ -80,6 +80,13 @@ impl Timeline {
             let time = monitor.window().time_at(position);
             monitor.pin(time, cx);
         });
+    }
+
+    /// Removes the mark if the pointer placed it above this chart.
+    fn remove_mark(&mut self, cx: &mut Context<Self>) {
+        let resource = self.resource;
+        self.crosshair
+            .update(cx, |crosshair, cx| crosshair.leave(resource, cx));
     }
 
     /// Returns the sample that the crosshair marks.
@@ -233,7 +240,7 @@ impl Timeline {
 
 /// Returns the process with the highest use of `resource` and its use.
 pub fn leader(resource: Resource, snapshot: &Snapshot) -> Option<(String, String)> {
-    let column = Column::for_resource(resource)?;
+    let column = Column::for_resource(resource);
     snapshot
         .processes
         .iter()
@@ -310,8 +317,7 @@ fn listen(timeline: &Entity<Timeline>, areas: PlotAreas, hitbox: &Hitbox, window
                         crosshair.place(resource, position, cx);
                     });
                 } else {
-                    this.crosshair
-                        .update(cx, |crosshair, cx| crosshair.leave(resource, cx));
+                    this.remove_mark(cx);
                 }
                 if is_scrubbing {
                     this.pin(position, cx);
@@ -320,8 +326,31 @@ fn listen(timeline: &Entity<Timeline>, areas: PlotAreas, hitbox: &Hitbox, window
         }
     });
     window.on_mouse_event({
+        let (timeline, hitbox) = (timeline.clone(), hitbox.clone());
+        move |_: &MouseUpEvent, phase, window, cx| {
+            if phase != DispatchPhase::Bubble {
+                return;
+            }
+            let is_hovered = hitbox.is_hovered(window);
+            timeline.update(cx, |this, cx| {
+                if mem::take(&mut this.is_scrubbing) && !is_hovered {
+                    this.remove_mark(cx);
+                }
+            });
+        }
+    });
+    // The pointer can leave the window without a movement outside the chart.
+    window.on_mouse_event({
         let timeline = timeline.clone();
-        move |_: &MouseUpEvent, _, _, cx| timeline.update(cx, |this, _| this.is_scrubbing = false)
+        move |_: &MouseExitEvent, phase, _, cx| {
+            if phase == DispatchPhase::Bubble {
+                timeline.update(cx, |this, cx| {
+                    if !this.is_scrubbing {
+                        this.remove_mark(cx);
+                    }
+                });
+            }
+        }
     });
 }
 

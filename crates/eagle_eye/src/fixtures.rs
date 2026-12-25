@@ -12,7 +12,7 @@ use std::{
 use eagle_eye_metrics::{
     Battery, CoreCluster, CpuLoad, CpuSample, DiskSample, GpuSample, HostInfo, Interface,
     MemoryPressure, MemorySample, NetworkSample, PowerSample, ProcessId, ProcessIdentity,
-    ProcessSample, ProcessState, ProcessUsage, Snapshot, ThermalPressure, Volume,
+    ProcessSample, ProcessState, ProcessTraffic, ProcessUsage, Snapshot, ThermalPressure, Volume,
 };
 
 const GIB: u64 = 1 << 30;
@@ -77,6 +77,15 @@ const SYSTEM_PROCESSES: &[(&str, i32, f32)] = &[
     ("coreaudiod", 301, 0.0),
     ("trustd", 305, 0.0),
     ("airportd", 330, 0.0),
+];
+
+/// Process ID and the shares of the received and the sent data.
+const TRAFFIC_SHARES: &[(i32, f64, f64)] = &[
+    (502, 0.61, 0.08),
+    (710, 0.19, 0.57),
+    (890, 0.08, 0.21),
+    (881, 0.05, 0.07),
+    (801, 0.03, 0.02),
 ];
 
 /// Returns facts about an imaginary Mac.
@@ -180,7 +189,7 @@ pub fn snapshot(seconds: u64) -> Snapshot {
                 adapter_watts: None,
             }),
         },
-        processes: processes(load, gpu, seconds),
+        processes: processes(load, gpu, receive, send, seconds),
     }
 }
 
@@ -204,6 +213,7 @@ pub fn process(pid: i32, parent_pid: i32, name: &str, cpu_percent: Option<f32>) 
         parent_pid,
         state: ProcessState::Active,
         gpu: 0.0,
+        network: cpu_percent.map(|_| ProcessTraffic::default()),
         usage: cpu_percent.map(|cpu_percent| ProcessUsage {
             cpu_percent,
             ..ProcessUsage::default()
@@ -215,8 +225,16 @@ fn started_at() -> SystemTime {
     UNIX_EPOCH + START - Duration::from_secs(5_400)
 }
 
-fn processes(load: f32, gpu: f32, seconds: u64) -> Vec<ProcessSample> {
+fn processes(load: f32, gpu: f32, receive: f64, send: f64, seconds: u64) -> Vec<ProcessSample> {
     let started_at = started_at();
+    let traffic = |pid: i32| {
+        let shares = TRAFFIC_SHARES.iter().find(|shares| shares.0 == pid);
+        let (_, receive_share, send_share) = shares.copied().unwrap_or_default();
+        Some(ProcessTraffic {
+            receive_rate: receive * receive_share,
+            send_rate: send * send_share,
+        })
+    };
     let own = PROCESSES.iter().enumerate().map(
         |(index, &(name, pid, parent_pid, cpu, memory, gpu_share, watts))| {
             let variation = (0.55 + load) * (0.85 + 0.3 * noise(seconds, 20 + index as u64));
@@ -231,6 +249,7 @@ fn processes(load: f32, gpu: f32, seconds: u64) -> Vec<ProcessSample> {
                 parent_pid,
                 state: ProcessState::Active,
                 gpu: gpu_share * (0.6 + gpu),
+                network: traffic(pid),
                 usage: Some(ProcessUsage {
                     cpu_percent: cpu * variation,
                     memory: memory * MIB,
@@ -254,6 +273,7 @@ fn processes(load: f32, gpu: f32, seconds: u64) -> Vec<ProcessSample> {
             parent_pid: i32::from(pid != 1),
             state: ProcessState::Active,
             gpu: gpu_share * (0.6 + gpu),
+            network: None,
             usage: None,
         });
     own.chain(system).collect()

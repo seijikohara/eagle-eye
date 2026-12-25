@@ -84,7 +84,6 @@ Each resource has a panel with its current value, its history, and its most impo
 | Disk | Read and written data | Free space of each volume, operations |
 
 The last line names the process that uses the resource most.
-The network panel has no such line, because macOS does not offer this value.
 A small panel shows fewer readings.
 
 ### Compare all resources at one moment
@@ -163,7 +162,7 @@ Drag a border to change the size of the panels next to it.
 
 | Keys | Action |
 | --- | --- |
-| <kbd>⌘1</kbd> to <kbd>⌘5</kbd> | Sort the processes by CPU, memory, GPU, disk, or power |
+| <kbd>⌘1</kbd> to <kbd>⌘6</kbd> | Sort the processes by CPU, memory, GPU, network, disk, or power |
 | <kbd>Space</kbd> | Pause, or return to live data |
 | <kbd>←</kbd> <kbd>→</kbd> | Show the previous or the next sample |
 | <kbd>⌘L</kbd> | Return to live data |
@@ -180,9 +179,9 @@ Drag a border to change the size of the panels next to it.
 
 ## Limits
 
-- **Processes of other users:** macOS hides their CPU, memory, and disk use. Eagle Eye shows a dash instead, because it runs without administrator rights.
-- **Network use of a process:** macOS offers no public interface for this value. The network panel shows only totals.
-- **Power and temperature:** Eagle Eye reads these values from undocumented macOS interfaces. A macOS update can remove them. Eagle Eye then hides the affected values.
+- **Processes of other users:** macOS hides their CPU, memory, network, and disk use. Eagle Eye shows a dash instead, because it runs without administrator rights.
+- **Network use of a process:** The network column does not contain traffic inside the Mac. The total in the network panel also contains the traffic of the system and of other users, so it can be higher than the sum of the column.
+- **Undocumented interfaces:** macOS has no public interface for the network use of a process, the power, and the temperature. Eagle Eye reads these values from undocumented interfaces. A macOS update can remove them. Eagle Eye then hides the affected values.
 
 ## Performance
 
@@ -190,23 +189,24 @@ A system monitor must not load the system that it measures.
 Eagle Eye reads kernel counters directly and never starts a helper command.
 It draws a frame only for a new sample, an input, or a chart that moves. It draws nothing while the window is hidden.
 
-These results come from a MacBook Pro with an M2 Pro chip and about 870 processes.
+These results come from a MacBook Pro with an M2 Pro chip and 720 to 850 processes.
 The window had 1440 x 900 points on a display without Retina resolution.
 
 | Settings | CPU use of one core |
 | --- | --- |
-| Defaults, hidden window | 1.2% |
-| Defaults, visible window | 2.2% to 2.9% |
-| Update interval of 5 s | 0.5% |
-| Update interval of 0.5 s | 4.8% to 5.6% |
-| Chart motion of 30 fps or 60 fps | 8.5% to 9.2% |
-| Chart motion of 60 fps with curved lines | 12.8% to 16.8% |
+| Defaults, hidden window | 1.5% |
+| Defaults, visible window | 1.7% to 3.5% |
+| Update interval of 5 s | 1.0% |
+| Update interval of 0.5 s | 3.3% to 3.7% |
+| Chart motion of 30 fps or 60 fps | 8.6% to 10.3% |
+| Chart motion of 60 fps with curved lines | 12.3% |
 
 The two frame rates cost the same in this window, because a chart moves only when the change is visible.
 A larger window or a shorter time range needs more frames.
 
-The memory footprint is 56 MB to 72 MB after two minutes.
-To prepare a frame for a new sample takes 5.4 ms of CPU time (median).
+The memory footprint is 56 MB to 72 MB after two minutes. One hour of history adds about 20 MB.
+A larger window needs more memory. A window of 2560 x 1570 points needs about 125 MB.
+To prepare a frame for a new sample takes 4.6 ms of CPU time (median).
 To measure the frames on your Mac, run this command:
 
 ```sh

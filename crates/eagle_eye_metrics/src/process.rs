@@ -14,7 +14,9 @@ use std::{
 use crate::{
     gpu::GpuTimes,
     host::system_time,
+    rate::ByteCounters,
     rate::per_second,
+    sys::connections::ConnectionMonitor,
     sys::sysctl::{self, PlainData},
 };
 
@@ -121,6 +123,22 @@ impl ProcessUsage {
     }
 }
 
+/// Network traffic since the previous sample, without traffic inside the Mac.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ProcessTraffic {
+    /// Bytes received per second.
+    pub receive_rate: f64,
+    /// Bytes sent per second.
+    pub send_rate: f64,
+}
+
+impl ProcessTraffic {
+    /// Returns bytes received and sent per second.
+    pub fn rate(&self) -> f64 {
+        self.receive_rate + self.send_rate
+    }
+}
+
 /// One process at one moment.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProcessSample {
@@ -132,6 +150,9 @@ pub struct ProcessSample {
     pub state: ProcessState,
     /// Share of time that the GPU worked for this process, from 0 to 1.
     pub gpu: f32,
+    /// Network traffic. `None` if another user owns the process, or if this
+    /// version of macOS does not report traffic.
+    pub network: Option<ProcessTraffic>,
     /// Resource use. `None` if another user owns the process, because macOS
     /// shows that data only to administrators.
     pub usage: Option<ProcessUsage>,
@@ -251,6 +272,7 @@ pub(crate) struct ProcessCollector {
     tracked: HashMap<ProcessId, TrackedProcess>,
     users: HashMap<u32, Arc<str>>,
     timebase: Timebase,
+    connections: Option<ConnectionMonitor>,
     generation: u64,
 }
 
@@ -261,6 +283,7 @@ impl ProcessCollector {
             tracked: HashMap::new(),
             users: HashMap::new(),
             timebase: Timebase::read(),
+            connections: ConnectionMonitor::start(),
             generation: 0,
         }
     }
@@ -279,6 +302,10 @@ impl ProcessCollector {
             }
         };
 
+        let traffic = self
+            .connections
+            .as_ref()
+            .map(ConnectionMonitor::take_traffic);
         let elapsed_nanoseconds = elapsed.as_nanos().max(1) as f64;
         let mut samples = Vec::with_capacity(bytes.len() / size_of::<KernelProcess>());
         for kernel in sysctl::records::<KernelProcess>(bytes) {
@@ -339,6 +366,14 @@ impl ProcessCollector {
                 parent_pid: kernel.parent_pid,
                 state: kernel.state(),
                 gpu: (gpu_delta as f64 / elapsed_nanoseconds).min(1.0) as f32,
+                network: usage.and(traffic.as_ref()).map(|traffic| {
+                    let bytes = traffic.get(&id.pid).copied().unwrap_or_default();
+                    let rates = bytes.rates_since(ByteCounters::default(), elapsed);
+                    ProcessTraffic {
+                        receive_rate: rates.inbound,
+                        send_rate: rates.outbound,
+                    }
+                }),
                 usage,
             });
         }
@@ -567,6 +602,7 @@ mod tests {
         assert_eq!(&*current.identity.user, user_name(uid));
         assert!(current.identity.started_at <= SystemTime::now());
         assert!(current.usage.unwrap().memory > 0);
+        assert!(current.network.is_some());
     }
 
     #[test]

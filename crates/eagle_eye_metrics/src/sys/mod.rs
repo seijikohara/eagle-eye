@@ -4,6 +4,7 @@ use std::ptr::NonNull;
 
 use objc2_core_foundation::{CFRetained, Type};
 
+pub(crate) mod connections;
 pub(crate) mod dynamic_library;
 pub(crate) mod energy_report;
 pub(crate) mod registry;

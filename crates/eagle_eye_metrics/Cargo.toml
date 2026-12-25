@@ -12,6 +12,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+block2.workspace = true
+dispatch2.workspace = true
 libc.workspace = true
 log.workspace = true
 mach2.workspace = true

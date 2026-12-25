@@ -89,9 +89,8 @@ impl Panel {
                 .gap_1p5()
                 .font_weight(FontWeight::SEMIBOLD)
         };
-        let Some((column, action)) = Column::for_resource(self.resource)
-            .and_then(|column| Some((column, actions::sort_by(column)?)))
-        else {
+        let column = Column::for_resource(self.resource);
+        let Some(action) = actions::sort_by(column) else {
             return base(div()).child(name).children(mark).into_any_element();
         };
         let hint: SharedString = format!("Sort the processes by {}", column.label()).into();

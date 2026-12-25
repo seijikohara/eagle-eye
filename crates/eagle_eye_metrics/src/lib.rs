@@ -42,7 +42,7 @@ pub use memory::{MemoryPressure, MemorySample};
 pub use network::{Interface, NetworkSample};
 pub use power::{Battery, PowerSample, ThermalPressure};
 pub use process::{
-    ProcessDetails, ProcessId, ProcessIdentity, ProcessSample, ProcessState, ProcessUsage,
-    Termination, process_details, terminate,
+    ProcessDetails, ProcessId, ProcessIdentity, ProcessSample, ProcessState, ProcessTraffic,
+    ProcessUsage, Termination, process_details, terminate,
 };
 pub use sampler::{Sampler, Snapshot};
