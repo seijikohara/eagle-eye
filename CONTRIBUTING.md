@@ -72,6 +72,9 @@ The date is the date in Japan. `N` counts the releases of that day and starts at
 To build the same commit again, run `gh workflow run release.yml --ref main`.
 The new release gets the next number.
 
+The [Homebrew tap](https://github.com/seijikohara/homebrew-tap) looks for a new release once a day.
+To update the cask immediately, run `gh workflow run update.yml --repo seijikohara/homebrew-tap`.
+
 If the release workflow fails, no release appears. Correct the cause, and run the workflow again.
 If the nightly workflow fails, the previous nightly build stays available.
 
