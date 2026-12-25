@@ -12,7 +12,6 @@ use std::{
 };
 
 use crate::{
-    gpu::GpuTimes,
     host::system_time,
     rate::ByteCounters,
     rate::per_second,
@@ -234,8 +233,8 @@ impl KernelProcess {
 /// `struct rusage_info_v6` from `sys/resource.h`.
 #[derive(Clone, Copy)]
 #[repr(C)]
-struct ResourceUsage {
-    base: libc::rusage_info_v4,
+pub(crate) struct ResourceUsage {
+    pub(crate) base: libc::rusage_info_v4,
     _flags: u64,
     _performance_core_counters: [u64; 4],
     energy_nanojoules: u64,
@@ -260,10 +259,13 @@ struct Counters {
 struct TrackedProcess {
     identity: Arc<ProcessIdentity>,
     command: [u8; 17],
+    uid: u32,
+    /// Whether macOS refuses to show the usage. The answer stays the same until
+    /// the process gets a different user or a different executable.
+    is_denied: bool,
     /// Zero for a process that started after the previous sample, which makes
     /// its first rates correct.
     counters: Counters,
-    gpu_nanoseconds: u64,
     generation: u64,
 }
 
@@ -290,8 +292,9 @@ impl ProcessCollector {
 
     /// Returns every running process.
     ///
-    /// The first call sets the baseline, so its rates are not meaningful.
-    pub(crate) fn sample(&mut self, elapsed: Duration, gpu_times: &GpuTimes) -> Vec<ProcessSample> {
+    /// The first call sets the baseline, so its rates are not meaningful. The
+    /// GPU load is zero until the GPU collector sets it.
+    pub(crate) fn sample(&mut self, elapsed: Duration) -> Vec<ProcessSample> {
         self.generation += 1;
         let mut mib = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_ALL, 0];
         let bytes = match sysctl::read_list(&mut mib, &mut self.buffer) {
@@ -314,23 +317,31 @@ impl ProcessCollector {
             let tracked = self.tracked.entry(id).or_insert_with(|| TrackedProcess {
                 identity: Arc::new(identify(&kernel, users)),
                 command: kernel.command,
+                uid: kernel.uid,
+                is_denied: false,
                 counters: Counters::default(),
-                gpu_nanoseconds: 0,
                 generation: 0,
             });
-            if tracked.command != kernel.command {
+            if tracked.command != kernel.command || tracked.uid != kernel.uid {
                 // The process replaced its executable, as shells do with
-                // `exec`.
+                // `exec`, or its user, as `login` does.
                 tracked.identity = Arc::new(identify(&kernel, users));
                 tracked.command = kernel.command;
+                tracked.uid = kernel.uid;
+                tracked.is_denied = false;
             }
             tracked.generation = self.generation;
 
-            let gpu_nanoseconds = gpu_times.get(&id.pid).copied().unwrap_or(0);
-            let gpu_delta = gpu_nanoseconds.saturating_sub(tracked.gpu_nanoseconds);
-            tracked.gpu_nanoseconds = gpu_nanoseconds;
-
-            let usage = read_usage(id.pid).map(|usage| {
+            let usage = if tracked.is_denied {
+                None
+            } else {
+                read_usage(id.pid)
+                    .inspect_err(|error| {
+                        tracked.is_denied = error.raw_os_error() == Some(libc::EPERM);
+                    })
+                    .ok()
+            };
+            let usage = usage.map(|usage| {
                 let current = Counters {
                     cpu_nanoseconds: self
                         .timebase
@@ -365,7 +376,7 @@ impl ProcessCollector {
                 identity: Arc::clone(&tracked.identity),
                 parent_pid: kernel.parent_pid,
                 state: kernel.state(),
-                gpu: (gpu_delta as f64 / elapsed_nanoseconds).min(1.0) as f32,
+                gpu: 0.0,
                 network: usage.and(traffic.as_ref()).map(|traffic| {
                     let bytes = traffic.get(&id.pid).copied().unwrap_or_default();
                     let rates = bytes.rates_since(ByteCounters::default(), elapsed);
@@ -420,13 +431,16 @@ fn read_path(pid: i32) -> Option<String> {
     (!path.is_empty()).then(|| String::from_utf8_lossy(path).into_owned())
 }
 
-/// Returns `None` if another user owns the process.
-fn read_usage(pid: i32) -> Option<ResourceUsage> {
+/// Fails with `EPERM` if another user owns the process.
+pub(crate) fn read_usage(pid: i32) -> io::Result<ResourceUsage> {
     let mut usage = MaybeUninit::<ResourceUsage>::zeroed();
     // SAFETY: `usage` has the size that this flavor requires.
     let status = unsafe { libc::proc_pid_rusage(pid, RUSAGE_INFO_V6, usage.as_mut_ptr().cast()) };
+    if status != 0 {
+        return Err(io::Error::last_os_error());
+    }
     // SAFETY: The buffer started zeroed, and every field is an integer.
-    (status == 0).then(|| unsafe { usage.assume_init() })
+    Ok(unsafe { usage.assume_init() })
 }
 
 fn user_name(uid: u32) -> String {
@@ -454,15 +468,15 @@ fn user_name(uid: u32) -> String {
     }
 }
 
-/// Converts Mach time units, which differ between Intel and Apple silicon.
+/// Converts Mach time units.
 #[derive(Clone, Copy, Debug)]
-struct Timebase {
+pub(crate) struct Timebase {
     numerator: u64,
     denominator: u64,
 }
 
 impl Timebase {
-    fn read() -> Self {
+    pub(crate) fn read() -> Self {
         let mut info = mach2::mach_time::mach_timebase_info_data_t { numer: 0, denom: 0 };
         // SAFETY: `info` is writable.
         unsafe { mach2::mach_time::mach_timebase_info(&mut info) };
@@ -472,7 +486,7 @@ impl Timebase {
         }
     }
 
-    fn to_nanoseconds(self, units: u64) -> u64 {
+    pub(crate) fn to_nanoseconds(self, units: u64) -> u64 {
         (u128::from(units) * u128::from(self.numerator) / u128::from(self.denominator)) as u64
     }
 }
@@ -585,7 +599,7 @@ mod tests {
 
     #[test]
     fn identifies_the_current_process() {
-        let samples = ProcessCollector::new().sample(Duration::from_secs(1), &GpuTimes::new());
+        let samples = ProcessCollector::new().sample(Duration::from_secs(1));
         let current = find(&samples, process::id());
         assert_eq!(
             current.parent_pid,
@@ -611,7 +625,7 @@ mod tests {
         if unsafe { libc::getuid() } == 0 {
             return;
         }
-        let samples = ProcessCollector::new().sample(Duration::from_secs(1), &GpuTimes::new());
+        let samples = ProcessCollector::new().sample(Duration::from_secs(1));
         let launchd = find(&samples, 1);
         assert_eq!(launchd.identity.name, "launchd");
         assert_eq!(launchd.usage, None);
@@ -620,13 +634,13 @@ mod tests {
     #[test]
     fn measures_a_busy_thread_as_one_core() {
         let mut collector = ProcessCollector::new();
-        collector.sample(Duration::from_secs(1), &GpuTimes::new());
+        collector.sample(Duration::from_secs(1));
         let start = Instant::now();
         let mut value = 0_u64;
         while start.elapsed() < Duration::from_millis(300) {
             value = black_box(value.wrapping_add(1));
         }
-        let samples = collector.sample(start.elapsed(), &GpuTimes::new());
+        let samples = collector.sample(start.elapsed());
         let cpu = find(&samples, process::id()).usage.unwrap().cpu_percent;
         assert!(cpu > 50.0, "one busy thread reported {cpu}%");
     }
@@ -634,7 +648,7 @@ mod tests {
     #[test]
     fn terminates_only_the_matching_process() {
         let mut child = Command::new("/bin/sleep").arg("60").spawn().unwrap();
-        let samples = ProcessCollector::new().sample(Duration::from_secs(1), &GpuTimes::new());
+        let samples = ProcessCollector::new().sample(Duration::from_secs(1));
         let id = find(&samples, child.id()).identity.id;
         assert_eq!(ProcessId::of_running(id.pid), Some(id));
         let own_id = ProcessId::of_running(process::id() as i32).unwrap();
@@ -659,7 +673,7 @@ mod tests {
 
     #[test]
     fn never_ends_the_kernel() {
-        let samples = ProcessCollector::new().sample(Duration::from_secs(1), &GpuTimes::new());
+        let samples = ProcessCollector::new().sample(Duration::from_secs(1));
         let kernel = find(&samples, 0).identity.id;
         assert!(kernel.is_kernel());
         let error = terminate(kernel, Termination::Quit).unwrap_err();

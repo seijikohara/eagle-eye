@@ -240,11 +240,7 @@ impl Render for Workspace {
                 .w(size.width)
                 .h(size.height)
                 .border_color(border)
-                .child(
-                    self.panels[resource as usize]
-                        .clone()
-                        .cached(cached.clone()),
-                )
+                .child(self.panels[resource as usize].clone())
         };
         let has_details = self.process_table.read(cx).has_details();
         let dividers = Divider::ALL
@@ -383,17 +379,13 @@ impl Render for Workspace {
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_none()
-                            .border_r_1()
-                            .border_color(border)
-                            .children(COLUMN.into_iter().enumerate().map(|(index, resource)| {
-                                panel(resource).when(index > 0, |this| this.border_t_1())
-                            })),
-                    )
+                    .child(div().flex().flex_col().flex_none().children(
+                        COLUMN.into_iter().enumerate().map(|(index, resource)| {
+                            panel(resource)
+                                .border_r_1()
+                                .when(index > 0, |this| this.border_t_1())
+                        }),
+                    ))
                     .child(
                         div()
                             .flex_1()

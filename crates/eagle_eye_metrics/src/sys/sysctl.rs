@@ -1,10 +1,10 @@
 //! Typed access to `sysctl` values.
 
 use std::{
-    ffi::{CStr, c_int, c_void},
+    ffi::{CStr, c_char, c_int, c_void},
     io,
     mem::{self, MaybeUninit},
-    ptr,
+    ptr, slice,
 };
 
 /// Extra room for list-style queries. The list can grow between the call that
@@ -42,6 +42,17 @@ pub(crate) fn records<T: PlainData>(bytes: &[u8]) -> impl Iterator<Item = T> {
         // pattern. The read does not require alignment.
         unsafe { ptr::read_unaligned(record.as_ptr().cast::<T>()) }
     })
+}
+
+/// Returns the bytes of a C string without its terminator.
+pub(crate) fn text(characters: &[c_char]) -> &[u8] {
+    // SAFETY: Both types are single bytes.
+    let bytes =
+        unsafe { slice::from_raw_parts(characters.as_ptr().cast::<u8>(), characters.len()) };
+    bytes
+        .iter()
+        .position(|&byte| byte == 0)
+        .map_or(bytes, |end| &bytes[..end])
 }
 
 /// Reads a fixed-size value by name.

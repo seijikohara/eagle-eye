@@ -1,6 +1,6 @@
 //! Collection of all metrics into one snapshot.
 
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::{
     cpu::{CpuCollector, CpuSample},
@@ -57,7 +57,7 @@ impl Sampler {
         let mut gpu = GpuCollector::new();
         let mut processes = ProcessCollector::new();
         let sampled_at = Instant::now();
-        processes.sample(sampled_at.elapsed(), &gpu.process_times());
+        gpu.measure_processes(Duration::ZERO, &mut processes.sample(Duration::ZERO));
         Self {
             host: HostInfo::read(clusters),
             cpu,
@@ -81,6 +81,8 @@ impl Sampler {
         let now = Instant::now();
         let elapsed = now.duration_since(self.sampled_at);
         self.sampled_at = now;
+        let mut processes = self.processes.sample(elapsed);
+        self.gpu.measure_processes(elapsed, &mut processes);
         Snapshot {
             taken_at: SystemTime::now(),
             cpu: self.cpu.sample(),
@@ -89,7 +91,7 @@ impl Sampler {
             network: self.network.sample(elapsed),
             disk: self.disk.sample(elapsed),
             power: self.power.sample(),
-            processes: self.processes.sample(elapsed, &self.gpu.process_times()),
+            processes,
         }
     }
 }
@@ -102,9 +104,10 @@ impl Default for Sampler {
 
 #[cfg(test)]
 mod tests {
-    use std::{thread, time::Duration};
+    use std::thread;
 
     use super::*;
+    use crate::process::Timebase;
 
     fn assert_send<T: Send>() {}
 
@@ -114,30 +117,62 @@ mod tests {
         assert_send::<Snapshot>();
     }
 
+    /// The processor work of this process, including the threads of the
+    /// system frameworks.
+    fn own_work() -> (Duration, u64) {
+        let usage = crate::process::read_usage(std::process::id() as i32).unwrap();
+        let time =
+            Timebase::read().to_nanoseconds(usage.base.ri_user_time + usage.base.ri_system_time);
+        (Duration::from_nanos(time), usage.base.ri_instructions)
+    }
+
     #[test]
     #[ignore = "prints the cost of each collector"]
     fn collector_costs() {
+        const SAMPLES: u32 = 20;
+        const INTERVAL: Duration = Duration::from_millis(500);
         let mut sampler = Sampler::new();
-        for _ in 0..3 {
-            thread::sleep(Duration::from_millis(500));
-            let elapsed = Duration::from_millis(500);
-            macro_rules! time {
+        let mut costs: Vec<(&str, [f64; 3])> = Vec::new();
+        for _ in 0..SAMPLES {
+            thread::sleep(INTERVAL);
+            let mut position = 0;
+            macro_rules! measure {
                 ($name:literal, $work:expr) => {{
-                    let start = Instant::now();
+                    let (start, (time, instructions)) = (Instant::now(), own_work());
                     let result = $work;
-                    println!("{:>12}: {:>8.2?}", $name, start.elapsed());
+                    let (later_time, later_instructions) = own_work();
+                    if costs.len() == position {
+                        costs.push(($name, [0.0; 3]));
+                    }
+                    let cost = &mut costs[position].1;
+                    cost[0] += start.elapsed().as_secs_f64() * 1e6;
+                    cost[1] += (later_time - time).as_secs_f64() * 1e6;
+                    cost[2] += (later_instructions - instructions) as f64 / 1e3;
+                    position += 1;
                     result
                 }};
             }
-            time!("cpu", sampler.cpu.sample());
-            time!("memory", sampler.memory.sample());
-            time!("gpu", sampler.gpu.sample());
-            time!("network", sampler.network.sample(elapsed));
-            time!("disk", sampler.disk.sample(elapsed));
-            time!("power", sampler.power.sample());
-            let times = time!("gpu times", sampler.gpu.process_times());
-            time!("processes", sampler.processes.sample(elapsed, &times));
-            println!();
+            measure!("nothing", ());
+            measure!("cpu", sampler.cpu.sample());
+            measure!("memory", sampler.memory.sample());
+            measure!("gpu", sampler.gpu.sample());
+            measure!("network", sampler.network.sample(INTERVAL));
+            measure!("disk", sampler.disk.sample(INTERVAL));
+            measure!("power", sampler.power.sample());
+            let mut processes = measure!("processes", sampler.processes.sample(INTERVAL));
+            measure!(
+                "gpu loads",
+                sampler.gpu.measure_processes(INTERVAL, &mut processes)
+            );
+            let _ = position;
+        }
+        println!(
+            "{:>12} {:>10} {:>10} {:>14}",
+            "", "Time", "CPU time", "Instructions"
+        );
+        for (name, cost) in costs {
+            let [time, cpu, instructions] = cost.map(|total| total / f64::from(SAMPLES));
+            println!("{name:>12} {time:>7.0} µs {cpu:>7.0} µs {instructions:>13.0}k");
         }
     }
 

@@ -38,7 +38,8 @@ const MEASURED_FRAMES: u64 = 200;
 /// A window that fills a 4K display.
 const FULL_SCREEN: Size<Pixels> = size(px(3_840.), px(2_130.));
 
-/// The frame times for each event.
+/// The frame times for each event. A headless window draws a frame at the end of
+/// each update that changes a view.
 struct Measurement {
     samples: Vec<Duration>,
     pointer_moves: Vec<Duration>,
@@ -113,7 +114,6 @@ fn measure(size: Size<Pixels>, range: TimeRange, lines: LineShape) -> Result<Mea
         let start = Instant::now();
         cx.update(|cx| monitor.update(cx, |monitor, cx| monitor.record(snapshot, cx)));
         cx.run_until_parked();
-        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))?;
         if frame >= WARM_UP_FRAMES {
             samples.push(start.elapsed());
         }
@@ -132,7 +132,6 @@ fn measure(size: Size<Pixels>, range: TimeRange, lines: LineShape) -> Result<Mea
             window.dispatch_event(PlatformInput::MouseMove(event), cx);
         })?;
         cx.run_until_parked();
-        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))?;
         if frame >= WARM_UP_FRAMES {
             pointer_moves.push(start.elapsed());
         }
@@ -155,9 +154,7 @@ fn measure(size: Size<Pixels>, range: TimeRange, lines: LineShape) -> Result<Mea
         cx.run_until_parked();
         let start = Instant::now();
         let callbacks = cx.update_window(window.into(), |_, window, cx| {
-            let callbacks = window.simulate_next_frame(cx);
-            window.draw(cx).clear(cx);
-            callbacks
+            window.simulate_next_frame(cx)
         })?;
         assert!(callbacks > 0, "the charts do not move");
         if frame >= WARM_UP_FRAMES {

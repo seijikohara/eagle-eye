@@ -323,8 +323,8 @@ fn interface(
     send_rate: f64,
 ) -> Interface {
     Interface {
-        name: name.to_owned(),
-        display_name: display_name.map(str::to_owned),
+        name: name.into(),
+        display_name: display_name.map(Into::into),
         address: Some(Ipv4Addr::new(192, 0, 2, 10 + name.len() as u8)),
         receive_rate,
         send_rate,
@@ -335,8 +335,8 @@ fn interface(
 
 fn volume(name: &str, mount_point: &str, total_gb: u64, available_gb: u64) -> Volume {
     Volume {
-        name: name.to_owned(),
-        mount_point: mount_point.to_owned(),
+        name: name.into(),
+        mount_point: mount_point.into(),
         total: total_gb * 1_000_000_000,
         available: available_gb * 1_000_000_000,
         is_read_only: false,

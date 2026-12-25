@@ -1,17 +1,16 @@
 //! The list of processes and the details of the selected process.
 
-use std::{ops::Range, sync::Arc};
+use std::{cell::RefCell, ops::Range, rc::Rc};
 
 use eagle_eye_metrics::{
     ProcessDetails, ProcessId, ProcessSample, ProcessState, Termination, process_details, terminate,
 };
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, Hsla,
-    IntoElement, Pixels, PromptButton, PromptLevel, Render, RenderImage, Role, ScrollStrategy,
-    SharedString, Subscription, Task, UniformListScrollHandle, Window, canvas, div, fill, img,
-    point,
+    AnyElement, App, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, FontWeight, Hsla,
+    IntoElement, Pixels, PromptButton, PromptLevel, Render, Role, ScrollStrategy, SharedString,
+    Stateful, Subscription, Task, UniformListScrollHandle, Window, canvas, div, img,
     prelude::{FluentBuilder, *},
-    px, size, uniform_list,
+    px, uniform_list,
 };
 
 use crate::{
@@ -21,38 +20,29 @@ use crate::{
     monitor::Monitor,
     process_list::{Column, Direction, Options, Row, Sort, arrange},
     theme::{ActiveTheme as _, Theme, tabular_digits},
-    trends::{self, Trend},
+    trends::Trend,
     ui::{
         app_icons::{AppIcons, ProcessIcon},
         components::{Button, PANEL_PADDING, Tooltip, control, icon},
         layout::Layout,
+        process_row::{
+            Cell, Placement, ROW_HEIGHT, RowContent, VALUE_PADDING, is_right_aligned, place,
+            total_width,
+        },
+        text::RecentTexts,
         text_input::{TextChanged, TextInput},
     },
 };
 
-const ROW_HEIGHT: Pixels = px(24.);
+/// The space that each level of the tree adds.
 const INDENT: Pixels = px(14.);
-const ROW_ICON_SIZE: Pixels = px(16.);
+const TOGGLE_WIDTH: Pixels = px(14.);
+/// The space between a toggle and the icon of the process.
+const TOGGLE_GAP: Pixels = px(6.);
 const INSPECTOR_ICON_SIZE: Pixels = px(32.);
-const NAME_MIN_WIDTH: Pixels = px(176.);
-const PATH_MIN_WIDTH: Pixels = px(260.);
-/// The path takes the rest of a wide window. The name then stays close to the
-/// values, so a row is easy to follow.
-const NAME_MAX_WIDTH: Pixels = px(320.);
-/// The distance between the left edges of two bars in a chart.
-const BAR_PITCH: Pixels = px(2.);
-/// The gap between two bars is one pixel on a Retina display.
-const BAR_WIDTH: Pixels = px(1.5);
-const CHART_HEIGHT: Pixels = px(14.);
-/// The space between the value of a column and the chart of the next column. It
-/// is wider than the space between a chart and its value.
-const COLUMN_GAP: Pixels = px(12.);
 /// The charts of the other columns are weaker than the charts of the sorted
 /// column.
 const UNSORTED_CHART_OPACITY: f32 = 0.6;
-/// Aligns the header with the values, which leave space on their right side.
-const VALUE_PADDING: Pixels = px(4.);
-
 /// Columns that disappear first if the window is narrow.
 const OPTIONAL_COLUMNS: [Column; 9] = [
     Column::Path,
@@ -78,9 +68,10 @@ pub struct ProcessTable {
     /// not contain it.
     selected_process: Option<ProcessSample>,
     details: Option<ProcessDetails>,
-    /// Whether the window is wide enough for the path column.
-    shows_path: bool,
+    /// The visible columns.
+    pub(super) columns: Rc<[Placement]>,
     pub(super) shows_charts: bool,
+    recent_values: Rc<RefCell<RecentTexts>>,
     icons: Entity<AppIcons>,
     filter: Entity<TextInput>,
     focus_handle: FocusHandle,
@@ -116,8 +107,9 @@ impl ProcessTable {
             selected: None,
             selected_process: None,
             details: None,
-            shows_path: false,
+            columns: Rc::new([]),
             shows_charts: true,
+            recent_values: Rc::default(),
             icons,
             filter,
             focus_handle: cx.focus_handle(),
@@ -378,7 +370,7 @@ impl ProcessTable {
             ))
     }
 
-    fn render_header(&self, columns: &[Column], cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let sort = self.options.sort;
         div()
@@ -391,7 +383,8 @@ impl ProcessTable {
             .text_size(px(11.))
             .border_b_1()
             .border_color(theme.border)
-            .children(columns.iter().map(|&column| {
+            .children(self.columns.iter().map(|&placement| {
+                let column = placement.column;
                 let is_sorted = sort.column == column;
                 let direction = match sort.direction {
                     Direction::Ascending => Icon::ArrowUp,
@@ -403,14 +396,19 @@ impl ProcessTable {
                     (true, Direction::Descending) => format!("{}, descending", column.label()),
                 };
                 control(column.label(), Role::ColumnHeader, label, theme)
-                    .map(|this| self.size_column(this, column))
                     .flex()
+                    .flex_none()
                     .items_center()
                     .gap_0p5()
+                    .w(placement.width)
+                    .pl(placement.padding())
                     .when(is_right_aligned(column), |this| {
                         this.justify_end().pr(VALUE_PADDING - px(1.))
                     })
-                    .when(column == Column::Name, |this| this.ml(px(-1.)))
+                    // The focus ring stays outside the text.
+                    .when(column == Column::Name, |this| {
+                        this.ml(px(-1.)).w(placement.width + px(1.))
+                    })
                     .text_color(if is_sorted {
                         theme.text
                     } else {
@@ -427,18 +425,12 @@ impl ProcessTable {
             }))
     }
 
-    fn render_rows(
-        &mut self,
-        range: Range<usize>,
-        columns: &[Column],
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
+    fn render_rows(&mut self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
         range
             .filter_map(|index| Some((index, self.rows.get(index)?)))
             .map(|(index, row)| {
                 let icon = self.process_icon(&row.process, cx);
-                self.render_row(index, row, icon, columns, cx)
-                    .into_any_element()
+                self.render_row(index, row, icon, cx).into_any_element()
             })
             .collect()
     }
@@ -459,20 +451,37 @@ impl ProcessTable {
         index: usize,
         row: &Row,
         icon: ProcessIcon,
-        columns: &[Column],
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let id = row.process.identity.id;
         let is_selected = self.selected == Some(id);
         let (raised, hover) = (theme.raised, theme.hover);
-        let cells: Vec<_> = columns
-            .iter()
-            .map(|&column| match column {
-                Column::Name => self.render_name(index, row, &icon, cx),
-                _ => self.render_value(index, column, row, cx),
-            })
-            .collect();
+        let indent = if self.options.is_tree {
+            INDENT * row.depth as f32
+        } else {
+            px(0.)
+        };
+        let toggle = row
+            .is_expanded
+            .filter(|_| self.options.is_tree)
+            .map(|is_expanded| self.render_toggle(index, id, is_expanded, cx).ml(indent));
+        let content = RowContent {
+            icon,
+            icon_color: theme.text_faint,
+            // In a tree, the toggle has its space in each row.
+            indent: if self.options.is_tree {
+                indent + TOGGLE_WIDTH + TOGGLE_GAP
+            } else {
+                indent
+            },
+            cells: self
+                .columns
+                .iter()
+                .map(|placement| self.cell(placement.column, row, cx))
+                .collect(),
+        };
+        let (columns, recent_values) = (self.columns.clone(), self.recent_values.clone());
         div()
             .id(("process", index))
             .role(Role::Row)
@@ -480,6 +489,7 @@ impl ProcessTable {
             .aria_selected(is_selected)
             .aria_row_index(index)
             .aria_level(row.depth + 1)
+            .relative()
             .flex()
             .items_center()
             .w_full()
@@ -499,100 +509,69 @@ impl ProcessTable {
                 let is_repeated = this.selected == Some(id) && event.click_count() == 1;
                 this.select((!is_repeated).then_some(id), cx);
             }))
-            .children(cells)
-    }
-
-    fn render_name(
-        &self,
-        index: usize,
-        row: &Row,
-        process_icon: &ProcessIcon,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let theme = cx.theme();
-        let id = row.process.identity.id;
-        let toggle = row.is_expanded.map(|is_expanded| {
-            let (name, label) = if is_expanded {
-                (Icon::ChevronDown, "Hide child processes")
-            } else {
-                (Icon::ChevronRight, "Show child processes")
-            };
-            div()
-                .id(("expand", index))
-                .role(Role::Button)
-                .aria_label(label)
-                .aria_expanded(is_expanded)
-                .child(icon(name, theme.text_muted))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.set_expanded(id, !is_expanded, cx);
-                }))
-        });
-        div()
-            .map(|this| self.size_column(this, Column::Name))
-            .flex()
-            .items_center()
-            .gap_1p5()
-            .when(self.options.is_tree, |this| {
-                this.pl(INDENT * row.depth as f32)
-                    .child(div().flex_none().w(px(14.)).children(toggle))
-            })
-            .child(render_icon(process_icon, ROW_ICON_SIZE, theme))
             .child(
-                div()
-                    .debug_selector(|| format!("name-{index}"))
-                    .truncate()
-                    .child(row.process.identity.name.clone()),
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, (), window, cx| {
+                        let recent_values = &mut recent_values.borrow_mut();
+                        content.paint(&columns, recent_values, bounds, window, cx);
+                    },
+                )
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(PANEL_PADDING)
+                .right(PANEL_PADDING),
             )
-            .into_any_element()
+            .children(toggle)
     }
 
-    fn render_value(
+    /// Shows a button that hides or shows the children of a process.
+    fn render_toggle(
         &self,
         index: usize,
-        column: Column,
-        row: &Row,
+        id: ProcessId,
+        is_expanded: bool,
         cx: &Context<Self>,
-    ) -> AnyElement {
-        let theme = cx.theme();
-        let color = match column.value(&row.process) {
-            None if column.is_measurement() => theme.text_faint,
-            Some(0.) => theme.text_faint,
-            Some(_) if self.options.sort.column == column => theme.text,
-            _ => theme.text_muted,
+    ) -> Stateful<Div> {
+        let (name, label) = if is_expanded {
+            (Icon::ChevronDown, "Hide child processes")
+        } else {
+            (Icon::ChevronRight, "Show child processes")
         };
         div()
-            .map(|this| self.size_column(this, column))
-            .flex()
-            .items_center()
-            .font_features(tabular_digits())
-            .text_color(color)
-            .children(self.render_chart(column, row, cx).map(|chart| {
-                div()
-                    .debug_selector(|| format!("chart-{}-{index}", column.label()))
-                    .flex_none()
-                    .child(chart)
+            .id(("expand", index))
+            .role(Role::Button)
+            .aria_label(label)
+            .aria_expanded(is_expanded)
+            .w(TOGGLE_WIDTH)
+            .child(icon(name, cx.theme().text_muted))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.set_expanded(id, !is_expanded, cx);
             }))
-            .child(
-                div()
-                    .flex_1()
-                    .truncate()
-                    .when(is_right_aligned(column), |this| {
-                        this.text_right().pr(VALUE_PADDING)
-                    })
-                    .child(column.text(&row.process)),
-            )
-            .into_any_element()
+    }
+
+    fn cell(&self, column: Column, row: &Row, cx: &App) -> Cell {
+        let theme = cx.theme();
+        let is_sorted = self.options.sort.column == column;
+        let color = match column.value(&row.process) {
+            _ if column == Column::Name => theme.text,
+            None if column.is_measurement() => theme.text_faint,
+            Some(0.) => theme.text_faint,
+            Some(_) if is_sorted => theme.text,
+            _ => theme.text_muted,
+        };
+        Cell {
+            text: column.text(&row.process).into(),
+            color,
+            chart: self.chart(column, row, cx),
+        }
     }
 
     /// Returns the latest use of a process as a chart. The chart has the color
     /// of the panel that shows the same resource.
-    fn render_chart(
-        &self,
-        column: Column,
-        row: &Row,
-        cx: &Context<Self>,
-    ) -> Option<impl IntoElement + use<>> {
+    fn chart(&self, column: Column, row: &Row, cx: &App) -> Option<(Trend, Hsla)> {
         if !self.shows_charts {
             return None;
         }
@@ -604,33 +583,7 @@ impl ProcessTable {
         };
         let processes = std::iter::once(row.process.identity.id).chain(row.hidden.iter().copied());
         let trend = self.monitor.read(cx).trends().trend(processes, column)?;
-        Some(
-            canvas(
-                |_, _, _| (),
-                move |bounds, (), window, _| paint_trend(&trend, bounds, color, window),
-            )
-            .w(chart_width())
-            .h(CHART_HEIGHT),
-        )
-    }
-
-    fn size_column<E: Styled + FluentBuilder>(&self, element: E, column: Column) -> E {
-        let element = match column {
-            // The previous column can be right-aligned, so the texts would touch.
-            Column::User | Column::Path => element.pl(px(16.)),
-            _ if column.is_measurement() => element.pl(COLUMN_GAP),
-            _ => element,
-        };
-        match column_width(column, self.shows_charts) {
-            Some(width) => element.flex_none().w(width),
-            None => {
-                let has_limit = column == Column::Name && self.shows_path;
-                element
-                    .flex_1()
-                    .min_w_0()
-                    .when(has_limit, |this| this.max_w(NAME_MAX_WIDTH))
-            }
-        }
+        Some((trend, color))
     }
 
     fn render_inspector(&self, width: Pixels, cx: &mut Context<Self>) -> Option<impl IntoElement> {
@@ -717,9 +670,7 @@ impl ProcessTable {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .children(
-                            process_icon.map(|icon| render_icon(&icon, INSPECTOR_ICON_SIZE, theme)),
-                        )
+                        .children(process_icon.map(|icon| render_icon(&icon, theme)))
                         .child(
                             div()
                                 .flex_1()
@@ -817,82 +768,19 @@ impl ProcessTable {
     }
 }
 
-/// Draws the icon of a process in a square. The square stays empty until the
-/// icon is loaded, so the names do not move.
-fn render_icon(process_icon: &ProcessIcon, size: Pixels, theme: &Theme) -> AnyElement {
+/// Shows the icon of a process in a square.
+fn render_icon(process_icon: &ProcessIcon, theme: &Theme) -> Div {
     let square = div()
         .flex()
         .flex_none()
         .items_center()
         .justify_center()
-        .size(size);
-    let image = |image: &Arc<RenderImage>| img(image.clone()).size(size);
+        .size(INSPECTOR_ICON_SIZE);
     match process_icon {
-        ProcessIcon::App(app) if size > ROW_ICON_SIZE => square.child(image(&app.large)),
-        ProcessIcon::App(app) => square.child(image(&app.small)),
+        ProcessIcon::App(app) => square.child(img(app.large.clone()).size(INSPECTOR_ICON_SIZE)),
         ProcessIcon::Loading => square,
         ProcessIcon::Generic => square.child(icon(Icon::Command, theme.text_faint)),
     }
-    .into_any_element()
-}
-
-/// Returns the width of a column, or `None` for a column that grows with the
-/// window.
-fn column_width(column: Column, shows_charts: bool) -> Option<Pixels> {
-    // The width of a long value, such as "12.3 MB/s".
-    let value = match column {
-        Column::Name | Column::Path => return None,
-        Column::Pid => return Some(px(68.)),
-        Column::User => return Some(px(116.)),
-        Column::Cpu => px(47.),
-        Column::Memory => px(52.),
-        Column::Gpu => px(39.),
-        Column::Network | Column::Disk => px(64.),
-        Column::Power => px(51.),
-    };
-    let chart = if shows_charts { chart_width() } else { px(0.) };
-    Some(COLUMN_GAP + chart + value + VALUE_PADDING)
-}
-
-fn chart_width() -> Pixels {
-    BAR_PITCH * trends::BARS as f32
-}
-
-/// Draws the bars of a chart. A process that uses a resource has a bar of at
-/// least one pixel, so a low value differs from zero.
-fn paint_trend(trend: &Trend, bounds: Bounds<Pixels>, color: Hsla, window: &mut Window) {
-    let pixel = px(1. / window.scale_factor());
-    for (index, &share) in trend.iter().enumerate() {
-        if share <= 0. {
-            continue;
-        }
-        let height = (bounds.size.height * share).max(pixel);
-        let origin = point(
-            bounds.left() + BAR_PITCH * index as f32,
-            bounds.bottom() - height,
-        );
-        window.paint_quad(fill(Bounds::new(origin, size(BAR_WIDTH, height)), color));
-    }
-}
-
-/// Returns the smallest width that `columns` need.
-fn total_width(columns: &[Column], shows_charts: bool) -> Pixels {
-    columns
-        .iter()
-        .map(|&column| column_width(column, shows_charts).unwrap_or_else(|| min_width(column)))
-        .fold(px(0.), |sum, width| sum + width)
-}
-
-/// Returns the smallest width of a column that grows with the window.
-fn min_width(column: Column) -> Pixels {
-    match column {
-        Column::Path => PATH_MIN_WIDTH,
-        _ => NAME_MIN_WIDTH,
-    }
-}
-
-fn is_right_aligned(column: Column) -> bool {
-    !matches!(column, Column::Name | Column::User | Column::Path)
 }
 
 impl Render for ProcessTable {
@@ -905,8 +793,8 @@ impl Render for ProcessTable {
         };
         let width = layout.process_table_width() - inspector_width - PANEL_PADDING * 2.;
         let columns = self.visible_columns(width);
-        self.shows_path = columns.contains(&Column::Path);
         self.shows_charts = total_width(&columns, true) <= width;
+        self.columns = place(&columns, width, self.shows_charts).into();
         div()
             .id("process-table")
             .track_focus(&self.focus_handle)
@@ -931,7 +819,7 @@ impl Render for ProcessTable {
                             .flex_col()
                             .flex_1()
                             .min_h_0()
-                            .child(self.render_header(&columns, cx))
+                            .child(self.render_header(cx))
                             .map(|this| {
                                 if self.rows.is_empty() && !self.options.filter.is_empty() {
                                     this.child(self.render_no_match(cx))
@@ -940,10 +828,11 @@ impl Render for ProcessTable {
                                         uniform_list(
                                             "process-rows",
                                             self.rows.len(),
-                                            cx.processor(move |this, range, _, cx| {
-                                                this.render_rows(range, &columns, cx)
+                                            cx.processor(|this, range, _, cx| {
+                                                this.render_rows(range, cx)
                                             }),
                                         )
+                                        .debug_selector(|| "process-rows".to_owned())
                                         .flex_1()
                                         .track_scroll(&self.scroll),
                                     )

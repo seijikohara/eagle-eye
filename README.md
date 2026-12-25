@@ -193,24 +193,24 @@ A system monitor must not load the system that it measures.
 Eagle Eye reads kernel counters directly and never starts a helper command.
 It draws a frame only for a new sample, an input, or a chart that moves. It draws nothing while the window is hidden.
 
-These results come from a MacBook Pro with an M2 Pro chip and 680 to 850 processes.
+These results come from a MacBook Pro with an M2 Pro chip and about 730 processes.
 The window had 1440 x 900 points on a display without Retina resolution.
 
 | Settings | CPU use of one core |
 | --- | --- |
-| Defaults, hidden window | 1.5% |
-| Defaults, visible window | 1.7% to 3.5% |
-| Update interval of 5 s | 1.0% |
-| Update interval of 0.5 s | 3.3% to 3.7% |
-| Chart motion of 30 fps or 60 fps | 8.6% to 10.3% |
-| Chart motion of 60 fps with curved lines | 12.3% |
+| Defaults, hidden window | 1.1% to 1.6% |
+| Defaults, visible window | 1.9% to 2.3% |
+| Update interval of 5 s | 0.5% |
+| Update interval of 0.5 s | 4.3% |
+| Chart motion of 30 fps or 60 fps | 6.0% to 6.9% |
+| Chart motion of 60 fps with curved lines | 7.6% |
 
 The two frame rates cost the same in this window, because a chart moves only when the change is visible.
 A larger window or a shorter time range needs more frames.
 
-The memory footprint is 50 MB to 72 MB after two minutes. One hour of history adds about 20 MB.
-A larger window needs more memory. A window of 2560 x 1570 points needs about 125 MB.
-To prepare a frame for a new sample takes 5.1 ms of CPU time (median).
+The memory footprint is 50 MB to 70 MB after two minutes. One hour of history adds about 20 MB.
+A larger window needs more memory. A window of 2560 x 1570 points needs about 95 MB.
+To prepare a frame for a new sample takes 1.7 ms to 1.9 ms of CPU time (median).
 To measure the frames on your Mac, run this command:
 
 ```sh

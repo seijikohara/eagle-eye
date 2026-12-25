@@ -3,9 +3,9 @@
 use std::{ops::Range, rc::Rc};
 
 use gpui::{
-    App, Bounds, Context, Entity, Font, Hsla, LineJoin, PathBuilder, PathStyle, Pixels, Point,
-    ShapedLine, SharedString, StrokeOptions, Subscription, TextAlign, TextRun, Window, canvas,
-    fill, point, prelude::*, px, size,
+    App, Bounds, Context, Entity, FillOptions, FillRule, Hsla, PathBuilder, PathStyle, Pixels,
+    Point, SharedString, Subscription, TextAlign, Window, canvas, fill, point, prelude::*, px,
+    size,
 };
 
 use crate::{
@@ -14,8 +14,8 @@ use crate::{
     monitor::Monitor,
     resource::{ChartStyle, Resource, Scale, TimeRange},
     settings::LineShape,
-    theme::{ActiveTheme as _, Theme, tabular_digits},
-    ui::scroller::Scroller,
+    theme::{ActiveTheme as _, Theme},
+    ui::{scroller::Scroller, text::TextFormat},
 };
 
 const LINE_WIDTH: Pixels = px(1.5);
@@ -46,8 +46,14 @@ const CLUSTER_GAP: Pixels = px(7.);
 /// one rectangle, which keeps the number of drawn shapes small.
 const LANE_STEPS: f32 = 24.;
 
+/// The smallest distance between two points of a line. Closer points would
+/// share their pixels, which costs time and hides the shape of the line.
+const MIN_POINT_DISTANCE: Pixels = px(2.);
 const MAX_POINTS: usize = 420;
 const MAX_LANE_POINTS: usize = 240;
+/// The positions of the points are multiples of this distance. A line whose
+/// changes are too small to see is therefore level.
+const POSITION_STEP: Pixels = px(0.125);
 
 /// The parts of a plot.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -122,6 +128,8 @@ pub struct Plot {
     /// The content since the latest sample. A frame between two samples only
     /// moves it.
     drawing: Option<Rc<Drawing>>,
+    /// The width of the chart that `drawing` is for.
+    width: Pixels,
     _subscriptions: [Subscription; 3],
 }
 
@@ -141,6 +149,7 @@ impl Plot {
             resource,
             monitor,
             drawing: None,
+            width: px(0.),
             _subscriptions: subscriptions,
         }
     }
@@ -149,19 +158,29 @@ impl Plot {
         self.drawing = None;
         cx.notify();
     }
+
+    fn prepare(&mut self, bounds: Bounds<Pixels>, cx: &App) -> (PlotAreas, Rc<Drawing>) {
+        let monitor = self.monitor.read(cx);
+        let areas = PlotAreas::new(bounds, &lane_clusters(self.resource, monitor));
+        let width = areas.chart.size.width;
+        if self.width != width {
+            self.width = width;
+            self.drawing = None;
+        }
+        let drawing = self.drawing.get_or_insert_with(|| {
+            Rc::new(Drawing::new(self.resource, width, monitor, cx.theme()))
+        });
+        (areas, drawing.clone())
+    }
 }
 
 impl Render for Plot {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let monitor = self.monitor.read(cx);
-        let drawing = self
-            .drawing
-            .get_or_insert_with(|| Rc::new(Drawing::new(self.resource, monitor, cx.theme())))
-            .clone();
-        let time = monitor.window();
+        let time = self.monitor.read(cx).window();
+        let plot = cx.entity();
         canvas(
-            |_, _, _| (),
-            move |bounds, (), window, cx| drawing.paint(bounds, time, window, cx),
+            move |bounds, _, cx| plot.update(cx, |plot, cx| plot.prepare(bounds, cx)),
+            move |_, (areas, drawing), window, _| drawing.paint(&areas, time, window),
         )
         .size_full()
     }
@@ -189,9 +208,11 @@ struct Drawing {
 }
 
 impl Drawing {
-    fn new(resource: Resource, monitor: &Monitor, theme: &Theme) -> Self {
+    /// Prepares a chart with the given `width`.
+    fn new(resource: Resource, width: Pixels, monitor: &Monitor, theme: &Theme) -> Self {
         let window = monitor.window_until_next_sample();
-        let bucket = |max_points| monitor.window().bucket(max_points);
+        let distinct_points = (width / MIN_POINT_DISTANCE).max(1.) as usize;
+        let bucket = |max_points: usize| monitor.window().bucket(max_points.min(distinct_points));
         let parts = resource.parts();
         let style = resource.chart_style();
         let history = monitor.history();
@@ -241,14 +262,8 @@ impl Drawing {
     }
 
     /// Draws the part of the content inside `time`.
-    fn paint(&self, bounds: Bounds<Pixels>, time: TimeWindow, window: &mut Window, cx: &mut App) {
-        let clusters: Vec<_> = self
-            .lane_groups
-            .iter()
-            .map(|group| 0..group.lanes.len())
-            .collect();
-        let areas = PlotAreas::new(bounds, &clusters);
-        self.paint_grid(&areas, window, cx);
+    fn paint(&self, areas: &PlotAreas, time: TimeWindow, window: &mut Window) {
+        self.paint_grid(areas, window);
 
         // The mask hides the part of the line that starts left of the chart.
         let mask = Bounds::from_corners(
@@ -258,16 +273,16 @@ impl Drawing {
         window.with_content_mask(Some(gpui::ContentMask { bounds: mask }), |window| {
             for segment in &self.segments {
                 match self.style {
-                    ChartStyle::Stacked => self.paint_stack(segment, &areas, time, window),
-                    ChartStyle::Mirrored => self.paint_mirrored(segment, &areas, time, window),
+                    ChartStyle::Stacked => self.paint_stack(segment, areas, time, window),
+                    ChartStyle::Mirrored => self.paint_mirrored(segment, areas, time, window),
                 }
             }
         });
-        self.paint_lanes(&areas, time, window, cx);
-        self.paint_time_axis(&areas, time, window, cx);
+        self.paint_lanes(areas, time, window);
+        self.paint_time_axis(areas, time, window);
     }
 
-    fn paint_grid(&self, areas: &PlotAreas, window: &mut Window, cx: &mut App) {
+    fn paint_grid(&self, areas: &PlotAreas, window: &mut Window) {
         let chart = areas.chart;
         let labels = match self.style {
             ChartStyle::Stacked => [self.upper_bound, self.upper_bound / 2., 0.],
@@ -291,7 +306,6 @@ impl Drawing {
                 point(chart.right() + px(8.), label_y),
                 TextAlign::Left,
                 window,
-                cx,
             );
         }
     }
@@ -307,14 +321,11 @@ impl Drawing {
         let y = |value: f32| {
             chart.bottom() - chart.size.height * (value / self.upper_bound).clamp(0., 1.)
         };
-        let boundary = |parts: usize| -> Vec<Point<Pixels>> {
-            segment
-                .iter()
-                .map(|sample| {
-                    let sum: f32 = sample.values[..parts].iter().sum();
-                    point(areas.x(time, sample.time), y(sum))
-                })
-                .collect()
+        let boundary = |parts: usize| {
+            outline(segment.iter().map(|sample| {
+                let sum: f32 = sample.values[..parts].iter().sum();
+                point(areas.x(time, sample.time), y(sum))
+            }))
         };
         // The lower parts come last. An upper part without a value lies on the
         // line below it, and must not hide that line.
@@ -336,14 +347,11 @@ impl Drawing {
         let chart = areas.chart;
         let baseline = chart.center().y;
         let half = chart.size.height / 2.;
-        let line = |offset: &dyn Fn(&ChartPoint) -> f32| -> Vec<Point<Pixels>> {
-            segment
-                .iter()
-                .map(|sample| {
-                    let share = (offset(sample) / self.upper_bound).clamp(-1., 1.);
-                    point(areas.x(time, sample.time), baseline - half * share)
-                })
-                .collect()
+        let line = |offset: &dyn Fn(&ChartPoint) -> f32| {
+            outline(segment.iter().map(|sample| {
+                let share = (offset(sample) / self.upper_bound).clamp(-1., 1.);
+                point(areas.x(time, sample.time), baseline - half * share)
+            }))
         };
         let middle = line(&|_| 0.);
         for (index, &color) in self.colors.iter().enumerate() {
@@ -353,7 +361,7 @@ impl Drawing {
         }
     }
 
-    fn paint_lanes(&self, areas: &PlotAreas, time: TimeWindow, window: &mut Window, cx: &mut App) {
+    fn paint_lanes(&self, areas: &PlotAreas, time: TimeWindow, window: &mut Window) {
         let lanes = areas.lanes;
         let lane_count: usize = self.lane_groups.iter().map(|group| group.lanes.len()).sum();
         if lane_count == 0 {
@@ -362,6 +370,7 @@ impl Drawing {
         let gaps = CLUSTER_GAP * self.lane_groups.len() as f32;
         let pitch = (lanes.size.height - gaps) / lane_count as f32;
         let mut y = lanes.top();
+        let mut rows = Vec::with_capacity(lane_count);
         for group in &self.lane_groups {
             y += CLUSTER_GAP;
             let group_height = pitch * group.lanes.len() as f32;
@@ -374,7 +383,6 @@ impl Drawing {
                     ),
                     TextAlign::Left,
                     window,
-                    cx,
                 );
             }
             for lane in &group.lanes {
@@ -382,11 +390,23 @@ impl Drawing {
                     point(lanes.left(), y),
                     size(lanes.size.width, pitch - LANE_GAP),
                 );
-                window.paint_quad(fill(row, self.lane_color.opacity(0.07)));
-                self.paint_lane(lane, row, areas, time, window);
+                rows.push((row, lane));
                 y += pitch;
             }
         }
+        // The rectangles of a layer do not overlap. GPUI therefore looks for
+        // the shapes below them only once.
+        window.paint_layer(|window| {
+            let background = self.lane_color.opacity(0.07);
+            for &(row, _) in &rows {
+                window.paint_quad(fill(row, background));
+            }
+        });
+        window.paint_layer(|window| {
+            for (row, lane) in rows {
+                self.paint_lane(lane, row, areas, time, window);
+            }
+        });
     }
 
     fn paint_lane(
@@ -411,13 +431,7 @@ impl Drawing {
         }
     }
 
-    fn paint_time_axis(
-        &self,
-        areas: &PlotAreas,
-        visible: TimeWindow,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
+    fn paint_time_axis(&self, areas: &PlotAreas, visible: TimeWindow, window: &mut Window) {
         if !areas.has_times {
             return;
         }
@@ -447,7 +461,6 @@ impl Drawing {
                 point(x, content.bottom() + px(5.)),
                 TextAlign::Center,
                 window,
-                cx,
             );
         }
     }
@@ -458,45 +471,34 @@ impl Drawing {
         origin: Point<Pixels>,
         align: TextAlign,
         window: &mut Window,
-        cx: &mut App,
     ) {
-        let line = shape_label(text, self.theme.text_faint, window);
-        let origin = match align {
-            TextAlign::Center => origin - point(line.width() / 2., px(0.)),
-            TextAlign::Right => origin - point(line.width(), px(0.)),
-            TextAlign::Left => origin,
+        let line = label_format(window).shape(text, window);
+        let left = match align {
+            TextAlign::Center => origin.x - line.width() / 2.,
+            TextAlign::Right => origin.x - line.width(),
+            TextAlign::Left => origin.x,
         };
-        paint_shaped_label(&line, origin, window, cx);
+        let center = origin.y + LABEL_LINE_HEIGHT / 2.;
+        line.paint(left, center, self.theme.text_faint, window);
     }
 }
 
-/// Prepares a small text for a chart.
-pub fn shape_label(text: SharedString, color: Hsla, window: &Window) -> ShapedLine {
-    let run = TextRun {
-        len: text.len(),
-        font: Font {
-            features: tabular_digits(),
-            ..window.text_style().font()
-        },
-        color,
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    window
-        .text_system()
-        .shape_line(text, LABEL_SIZE, &[run], None)
+/// Returns the format of the small texts in a chart.
+pub fn label_format(window: &Window) -> TextFormat {
+    TextFormat::new(window).tabular().size(LABEL_SIZE)
 }
 
-pub fn paint_shaped_label(
-    line: &ShapedLine,
-    origin: Point<Pixels>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    if let Err(error) = line.paint(origin, LABEL_LINE_HEIGHT, TextAlign::Left, None, window, cx) {
-        log::error!("Failed to draw a chart label: {error:#}");
+/// Returns the points that a line needs. A level part needs only its ends.
+fn outline(points: impl Iterator<Item = Point<Pixels>>) -> Vec<Point<Pixels>> {
+    let mut outline: Vec<Point<Pixels>> = Vec::with_capacity(points.size_hint().0);
+    for mut point in points {
+        point.y = POSITION_STEP * (point.y / POSITION_STEP).round();
+        match outline.as_mut_slice() {
+            [.., before, last] if before.y == point.y && last.y == point.y => last.x = point.x,
+            _ => outline.push(point),
+        }
     }
+    outline
 }
 
 /// Fills the space between two lines and draws the second line.
@@ -524,18 +526,72 @@ fn paint_area(
         window.paint_path(path, color.opacity(0.28));
     }
 
-    // A pointed corner would extend beyond the value of a short peak. A round
-    // corner looks the same at this width, but takes longer to draw.
-    let mut line = PathBuilder::stroke(LINE_WIDTH).with_style(PathStyle::Stroke(StrokeOptions {
-        line_width: LINE_WIDTH.as_f32(),
-        line_join: LineJoin::Bevel,
-        ..StrokeOptions::default()
-    }));
-    line.move_to(start);
-    connect(&mut line, to, shape);
+    let line = match shape {
+        LineShape::Straight => {
+            let mut line = PathBuilder::fill().with_style(PathStyle::Fill(FillOptions {
+                fill_rule: FillRule::NonZero,
+            }));
+            line.add_polygon(&line_outline(to), true);
+            line
+        }
+        LineShape::Curved => {
+            let mut line = PathBuilder::stroke(LINE_WIDTH);
+            line.move_to(start);
+            connect(&mut line, to, shape);
+            line
+        }
+    };
     if let Ok(path) = line.build() {
         window.paint_path(path, color);
     }
+}
+
+/// Returns the outline of a line through `points` with the width
+/// [`LINE_WIDTH`].
+///
+/// The stroke function of GPUI is for any path. It needs more than twice as
+/// many edges, and the edges determine the time to draw a chart.
+fn line_outline(points: &[Point<Pixels>]) -> Vec<Point<Pixels>> {
+    /// The cosine of the largest change of direction with a pointed corner. A
+    /// sharper corner is flat. Otherwise it would extend beyond the value of a
+    /// short peak.
+    const POINTED_CORNER: f32 = 0.5;
+
+    let half = LINE_WIDTH / 2.;
+    // The vectors at a right angle to each part of the line.
+    let normals: Vec<Point<f32>> = points
+        .windows(2)
+        .map(|ends| {
+            let (x, y) = (ends[1].x - ends[0].x, ends[1].y - ends[0].y);
+            let length = x.as_f32().hypot(y.as_f32()).max(f32::EPSILON);
+            point(-y.as_f32() / length, x.as_f32() / length)
+        })
+        .collect();
+    let (Some(&first), Some(&last)) = (normals.first(), normals.last()) else {
+        return Vec::new();
+    };
+    let before = std::iter::once(&first).chain(&normals);
+    let after = normals.iter().chain(std::iter::once(&last));
+
+    let mut upper = Vec::with_capacity(points.len() * 3);
+    let mut lower = Vec::with_capacity(points.len());
+    for ((&center, &before), &after) in points.iter().zip(before).zip(after) {
+        let mut add = |x: f32, y: f32| {
+            let offset = point(half * x, half * y);
+            upper.push(center - offset);
+            lower.push(center + offset);
+        };
+        let cosine = before.x * after.x + before.y * after.y;
+        if cosine > POINTED_CORNER {
+            let sum = 1. + cosine;
+            add((before.x + after.x) / sum, (before.y + after.y) / sum);
+        } else {
+            add(before.x, before.y);
+            add(after.x, after.y);
+        }
+    }
+    upper.extend(lower.into_iter().rev());
+    upper
 }
 
 /// Continues `path` from the first point to the last point.

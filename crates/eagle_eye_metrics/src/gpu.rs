@@ -1,8 +1,11 @@
 //! GPU load for the whole system and per process.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Duration};
 
-use crate::sys::registry::{self, Entry};
+use crate::{
+    process::ProcessSample,
+    sys::registry::{self, Entry, KnownEntries},
+};
 
 /// The I/O Registry class that every GPU driver inherits from.
 const ACCELERATOR_CLASS: &std::ffi::CStr = c"IOAccelerator";
@@ -23,28 +26,53 @@ pub struct GpuSample {
     pub memory_allocated: u64,
 }
 
-/// Cumulative GPU time per process, in nanoseconds.
-pub(crate) type GpuTimes = HashMap<i32, u64>;
-
 pub(crate) struct GpuCollector {
     accelerator: Option<Entry>,
-    /// The owner of each driver connection. A connection never changes owner,
-    /// so one lookup per connection is enough.
-    owners: HashMap<u64, Owner>,
-    generation: u64,
+    connections: KnownEntries<Connection>,
 }
 
-struct Owner {
-    pid: Option<i32>,
-    generation: u64,
+/// A connection between a process and the driver.
+struct Connection {
+    /// The process that opened the connection.
+    owner: Option<i32>,
+    /// The GPU time in nanoseconds. `None` before the first reading.
+    time: Option<u64>,
+    /// Whether the GPU worked for the connection before the last reading.
+    was_active: bool,
+}
+
+impl Connection {
+    fn open(entry: &Entry) -> Self {
+        Self {
+            owner: entry
+                .string("IOUserClientCreator")
+                .and_then(|creator| parse_creator(&creator)),
+            time: None,
+            was_active: false,
+        }
+    }
+
+    /// Returns the increase of the GPU time since the last reading.
+    fn read(&mut self, entry: &Entry) -> u64 {
+        let time: u64 = entry
+            .dictionaries("AppUsage")
+            .iter()
+            .filter_map(|usage| registry::integer(usage, "accumulatedGPUTime"))
+            .filter_map(|time| u64::try_from(time).ok())
+            .sum();
+        // A new connection starts at zero.
+        let increase = time.saturating_sub(self.time.unwrap_or(0));
+        self.time = Some(time);
+        self.was_active = increase > 0;
+        increase
+    }
 }
 
 impl GpuCollector {
     pub(crate) fn new() -> Self {
         Self {
             accelerator: Entry::matching(ACCELERATOR_CLASS).next(),
-            owners: HashMap::new(),
-            generation: 0,
+            connections: KnownEntries::new(),
         }
     }
 
@@ -71,38 +99,38 @@ impl GpuCollector {
         })
     }
 
-    /// Adds up the GPU time of every driver connection by process.
-    pub(crate) fn process_times(&mut self) -> GpuTimes {
-        let mut times = GpuTimes::new();
+    /// Sets the GPU load of each process.
+    ///
+    /// The first call sets the baseline, so its loads are not meaningful.
+    pub(crate) fn measure_processes(&mut self, elapsed: Duration, processes: &mut [ProcessSample]) {
         let Some(accelerator) = &self.accelerator else {
-            return times;
+            return;
         };
-        self.generation += 1;
-        for connection in accelerator.children(SERVICE_PLANE) {
-            let Some(id) = connection.id() else { continue };
-            let owner = self.owners.entry(id).or_insert_with(|| Owner {
-                pid: connection
-                    .string("IOUserClientCreator")
-                    .and_then(|creator| parse_creator(&creator)),
-                generation: 0,
-            });
-            owner.generation = self.generation;
-            let Some(pid) = owner.pid else { continue };
-
-            let time: u64 = connection
-                .dictionaries("AppUsage")
+        self.connections
+            .update(accelerator.children(SERVICE_PLANE), Connection::open);
+        let mut positions: HashMap<i32, usize> = HashMap::with_capacity(processes.len());
+        positions.extend(
+            processes
                 .iter()
-                .filter_map(|usage| registry::integer(usage, "accumulatedGPUTime"))
-                .filter_map(|time| u64::try_from(time).ok())
-                .sum();
-            if time > 0 {
-                *times.entry(pid).or_default() += time;
+                .enumerate()
+                .map(|(position, process)| (process.identity.id.pid, position)),
+        );
+        let elapsed_nanoseconds = elapsed.as_nanos().max(1) as f32;
+        for (entry, connection) in self.connections.iter_mut() {
+            let Some(&position) = connection.owner.and_then(|pid| positions.get(&pid)) else {
+                continue;
+            };
+            let process = &mut processes[position];
+            // Only the processor can give work to the GPU. The result of work
+            // that takes longer than one sample wakes the process, so a later
+            // reading contains it.
+            let is_idle = process.usage.is_some_and(|usage| usage.cpu_percent <= 0.0);
+            if is_idle && connection.time.is_some() && !connection.was_active {
+                continue;
             }
+            let share = connection.read(entry) as f32 / elapsed_nanoseconds;
+            process.gpu = (process.gpu + share).min(1.0);
         }
-        let generation = self.generation;
-        self.owners
-            .retain(|_, owner| owner.generation == generation);
-        times
     }
 }
 
@@ -120,6 +148,7 @@ fn parse_creator(creator: &str) -> Option<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::process::ProcessCollector;
 
     #[test]
     fn parses_the_connection_owner() {
@@ -129,14 +158,20 @@ mod tests {
     }
 
     #[test]
-    fn gpu_time_never_decreases() {
+    fn processes_without_a_connection_have_no_gpu_load() {
+        let mut processes = ProcessCollector::new().sample(Duration::from_secs(1));
         let mut collector = GpuCollector::new();
-        let first = collector.process_times();
-        let second = collector.process_times();
-        for (pid, time) in &first {
-            if let Some(later) = second.get(pid) {
-                assert!(later >= time, "GPU time of process {pid} decreased");
-            }
-        }
+        collector.measure_processes(Duration::from_secs(1), &mut processes);
+        // The process with the ID 1 starts all other processes and draws nothing.
+        let launchd = processes
+            .iter()
+            .find(|process| process.identity.id.pid == 1)
+            .unwrap();
+        assert_eq!(launchd.gpu, 0.0);
+        assert!(
+            processes
+                .iter()
+                .all(|process| (0.0..=1.0).contains(&process.gpu))
+        );
     }
 }

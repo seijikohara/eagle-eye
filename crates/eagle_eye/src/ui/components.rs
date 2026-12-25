@@ -2,12 +2,13 @@
 
 use gpui::{
     App, ClickEvent, Div, ElementId, Hsla, MouseButton, Pixels, Role, SharedString, Stateful,
-    Toggled, Window, div, prelude::*, px, relative, svg,
+    Toggled, Window, canvas, div, prelude::*, px, svg,
 };
 
 use crate::{
     assets::Icon,
     theme::{ActiveTheme as _, NUMERAL_FONT, Theme},
+    ui::text::TextFormat,
 };
 
 /// The height of buttons and text fields.
@@ -235,30 +236,6 @@ pub fn floating(theme: &Theme) -> Div {
         .text_color(theme.text)
 }
 
-/// A thin bar that shows how much of a capacity is in use.
-#[derive(IntoElement)]
-pub struct LevelBar {
-    pub level: f32,
-    pub color: Hsla,
-}
-
-impl RenderOnce for LevelBar {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        div()
-            .h(px(3.))
-            .w_full()
-            .rounded_full()
-            .bg(cx.theme().grid)
-            .child(
-                div()
-                    .h_full()
-                    .w(relative(self.level.clamp(0., 1.)))
-                    .rounded_full()
-                    .bg(self.color),
-            )
-    }
-}
-
 /// A reading in large numerals with a smaller unit.
 #[derive(IntoElement)]
 pub struct Reading {
@@ -268,29 +245,31 @@ pub struct Reading {
 }
 
 impl RenderOnce for Reading {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (number, unit) = split_unit(&self.text);
-        div()
-            .flex()
-            .items_baseline()
-            .gap(self.size * 0.08)
-            .whitespace_nowrap()
-            .text_color(self.color)
-            .child(
-                div()
-                    .font_family(NUMERAL_FONT)
-                    .text_size(self.size)
-                    .line_height(relative(1.))
-                    .child(number.to_owned()),
-            )
-            .when(!unit.is_empty(), |this| {
-                this.child(
-                    div()
-                        .text_size((self.size * 0.42).max(px(10.)))
-                        .text_color(cx.theme().text_muted)
-                        .child(unit.to_owned()),
-                )
-            })
+        let format = TextFormat::new(window).size((self.size * 0.42).max(px(10.)));
+        let gap = if unit.is_empty() { 0. } else { 0.08 };
+        let unit = format.shape(unit.to_owned(), window);
+        let number = format
+            .family(NUMERAL_FONT)
+            .size(self.size)
+            .shape(number.to_owned(), window);
+        let unit_left = number.width() + self.size * gap;
+        let width = unit_left + unit.width();
+        let unit_color = cx.theme().text_muted;
+        canvas(
+            |_, _, _| (),
+            move |bounds, (), window, _| {
+                let (left, center) = (bounds.left(), bounds.center().y);
+                number.paint(left, center, self.color, window);
+                // Both texts are on the same baseline.
+                let center = center + number.baseline() - unit.baseline();
+                unit.paint(left + unit_left, center, unit_color, window);
+            },
+        )
+        .flex_none()
+        .w(width)
+        .h(self.size)
     }
 }
 

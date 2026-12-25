@@ -179,7 +179,7 @@ fn disk(snapshot: &Snapshot) -> Vec<Fact> {
     let disk = &snapshot.disk;
     let volumes = disk.volumes.iter().map(|volume| {
         Fact::new(
-            &volume.name,
+            &*volume.name,
             format!("{} left", format::storage(volume.available)),
         )
         .level(volume.used_fraction())

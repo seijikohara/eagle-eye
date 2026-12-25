@@ -20,9 +20,7 @@ use crate::{
     ui::{
         components::floating,
         crosshair::{Crosshair, Mark},
-        plot::{
-            LABEL_LINE_HEIGHT, Plot, PlotAreas, lane_clusters, paint_shaped_label, shape_label,
-        },
+        plot::{LABEL_LINE_HEIGHT, Plot, PlotAreas, label_format, lane_clusters},
         scroller::Scroller,
     },
 };
@@ -123,7 +121,7 @@ impl Timeline {
                 let hitbox = window.insert_hitbox(areas.content(), HitboxBehavior::Normal);
                 (areas, hitbox)
             },
-            move |_, (areas, hitbox), window, cx| {
+            move |_, (areas, hitbox), window, _| {
                 window.set_cursor_style(CursorStyle::Crosshair, &hitbox);
                 let content = areas.content();
                 let mut paint_moment = |time: Millis, color, has_handle: bool| {
@@ -151,7 +149,7 @@ impl Timeline {
                     paint_moment(time, pin_color, true);
                 }
                 if let Some((time, text)) = tag {
-                    let label = shape_label(text.into(), tag_color, window);
+                    let label = label_format(window).shape(text, window);
                     let tag = size(label.width() + TAG_PADDING * 2., LABEL_LINE_HEIGHT + px(4.));
                     let x = areas.x(time_window, time);
                     let right = x + TAG_DISTANCE;
@@ -163,8 +161,8 @@ impl Timeline {
                     };
                     let bounds = Bounds::new(point(left, content.top()), tag);
                     window.paint_quad(fill(bounds, tag_background).corner_radii(px(4.)));
-                    let origin = bounds.origin + point(TAG_PADDING, px(2.));
-                    paint_shaped_label(&label, origin, window, cx);
+                    let left = bounds.left() + TAG_PADDING;
+                    label.paint(left, bounds.center().y, tag_color, window);
                 }
                 listen(&timeline, areas, &hitbox, window);
             },

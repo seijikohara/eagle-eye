@@ -263,7 +263,8 @@ impl History {
     /// Returns chart points for up to [`MAX_SERIES`] series inside `window`.
     ///
     /// If several samples share a `bucket`, the sample with the largest total
-    /// represents them. Short peaks stay visible in long windows.
+    /// represents them. Short peaks stay visible in long windows. The point is
+    /// at the time of the latest of these samples.
     pub fn points(
         &self,
         series: impl IntoIterator<Item = Series>,
@@ -295,9 +296,12 @@ impl History {
         bucket: Millis,
     ) -> Vec<Segment> {
         // The nearest samples outside the window let the line reach both edges.
+        // The first bucket is complete, so its value stays the same until it
+        // leaves the window.
+        let first_bucket_start = window.start.div_euclid(bucket) * bucket;
         let first = self
             .times
-            .partition_point(|&time| time < window.start)
+            .partition_point(|&time| time < first_bucket_start)
             .saturating_sub(1);
         let last = self
             .times
@@ -308,7 +312,6 @@ impl History {
             return Vec::new();
         }
 
-        let longest_step = LONGEST_GAP.max(bucket * 2);
         let mut segments = Vec::new();
         let mut segment = Segment::new();
         for index in first..last {
@@ -317,14 +320,15 @@ impl History {
                 values: columns.map(|column| column.map_or(0.0, |column| column[index])),
             };
             match segment.last_mut() {
+                Some(last) if point.time - last.time > LONGEST_GAP => {
+                    segments.push(std::mem::take(&mut segment));
+                    segment.push(point);
+                }
                 Some(last) if last.time / bucket == point.time / bucket => {
+                    last.time = point.time;
                     if point.total() > last.total() {
                         last.values = point.values;
                     }
-                }
-                Some(last) if point.time - last.time > longest_step => {
-                    segments.push(std::mem::take(&mut segment));
-                    segment.push(point);
                 }
                 _ => segment.push(point),
             }
@@ -479,12 +483,41 @@ mod tests {
     }
 
     #[test]
+    fn a_shared_point_is_at_its_latest_sample() {
+        let times: Vec<_> = (0..=10).map(|n| n * 1_000).collect();
+        let history = history(&times, |index| index as f32);
+        // The first bucket starts before the window and is still complete.
+        let window = TimeWindow {
+            start: 5_500,
+            end: 10_000,
+        };
+        let segments = history.points([Series::CpuUser], window, 4_000);
+        let points: Vec<_> = segments[0]
+            .iter()
+            .map(|point| (point.time, point.values[0]))
+            .collect();
+        assert_eq!(points, [(3_000, 3.), (7_000, 7.), (10_000, 10.)]);
+    }
+
+    #[test]
     fn breaks_the_line_at_a_gap() {
         let history = history(&[1_000, 2_000, 3_000, 60_000, 61_000], |_| 0.5);
         let window = TimeWindow::ending_at(61_000, Duration::from_secs(60));
         let segments = history.points([Series::CpuUser], window, window.bucket(450));
         assert_eq!(segments.len(), 2);
         assert_eq!(segments[1][0].time, 60_000);
+    }
+
+    #[test]
+    fn breaks_the_line_at_a_gap_that_is_shorter_than_a_shared_point() {
+        let history = history(&[1_000, 2_000, 30_000, 31_000], |_| 0.5);
+        let window = TimeWindow::ending_at(31_000, Duration::from_secs(60));
+        let segments = history.points([Series::CpuUser], window, 60_000);
+        let times: Vec<_> = segments
+            .iter()
+            .map(|segment| segment.iter().map(|point| point.time).collect::<Vec<_>>())
+            .collect();
+        assert_eq!(times, [[2_000], [31_000]]);
     }
 
     #[test]

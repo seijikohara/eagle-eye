@@ -1,6 +1,6 @@
 //! Read-only access to the I/O Registry.
 
-use std::ffi::CStr;
+use std::{collections::HashMap, ffi::CStr};
 
 use objc2_core_foundation::{
     CFArray, CFBoolean, CFData, CFDictionary, CFNumber, CFRetained, CFString, CFType,
@@ -66,7 +66,7 @@ impl Entry {
     }
 
     /// Returns an identifier that is unique until the next restart.
-    pub(crate) fn id(&self) -> Option<u64> {
+    fn id(&self) -> Option<u64> {
         let mut id = 0;
         // SAFETY: `id` is writable.
         let status = unsafe { IORegistryEntryGetRegistryEntryID(self.0, &mut id) };
@@ -153,6 +153,40 @@ impl Drop for Entries {
         if self.0 != 0 {
             IOObjectRelease(self.0);
         }
+    }
+}
+
+/// The entries of an iterator, with a value for each entry.
+///
+/// A new iterator returns all entries again. The identifiers show which of them
+/// are already known.
+#[derive(Debug)]
+pub(crate) struct KnownEntries<T>(HashMap<u64, (Entry, T)>);
+
+impl<T> KnownEntries<T> {
+    pub(crate) fn new() -> Self {
+        Self(HashMap::new())
+    }
+
+    /// Replaces the entries. Calls `describe` only for entries that are new.
+    /// Skips entries that no longer exist.
+    pub(crate) fn update(&mut self, current: Entries, mut describe: impl FnMut(&Entry) -> T) {
+        let mut known = std::mem::take(&mut self.0);
+        self.0.reserve(known.len());
+        for entry in current {
+            let Some(id) = entry.id() else {
+                continue;
+            };
+            let entry = known.remove(&id).unwrap_or_else(|| {
+                let value = describe(&entry);
+                (entry, value)
+            });
+            self.0.insert(id, entry);
+        }
+    }
+
+    pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = (&Entry, &mut T)> {
+        self.0.values_mut().map(|(entry, value)| (&*entry, value))
     }
 }
 

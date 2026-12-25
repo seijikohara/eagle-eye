@@ -5,6 +5,7 @@ use std::time::Duration;
 use gpui::{
     AppContext as _, Entity, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
     MouseExitEvent, MouseUpEvent, Pixels, Point, TestAppContext, VisualTestContext, point, px,
+    size,
 };
 
 use super::{
@@ -130,13 +131,17 @@ fn every_chart_marks_the_moment_below_the_pointer(cx: &mut TestAppContext) {
     assert_eq!(mark(cx).unwrap().source, Resource::Cpu);
 
     let top = TITLE_BAR_HEIGHT + Layout::new(PREFERRED_SIZE, Arrangement::default()).top_height();
-    cx.simulate_mouse_move(point(px(200.), top + px(90.)), None, Modifiers::default());
-    assert_eq!(mark(cx).unwrap().source, Resource::Memory);
-
-    // A movement above the same sample keeps the mark.
-    let before = mark(cx);
-    cx.simulate_mouse_move(point(px(200.2), top + px(90.)), None, Modifiers::default());
-    assert_eq!(mark(cx), before);
+    let mut marks = Vec::new();
+    for step in 0..40_u8 {
+        let x = px(200.) + px(0.1) * f32::from(step);
+        cx.simulate_mouse_move(point(x, top + px(90.)), None, Modifiers::default());
+        marks.push(mark(cx).unwrap());
+    }
+    assert!(marks.iter().all(|mark| mark.source == Resource::Memory));
+    // A movement above the same sample keeps the mark. In this chart, two
+    // samples are more than one pixel apart.
+    marks.dedup();
+    assert!((2..=5).contains(&marks.len()), "{marks:?}");
 
     // The title bar contains no chart.
     cx.simulate_mouse_move(point(px(400.), px(10.)), None, Modifiers::default());
@@ -476,9 +481,11 @@ fn the_preferred_window_shows_a_chart_for_each_measurement(cx: &mut TestAppConte
     cx.simulate_resize(PREFERRED_SIZE);
     cx.run_until_parked();
     for column in Column::MEASUREMENTS {
-        let selector = format!("chart-{}-0", column.label()).leak();
-        assert!(cx.debug_bounds(selector).is_some(), "{column:?}");
+        assert!(column_width(&workspace, column, cx).is_some(), "{column:?}");
     }
+    workspace.read_with(cx, |workspace, cx| {
+        assert!(workspace.process_table.read(cx).shows_charts);
+    });
     // The name needs the space more than the charts do.
     cx.simulate_resize(MIN_SIZE);
     cx.simulate_keystrokes("down");
@@ -499,14 +506,45 @@ fn the_smallest_window_accepts_every_command(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_names_stay_readable_next_to_the_details(cx: &mut TestAppContext) {
-    let (_, cx) = open(cx);
+    let (workspace, cx) = open(cx);
     cx.simulate_resize(MIN_SIZE);
     cx.simulate_keystrokes("down");
     for (key, column) in (1..).zip(Column::MEASUREMENTS) {
         cx.simulate_keystrokes(&format!("cmd-{key}"));
-        let name = cx.debug_bounds("name-0").unwrap();
-        assert!(name.size.width > px(35.), "{column:?}: {name:?}");
+        let name = column_width(&workspace, Column::Name, cx).unwrap();
+        assert!(name > px(60.), "{column:?}: {name:?}");
     }
+}
+
+#[gpui::test]
+fn the_columns_fill_the_table(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    for size in [MIN_SIZE, PREFERRED_SIZE, size(px(3_840.), px(2_130.))] {
+        cx.simulate_resize(size);
+        cx.run_until_parked();
+        let rows = cx.debug_bounds("process-rows").unwrap();
+        let columns = workspace.read_with(cx, |workspace, cx| {
+            let columns = &workspace.process_table.read(cx).columns;
+            columns
+                .iter()
+                .fold(px(0.), |sum, placement| sum + placement.width)
+        });
+        let difference = rows.size.width - PANEL_PADDING * 2. - columns;
+        assert!(difference.abs() < px(0.1), "{size:?}: {difference:?}");
+    }
+}
+
+/// Returns the width of `column` in the process table if it is visible.
+fn column_width(
+    workspace: &Entity<Workspace>,
+    column: Column,
+    cx: &VisualTestContext,
+) -> Option<Pixels> {
+    workspace.read_with(cx, |workspace, cx| {
+        let columns = &workspace.process_table.read(cx).columns;
+        let placement = columns.iter().find(|placement| placement.column == column);
+        placement.map(|placement| placement.width)
+    })
 }
 
 #[gpui::test]
