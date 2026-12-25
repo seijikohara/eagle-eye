@@ -471,6 +471,23 @@ fn the_path_appears_only_in_a_wide_window(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_preferred_window_shows_a_chart_for_each_measurement(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    cx.simulate_resize(PREFERRED_SIZE);
+    cx.run_until_parked();
+    for column in Column::MEASUREMENTS {
+        let selector = format!("chart-{}-0", column.label()).leak();
+        assert!(cx.debug_bounds(selector).is_some(), "{column:?}");
+    }
+    // The name needs the space more than the charts do.
+    cx.simulate_resize(MIN_SIZE);
+    cx.simulate_keystrokes("down");
+    workspace.read_with(cx, |workspace, cx| {
+        assert!(!workspace.process_table.read(cx).shows_charts);
+    });
+}
+
+#[gpui::test]
 fn the_smallest_window_accepts_every_command(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx);
     cx.simulate_resize(MIN_SIZE);

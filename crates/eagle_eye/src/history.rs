@@ -238,6 +238,15 @@ impl History {
         Some((self.times[index], &self.snapshots[index]))
     }
 
+    /// Returns up to `count` samples, oldest first. The last one is the sample
+    /// at `time`.
+    pub fn until(&self, time: Millis, count: usize) -> impl Iterator<Item = &Snapshot> {
+        let end = self.times.partition_point(|&sampled| sampled <= time);
+        self.snapshots
+            .range(end.saturating_sub(count)..end)
+            .map(AsRef::as_ref)
+    }
+
     /// Returns the time of the sample that is `offset` samples away from
     /// `time`. The result stays inside the history.
     pub fn step(&self, time: Millis, offset: isize) -> Option<Millis> {
@@ -399,6 +408,20 @@ mod tests {
         assert_eq!(history.nearest(1_600).unwrap().0, 2_000);
         assert_eq!(history.nearest(9_000).unwrap().0, 5_000);
         assert!(History::default().nearest(0).is_none());
+    }
+
+    #[test]
+    fn returns_the_samples_before_a_moment() {
+        let history = history(&[1_000, 2_000, 3_000, 4_000], |_| 0.0);
+        let times = |time, count| -> Vec<Millis> {
+            history
+                .until(time, count)
+                .map(|snapshot| millis(snapshot.taken_at))
+                .collect()
+        };
+        assert_eq!(times(3_000, 2), [2_000, 3_000]);
+        assert_eq!(times(2_000, 60), [1_000, 2_000]);
+        assert!(times(500, 60).is_empty());
     }
 
     #[test]

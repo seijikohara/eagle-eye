@@ -6,11 +6,12 @@ use eagle_eye_metrics::{
     ProcessDetails, ProcessId, ProcessSample, ProcessState, Termination, process_details, terminate,
 };
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement,
-    Pixels, PromptButton, PromptLevel, Render, RenderImage, Role, ScrollStrategy, SharedString,
-    Subscription, Task, UniformListScrollHandle, Window, div, img,
+    AnyElement, App, Bounds, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, Hsla,
+    IntoElement, Pixels, PromptButton, PromptLevel, Render, RenderImage, Role, ScrollStrategy,
+    SharedString, Subscription, Task, UniformListScrollHandle, Window, canvas, div, fill, img,
+    point,
     prelude::{FluentBuilder, *},
-    px, relative, uniform_list,
+    px, size, uniform_list,
 };
 
 use crate::{
@@ -19,8 +20,8 @@ use crate::{
     format,
     monitor::Monitor,
     process_list::{Column, Direction, Options, Row, Sort, arrange},
-    resource::Resource,
     theme::{ActiveTheme as _, Theme, tabular_digits},
+    trends::{self, Trend},
     ui::{
         app_icons::{AppIcons, ProcessIcon},
         components::{Button, PANEL_PADDING, Tooltip, control, icon},
@@ -33,13 +34,22 @@ const ROW_HEIGHT: Pixels = px(24.);
 const INDENT: Pixels = px(14.);
 const ROW_ICON_SIZE: Pixels = px(16.);
 const INSPECTOR_ICON_SIZE: Pixels = px(32.);
-const NAME_MIN_WIDTH: Pixels = px(180.);
+const NAME_MIN_WIDTH: Pixels = px(176.);
 const PATH_MIN_WIDTH: Pixels = px(260.);
 /// The path takes the rest of a wide window. The name then stays close to the
 /// values, so a row is easy to follow.
 const NAME_MAX_WIDTH: Pixels = px(320.);
-/// The space for the bars next to the values of the highlighted column.
-const BAR_WIDTH: Pixels = px(72.);
+/// The distance between the left edges of two bars in a chart.
+const BAR_PITCH: Pixels = px(2.);
+/// The gap between two bars is one pixel on a Retina display.
+const BAR_WIDTH: Pixels = px(1.5);
+const CHART_HEIGHT: Pixels = px(14.);
+/// The space between the value of a column and the chart of the next column. It
+/// is wider than the space between a chart and its value.
+const COLUMN_GAP: Pixels = px(12.);
+/// The charts of the other columns are weaker than the charts of the sorted
+/// column.
+const UNSORTED_CHART_OPACITY: f32 = 0.6;
 /// Aligns the header with the values, which leave space on their right side.
 const VALUE_PADDING: Pixels = px(4.);
 
@@ -63,8 +73,6 @@ pub struct ProcessTable {
     pub(super) rows: Vec<Row>,
     /// The number of processes before filtering.
     total: usize,
-    /// The highest value of the highlighted column.
-    peak: f64,
     pub(super) selected: Option<ProcessId>,
     /// The selected process in the displayed sample. `None` if the sample does
     /// not contain it.
@@ -72,7 +80,7 @@ pub struct ProcessTable {
     details: Option<ProcessDetails>,
     /// Whether the window is wide enough for the path column.
     shows_path: bool,
-    shows_bars: bool,
+    pub(super) shows_charts: bool,
     icons: Entity<AppIcons>,
     filter: Entity<TextInput>,
     focus_handle: FocusHandle,
@@ -105,12 +113,11 @@ impl ProcessTable {
             options: Options::default(),
             rows: Vec::new(),
             total: 0,
-            peak: 0.,
             selected: None,
             selected_process: None,
             details: None,
             shows_path: false,
-            shows_bars: true,
+            shows_charts: true,
             icons,
             filter,
             focus_handle: cx.focus_handle(),
@@ -131,11 +138,6 @@ impl ProcessTable {
             .map_or(&[][..], |snapshot| &snapshot.processes);
         self.rows = arrange(processes, &self.options);
         self.total = processes.len();
-        self.peak = self
-            .rows
-            .iter()
-            .filter_map(|row| self.options.sort.column.value(&row.process))
-            .fold(0., f64::max);
         if let Some(selected) = self.selected {
             self.selected_process = processes
                 .iter()
@@ -313,12 +315,12 @@ impl ProcessTable {
         .detach();
     }
 
-    /// Returns the columns that fit into `width` together with the bars. The
+    /// Returns the columns that fit into `width` together with their charts. The
     /// name and the column that determines the order are always visible.
     pub(super) fn visible_columns(&self, width: Pixels) -> Vec<Column> {
         let mut columns = Column::ALL.to_vec();
         for optional in OPTIONAL_COLUMNS {
-            if total_width(&columns) + BAR_WIDTH <= width {
+            if total_width(&columns, true) <= width {
                 break;
             }
             if optional != self.options.sort.column {
@@ -468,7 +470,7 @@ impl ProcessTable {
             .iter()
             .map(|&column| match column {
                 Column::Name => self.render_name(index, row, &icon, cx),
-                _ => self.render_value(column, &row.process, cx),
+                _ => self.render_value(index, column, row, cx),
             })
             .collect();
         div()
@@ -547,18 +549,16 @@ impl ProcessTable {
 
     fn render_value(
         &self,
+        index: usize,
         column: Column,
-        process: &ProcessSample,
+        row: &Row,
         cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let highlight = self.highlighted_resource(column);
-        let value = column.value(process);
-        let share = value.map_or(0., |value| value / self.peak.max(f64::EPSILON)) as f32;
-        let color = match value {
+        let color = match column.value(&row.process) {
             None if column.is_measurement() => theme.text_faint,
             Some(0.) => theme.text_faint,
-            Some(_) if highlight.is_some() => theme.text,
+            Some(_) if self.options.sort.column == column => theme.text,
             _ => theme.text_muted,
         };
         div()
@@ -567,25 +567,12 @@ impl ProcessTable {
             .items_center()
             .font_features(tabular_digits())
             .text_color(color)
-            // The highlighted column uses the color of its resource, like the
-            // chart above the table.
-            .when_some(highlight.filter(|_| self.shows_bars), |this, resource| {
-                this.child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .justify_end()
-                        .w(BAR_WIDTH)
-                        .pl_3()
-                        .child(
-                            div()
-                                .h(px(8.))
-                                .w(relative(share.clamp(0., 1.)))
-                                .rounded(px(2.))
-                                .bg(theme.resource(resource)),
-                        ),
-                )
-            })
+            .children(self.render_chart(column, row, cx).map(|chart| {
+                div()
+                    .debug_selector(|| format!("chart-{}-{index}", column.label()))
+                    .flex_none()
+                    .child(chart)
+            }))
             .child(
                 div()
                     .flex_1()
@@ -593,29 +580,48 @@ impl ProcessTable {
                     .when(is_right_aligned(column), |this| {
                         this.text_right().pr(VALUE_PADDING)
                     })
-                    .child(column.text(process)),
+                    .child(column.text(&row.process)),
             )
             .into_any_element()
     }
 
-    /// Returns the resource whose color `column` uses. Only the column that
-    /// determines the order has color.
-    fn highlighted_resource(&self, column: Column) -> Option<Resource> {
-        (self.options.sort.column == column)
-            .then(|| column.resource())
-            .flatten()
+    /// Returns the latest use of a process as a chart. The chart has the color
+    /// of the panel that shows the same resource.
+    fn render_chart(
+        &self,
+        column: Column,
+        row: &Row,
+        cx: &Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        if !self.shows_charts {
+            return None;
+        }
+        let color = cx.theme().resource(column.resource()?);
+        let color = if self.options.sort.column == column {
+            color
+        } else {
+            color.opacity(UNSORTED_CHART_OPACITY)
+        };
+        let processes = std::iter::once(row.process.identity.id).chain(row.hidden.iter().copied());
+        let trend = self.monitor.read(cx).trends().trend(processes, column)?;
+        Some(
+            canvas(
+                |_, _, _| (),
+                move |bounds, (), window, _| paint_trend(&trend, bounds, color, window),
+            )
+            .w(chart_width())
+            .h(CHART_HEIGHT),
+        )
     }
 
     fn size_column<E: Styled + FluentBuilder>(&self, element: E, column: Column) -> E {
         let element = match column {
             // The previous column can be right-aligned, so the texts would touch.
             Column::User | Column::Path => element.pl(px(16.)),
+            _ if column.is_measurement() => element.pl(COLUMN_GAP),
             _ => element,
         };
-        match column_width(column) {
-            Some(width) if self.shows_bars && self.highlighted_resource(column).is_some() => {
-                element.flex_none().w(width + BAR_WIDTH)
-            }
+        match column_width(column, self.shows_charts) {
             Some(width) => element.flex_none().w(width),
             None => {
                 let has_limit = column == Column::Name && self.shows_path;
@@ -832,22 +838,48 @@ fn render_icon(process_icon: &ProcessIcon, size: Pixels, theme: &Theme) -> AnyEl
 
 /// Returns the width of a column, or `None` for a column that grows with the
 /// window.
-fn column_width(column: Column) -> Option<Pixels> {
-    match column {
-        Column::Name | Column::Path => None,
-        Column::Cpu | Column::Gpu | Column::Power => Some(px(76.)),
-        Column::Memory => Some(px(84.)),
-        Column::Network | Column::Disk => Some(px(92.)),
-        Column::Pid => Some(px(68.)),
-        Column::User => Some(px(116.)),
+fn column_width(column: Column, shows_charts: bool) -> Option<Pixels> {
+    // The width of a long value, such as "12.3 MB/s".
+    let value = match column {
+        Column::Name | Column::Path => return None,
+        Column::Pid => return Some(px(68.)),
+        Column::User => return Some(px(116.)),
+        Column::Cpu => px(47.),
+        Column::Memory => px(52.),
+        Column::Gpu => px(39.),
+        Column::Network | Column::Disk => px(64.),
+        Column::Power => px(51.),
+    };
+    let chart = if shows_charts { chart_width() } else { px(0.) };
+    Some(COLUMN_GAP + chart + value + VALUE_PADDING)
+}
+
+fn chart_width() -> Pixels {
+    BAR_PITCH * trends::BARS as f32
+}
+
+/// Draws the bars of a chart. A process that uses a resource has a bar of at
+/// least one pixel, so a low value differs from zero.
+fn paint_trend(trend: &Trend, bounds: Bounds<Pixels>, color: Hsla, window: &mut Window) {
+    let pixel = px(1. / window.scale_factor());
+    for (index, &share) in trend.iter().enumerate() {
+        if share <= 0. {
+            continue;
+        }
+        let height = (bounds.size.height * share).max(pixel);
+        let origin = point(
+            bounds.left() + BAR_PITCH * index as f32,
+            bounds.bottom() - height,
+        );
+        window.paint_quad(fill(Bounds::new(origin, size(BAR_WIDTH, height)), color));
     }
 }
 
 /// Returns the smallest width that `columns` need.
-fn total_width(columns: &[Column]) -> Pixels {
+fn total_width(columns: &[Column], shows_charts: bool) -> Pixels {
     columns
         .iter()
-        .map(|&column| column_width(column).unwrap_or_else(|| min_width(column)))
+        .map(|&column| column_width(column, shows_charts).unwrap_or_else(|| min_width(column)))
         .fold(px(0.), |sum, width| sum + width)
 }
 
@@ -874,7 +906,7 @@ impl Render for ProcessTable {
         let width = layout.process_table_width() - inspector_width - PANEL_PADDING * 2.;
         let columns = self.visible_columns(width);
         self.shows_path = columns.contains(&Column::Path);
-        self.shows_bars = total_width(&columns) + BAR_WIDTH <= width;
+        self.shows_charts = total_width(&columns, true) <= width;
         div()
             .id("process-table")
             .track_focus(&self.focus_handle)

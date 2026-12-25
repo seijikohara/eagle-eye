@@ -245,6 +245,8 @@ pub struct Row {
     /// The process. A collapsed parent carries the total use of its hidden
     /// descendants.
     pub process: ProcessSample,
+    /// The hidden descendants whose use is part of `process`.
+    pub hidden: Vec<ProcessId>,
     /// The nesting level in the tree.
     pub depth: usize,
     /// Whether the children are visible. `None` if the process has none.
@@ -266,6 +268,7 @@ pub fn arrange(processes: &[ProcessSample], options: &Options) -> Vec<Row> {
         .into_iter()
         .map(|process| Row {
             process: process.clone(),
+            hidden: Vec::new(),
             depth: 0,
             is_expanded: None,
         })
@@ -381,6 +384,13 @@ impl<'a> Tree<'a> {
         rows
     }
 
+    fn collect_descendants(&self, index: usize, descendants: &mut Vec<ProcessId>) {
+        for &child in &self.children[index] {
+            descendants.push(self.processes[child].identity.id);
+            self.collect_descendants(child, descendants);
+        }
+    }
+
     /// Appends a process and its visible descendants. Returns whether anything
     /// matched the filter.
     fn append(
@@ -397,12 +407,17 @@ impl<'a> Tree<'a> {
         // process that the user is looking for.
         let is_expanded = !collapsed.contains(&process.identity.id) || !filter.is_empty();
         let position = rows.len();
+        let mut hidden = Vec::new();
+        if !is_expanded {
+            self.collect_descendants(index, &mut hidden);
+        }
         rows.push(Row {
             process: if is_expanded {
                 process.clone()
             } else {
                 self.totals[index].clone()
             },
+            hidden,
             depth,
             is_expanded: (!children.is_empty()).then_some(is_expanded),
         });
@@ -564,6 +579,9 @@ mod tests {
         let rows = arrange(&processes, &options);
         assert_eq!(rows[0].process.usage.unwrap().cpu_percent, 55.0);
         assert_eq!(rows[0].is_expanded, Some(false));
+        let shown: usize = rows.iter().map(|row| 1 + row.hidden.len()).sum();
+        assert_eq!(shown, processes.len());
+        assert!(rows[1].hidden.is_empty());
         assert_eq!(rows[1].process.identity.name, "editor");
         assert_eq!(rows[1].is_expanded, None);
     }

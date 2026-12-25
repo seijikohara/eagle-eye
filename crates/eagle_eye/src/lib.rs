@@ -20,6 +20,7 @@ pub mod resource;
 pub mod settings;
 pub mod single_instance;
 pub mod theme;
+pub mod trends;
 pub mod ui;
 pub mod window_frame;
 

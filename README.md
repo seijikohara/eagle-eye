@@ -102,6 +102,7 @@ Recording continues while the window shows the past.
 To return to live data, press <kbd>⌘L</kbd>.
 
 Past samples contain only the busiest processes, because a full list for each sample would need more memory.
+A small chart in the process list has a gap where a process was not among the busiest.
 
 ![The window at an earlier moment](docs/images/history-light.png)
 
@@ -112,8 +113,10 @@ Past samples contain only the busiest processes, because a full list for each sa
 - To see which process started another one, press <kbd>⌘T</kbd>.
 - To see the details of a process, click it. To close the details, click the process again or press <kbd>Esc</kbd>.
 
-The colored bars compare the processes by the sorted column.
-The process with the highest value has the longest bar.
+The small charts show how the use of each process changed during the latest 60 samples.
+With the default update interval, a chart covers one minute.
+Each chart has its own scale, so compare the numbers to find the busiest process.
+The memory charts share one scale, because the memory use of a process changes slowly.
 
 The details contain the path and the parent of the process, and buttons that quit it.
 A process has the icon of its app. Processes without an app share one symbol.
@@ -189,7 +192,7 @@ A system monitor must not load the system that it measures.
 Eagle Eye reads kernel counters directly and never starts a helper command.
 It draws a frame only for a new sample, an input, or a chart that moves. It draws nothing while the window is hidden.
 
-These results come from a MacBook Pro with an M2 Pro chip and 720 to 850 processes.
+These results come from a MacBook Pro with an M2 Pro chip and 680 to 850 processes.
 The window had 1440 x 900 points on a display without Retina resolution.
 
 | Settings | CPU use of one core |
@@ -204,9 +207,9 @@ The window had 1440 x 900 points on a display without Retina resolution.
 The two frame rates cost the same in this window, because a chart moves only when the change is visible.
 A larger window or a shorter time range needs more frames.
 
-The memory footprint is 56 MB to 72 MB after two minutes. One hour of history adds about 20 MB.
+The memory footprint is 50 MB to 72 MB after two minutes. One hour of history adds about 20 MB.
 A larger window needs more memory. A window of 2560 x 1570 points needs about 125 MB.
-To prepare a frame for a new sample takes 4.6 ms of CPU time (median).
+To prepare a frame for a new sample takes 5.1 ms of CPU time (median).
 To measure the frames on your Mac, run this command:
 
 ```sh

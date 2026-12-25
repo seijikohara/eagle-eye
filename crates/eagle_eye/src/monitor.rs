@@ -10,6 +10,7 @@ use crate::{
     history::{History, Millis, TimeWindow, millis},
     resource::{Resource, TimeRange},
     settings::Settings,
+    trends::{self, Trends},
 };
 
 /// The time that a new sample needs to reach the history.
@@ -25,12 +26,15 @@ struct Pin {
     snapshot: Arc<Snapshot>,
     /// Whether `snapshot` contains every process.
     is_complete: bool,
+    /// The trends of the processes at the pinned moment.
+    trends: Trends,
 }
 
 /// Collects samples and holds the choices that affect the whole window.
 pub struct Monitor {
     host: Option<HostInfo>,
     history: History,
+    trends: Trends,
     alerts: AlertLog,
     range: TimeRange,
     settings: Settings,
@@ -64,6 +68,7 @@ impl Monitor {
         Self {
             host: None,
             history: History::default(),
+            trends: Trends::default(),
             alerts: AlertLog::default(),
             range: TimeRange::default(),
             settings: Settings::default(),
@@ -129,11 +134,13 @@ impl Monitor {
             // twice, so the recording starts again.
             log::warn!("The clock moved back. The history starts again.");
             self.history = History::default();
+            self.trends = Trends::default();
             self.alerts = AlertLog::default();
             self.moving_end = None;
             self.pin = None;
         }
         let alerts_changed = self.alerts.update(&snapshot);
+        self.trends.record(&snapshot);
         self.history.push(Arc::new(snapshot));
         alerts_changed
     }
@@ -206,6 +213,11 @@ impl Monitor {
         }
     }
 
+    /// Returns the trends of the processes up to [`Self::snapshot`].
+    pub fn trends(&self) -> &Trends {
+        self.pin.as_ref().map_or(&self.trends, |pin| &pin.trends)
+    }
+
     /// Returns whether [`Self::snapshot`] contains every process. Most past
     /// samples contain only the busiest processes.
     pub fn shows_every_process(&self) -> bool {
@@ -247,11 +259,17 @@ impl Monitor {
         if self.pinned_time() == Some(time) {
             return;
         }
+        let is_complete = self.history.latest_time() == Some(time);
         self.pin = Some(Pin {
             time,
             window_end: self.window().end,
             snapshot: snapshot.clone(),
-            is_complete: self.history.latest_time() == Some(time),
+            is_complete,
+            trends: if is_complete {
+                self.trends.clone()
+            } else {
+                Trends::from_samples(self.history.until(time, trends::SAMPLES))
+            },
         });
         self.reveal_pin();
         cx.notify();
@@ -294,7 +312,7 @@ impl Monitor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{fixtures, settings::ChartMotion};
+    use crate::{fixtures, process_list::Column, settings::ChartMotion};
     use gpui::{Entity, TestAppContext};
 
     fn monitor(cx: &mut TestAppContext, seconds: u64) -> Entity<Monitor> {
@@ -383,6 +401,28 @@ mod tests {
             }
             assert!(Arc::ptr_eq(monitor.snapshot().unwrap(), &shown));
             assert!(monitor.shows_every_process());
+        });
+    }
+
+    #[gpui::test]
+    fn the_process_charts_end_at_the_displayed_sample(cx: &mut TestAppContext) {
+        let monitor = monitor(cx, 120);
+        monitor.update(cx, |monitor, cx| {
+            let busiest = |monitor: &Monitor| {
+                let snapshot = monitor.snapshot().unwrap();
+                let id = snapshot.processes[0].identity.id;
+                monitor.trends().trend([id], Column::Cpu).unwrap()
+            };
+            let live = busiest(monitor);
+            monitor.toggle_pause(cx);
+            monitor.record(fixtures::snapshot(120), cx);
+            assert_eq!(busiest(monitor), live);
+
+            monitor.pin(latest(monitor) - 60_000, cx);
+            let samples: Vec<_> = (1..=60).map(fixtures::snapshot).collect();
+            let expected = Trends::from_samples(&samples);
+            let id = monitor.snapshot().unwrap().processes[0].identity.id;
+            assert_eq!(Some(busiest(monitor)), expected.trend([id], Column::Cpu));
         });
     }
 
