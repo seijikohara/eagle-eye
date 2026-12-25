@@ -2,9 +2,12 @@
 
 use std::{
     collections::HashMap,
-    ffi::{CStr, c_void},
+    ffi::c_void,
+    mem,
     net::Ipv4Addr,
+    os::fd::{AsRawFd, FromRawFd, OwnedFd},
     ptr::{self, NonNull},
+    sync::Arc,
     time::Duration,
 };
 
@@ -40,9 +43,9 @@ pub struct NetworkSample {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Interface {
     /// The kernel name, such as `en0`.
-    pub name: String,
+    pub name: Arc<str>,
     /// The name that System Settings shows, such as "Wi-Fi".
-    pub display_name: Option<String>,
+    pub display_name: Option<Arc<str>>,
     /// The first IPv4 address, if the interface has one.
     pub address: Option<Ipv4Addr>,
     /// Bytes received per second.
@@ -57,33 +60,50 @@ pub struct Interface {
 
 pub(crate) struct NetworkCollector {
     buffer: Vec<u8>,
-    previous: HashMap<String, ByteCounters>,
-    display_names: HashMap<String, String>,
+    interfaces: Vec<KnownInterface>,
+    display_names: HashMap<String, Arc<str>>,
+    /// A socket for questions about interfaces. It sends no data.
+    socket: Option<OwnedFd>,
+}
+
+/// An interface that the previous sample contained.
+struct KnownInterface {
+    name: Arc<str>,
+    display_name: Option<Arc<str>>,
+    counters: ByteCounters,
 }
 
 impl NetworkCollector {
     pub(crate) fn new() -> Self {
         let mut collector = Self {
             buffer: Vec::new(),
-            previous: HashMap::new(),
+            interfaces: Vec::new(),
             display_names: display_names(),
+            socket: open_socket(),
         };
-        collector.previous = collector.read_counters().into_iter().collect();
+        collector.sample(Duration::ZERO);
         collector
     }
 
     pub(crate) fn sample(&mut self, elapsed: Duration) -> NetworkSample {
-        let current = self.read_counters();
-        let addresses = addresses();
         let mut sample = NetworkSample::default();
-        for (name, counters) in &current {
-            let rates = self
-                .previous
-                .get(name)
-                .map_or_else(ByteRates::default, |&previous| {
-                    counters.rates_since(previous, elapsed)
-                });
-            if name.starts_with(ADAPTER_PREFIX) {
+        let mut known = mem::take(&mut self.interfaces);
+        for (name, counters) in read_counters(&mut self.buffer) {
+            let name = sysctl::text(&name);
+            // The kernel keeps the order of the interfaces, so the search ends
+            // at the first element in most cases.
+            let position = known
+                .iter()
+                .position(|interface| interface.name.as_bytes() == name);
+            let (interface, rates) = match position {
+                Some(position) => {
+                    let mut interface = known.remove(position);
+                    let previous = mem::replace(&mut interface.counters, counters);
+                    (interface, counters.rates_since(previous, elapsed))
+                }
+                None => (self.describe(name, counters), ByteRates::default()),
+            };
+            if interface.name.starts_with(ADAPTER_PREFIX) {
                 sample.receive_rate += rates.inbound;
                 sample.send_rate += rates.outbound;
                 sample.received_total += counters.inbound;
@@ -91,102 +111,110 @@ impl NetworkCollector {
             }
             if counters.inbound + counters.outbound > 0 {
                 sample.interfaces.push(Interface {
-                    name: name.clone(),
-                    display_name: self.display_names.get(name).cloned(),
-                    address: addresses.get(name).copied(),
+                    name: Arc::clone(&interface.name),
+                    display_name: interface.display_name.clone(),
+                    address: self
+                        .socket
+                        .as_ref()
+                        .and_then(|socket| address(socket, &interface.name)),
                     receive_rate: rates.inbound,
                     send_rate: rates.outbound,
                     received_total: counters.inbound,
                     sent_total: counters.outbound,
                 });
             }
+            self.interfaces.push(interface);
         }
         // Totals change slowly, so this order keeps rows from jumping around.
         sample.interfaces.sort_by_key(|interface| {
             std::cmp::Reverse(interface.received_total + interface.sent_total)
         });
-        self.previous = current.into_iter().collect();
         sample
     }
 
-    /// Returns the byte counters of every interface except loopback.
-    ///
-    /// The routing message list (`NET_RT_IFLIST2`) is more common, but macOS
-    /// truncates its counters to 32 bits for apps without an entitlement.
-    fn read_counters(&mut self) -> Vec<(String, ByteCounters)> {
-        let mut mib = [
-            libc::CTL_NET,
-            libc::PF_LINK,
-            libc::NETLINK_GENERIC,
-            libc::IFMIB_IFALLDATA,
-            0,
-            libc::IFDATA_GENERAL,
-        ];
-        match sysctl::read_list(&mut mib, &mut self.buffer) {
-            Ok(records) => parse_interfaces(records),
-            Err(error) => {
-                log::warn!("Cannot read network counters: {error}");
-                Vec::new()
-            }
+    fn describe(&self, name: &[u8], counters: ByteCounters) -> KnownInterface {
+        let name = String::from_utf8_lossy(name);
+        KnownInterface {
+            display_name: self.display_names.get(&*name).cloned(),
+            name: name.into(),
+            counters,
         }
     }
 }
 
-fn parse_interfaces(records: &[u8]) -> Vec<(String, ByteCounters)> {
+type InterfaceName = [libc::c_char; libc::IFNAMSIZ];
+
+/// Returns the byte counters of every interface except loopback.
+///
+/// The routing message list (`NET_RT_IFLIST2`) is more common, but macOS
+/// truncates its counters to 32 bits for apps without an entitlement.
+fn read_counters(buffer: &mut Vec<u8>) -> Vec<(InterfaceName, ByteCounters)> {
+    let mut mib = [
+        libc::CTL_NET,
+        libc::PF_LINK,
+        libc::NETLINK_GENERIC,
+        libc::IFMIB_IFALLDATA,
+        0,
+        libc::IFDATA_GENERAL,
+    ];
+    match sysctl::read_list(&mut mib, buffer) {
+        Ok(records) => parse_interfaces(records),
+        Err(error) => {
+            log::warn!("Cannot read network counters: {error}");
+            Vec::new()
+        }
+    }
+}
+
+fn parse_interfaces(records: &[u8]) -> Vec<(InterfaceName, ByteCounters)> {
     sysctl::records::<libc::ifmibdata>(records)
-        .filter_map(|interface| {
-            if interface.ifmd_flags & libc::IFF_LOOPBACK as u32 != 0 {
-                return None;
-            }
-            let name: String = interface
-                .ifmd_name
-                .iter()
-                .take_while(|&&character| character != 0)
-                .map(|&character| char::from(character as u8))
-                .collect();
-            let counters = ByteCounters {
-                inbound: interface.ifmd_data.ifi_ibytes,
-                outbound: interface.ifmd_data.ifi_obytes,
-            };
-            (!name.is_empty()).then_some((name, counters))
+        .filter(|interface| {
+            interface.ifmd_flags & libc::IFF_LOOPBACK as u32 == 0 && interface.ifmd_name[0] != 0
+        })
+        .map(|interface| {
+            (
+                interface.ifmd_name,
+                ByteCounters {
+                    inbound: interface.ifmd_data.ifi_ibytes,
+                    outbound: interface.ifmd_data.ifi_obytes,
+                },
+            )
         })
         .collect()
 }
 
-fn addresses() -> HashMap<String, Ipv4Addr> {
-    let mut addresses = HashMap::new();
-    let mut list = ptr::null_mut();
-    // SAFETY: `list` is writable. A successful call transfers ownership of the
-    // list, which `freeifaddrs` releases below.
-    if unsafe { libc::getifaddrs(&mut list) } != 0 {
-        return addresses;
+fn open_socket() -> Option<OwnedFd> {
+    // SAFETY: The call has no memory safety preconditions.
+    let socket = unsafe { libc::socket(libc::AF_INET, libc::SOCK_DGRAM, 0) };
+    // SAFETY: The socket is open, and nothing else owns it.
+    (socket >= 0).then(|| unsafe { OwnedFd::from_raw_fd(socket) })
+}
+
+/// Returns the first IPv4 address of an interface.
+///
+/// The more common function `getifaddrs` lists all addresses of all interfaces,
+/// which takes several times as long.
+fn address(socket: &OwnedFd, name: &str) -> Option<Ipv4Addr> {
+    // SAFETY: Zero is a valid value for every field.
+    let mut request: libc::ifreq = unsafe { mem::zeroed() };
+    // The last byte stays zero to end the name.
+    if name.len() >= request.ifr_name.len() {
+        return None;
     }
-    let mut cursor = list;
-    // SAFETY: Each node stays valid until `freeifaddrs`.
-    while let Some(node) = unsafe { cursor.as_ref() } {
-        cursor = node.ifa_next;
-        // SAFETY: A non-null address points to a valid `sockaddr`.
-        let Some(address) = (unsafe { node.ifa_addr.as_ref() }) else {
-            continue;
-        };
-        if i32::from(address.sa_family) != libc::AF_INET {
-            continue;
-        }
-        // SAFETY: The address family identifies the structure, and the name is
-        // NUL-terminated.
-        let (name, address) = unsafe {
-            (
-                CStr::from_ptr(node.ifa_name).to_string_lossy().into_owned(),
-                ptr::read_unaligned(node.ifa_addr.cast::<libc::sockaddr_in>()),
-            )
-        };
-        addresses
-            .entry(name)
-            .or_insert_with(|| Ipv4Addr::from(u32::from_be(address.sin_addr.s_addr)));
+    for (target, &byte) in request.ifr_name.iter_mut().zip(name.as_bytes()) {
+        *target = byte as libc::c_char;
     }
-    // SAFETY: `list` came from `getifaddrs`, and no reference to it remains.
-    unsafe { libc::freeifaddrs(list) };
-    addresses
+    // SAFETY: The request requires a pointer to an `ifreq`.
+    let status = unsafe { libc::ioctl(socket.as_raw_fd(), libc::SIOCGIFADDR, &mut request) };
+    if status != 0 {
+        return None;
+    }
+    // SAFETY: On success, the kernel stored an IPv4 socket address. Both
+    // address structures have the same size.
+    let address = unsafe {
+        ptr::read_unaligned((&raw const request.ifr_ifru.ifru_addr).cast::<libc::sockaddr_in>())
+    };
+    Some(Ipv4Addr::from(u32::from_be(address.sin_addr.s_addr)))
 }
 
 #[link(name = "SystemConfiguration", kind = "framework")]
@@ -197,7 +225,7 @@ unsafe extern "C" {
 }
 
 /// Returns the names that System Settings shows, keyed by kernel name.
-fn display_names() -> HashMap<String, String> {
+fn display_names() -> HashMap<String, Arc<str>> {
     // SAFETY: The function returns an owned array or null.
     let Some(interfaces) = NonNull::new(unsafe { SCNetworkInterfaceCopyAll() })
         .map(|interfaces| unsafe { CFRetained::from_raw(interfaces) })
@@ -217,7 +245,8 @@ fn display_names() -> HashMap<String, String> {
                         .to_string(),
                     SCNetworkInterfaceGetLocalizedDisplayName(interface.cast())
                         .as_ref()?
-                        .to_string(),
+                        .to_string()
+                        .into(),
                 ))
             }
         })
@@ -241,8 +270,16 @@ mod tests {
             sample
                 .interfaces
                 .iter()
-                .all(|interface| interface.name != "lo0")
+                .all(|interface| &*interface.name != "lo0")
         );
+    }
+
+    #[test]
+    fn finds_the_address_of_an_interface() {
+        let socket = open_socket().unwrap();
+        assert_eq!(address(&socket, "lo0"), Some(Ipv4Addr::LOCALHOST));
+        assert_eq!(address(&socket, "missing0"), None);
+        assert_eq!(address(&socket, "a_name_that_is_too_long"), None);
     }
 
     #[test]

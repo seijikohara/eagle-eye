@@ -35,9 +35,11 @@ icons! {
     ChevronDown => "icons/chevron-down.svg",
     ChevronRight => "icons/chevron-right.svg",
     Close => "icons/close.svg",
+    Command => "icons/command.svg",
     Pause => "icons/pause.svg",
     Play => "icons/play.svg",
     Search => "icons/search.svg",
+    Settings => "icons/settings.svg",
     Tree => "icons/tree.svg",
     Warning => "icons/warning.svg",
 }

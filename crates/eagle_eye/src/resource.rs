@@ -6,11 +6,9 @@ use eagle_eye_metrics::Snapshot;
 
 use crate::{format, history::Series};
 
-/// A monitored resource. The window shows one resource in focus and the others
-/// in the periphery.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+/// A monitored resource. The window shows one panel for each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Resource {
-    #[default]
     Cpu,
     Memory,
     Gpu,

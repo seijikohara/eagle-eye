@@ -1,20 +1,21 @@
 //! Stateless building blocks that several views use.
 
 use gpui::{
-    App, ClickEvent, Div, ElementId, Hsla, Pixels, Role, SharedString, Stateful, Toggled, Window,
-    div, prelude::*, px, relative, svg,
+    App, ClickEvent, Div, ElementId, Hsla, MouseButton, Pixels, Role, SharedString, Stateful,
+    Toggled, Window, canvas, div, prelude::*, px, svg,
 };
 
 use crate::{
     assets::Icon,
     theme::{ActiveTheme as _, NUMERAL_FONT, Theme},
+    ui::text::TextFormat,
 };
 
 /// The height of buttons and text fields.
 pub const CONTROL_HEIGHT: Pixels = px(24.);
 
-/// The horizontal space between the content and the edge of the stage.
-pub const STAGE_PADDING: Pixels = px(20.);
+/// The horizontal space between the content and the edge of a panel.
+pub const PANEL_PADDING: Pixels = px(16.);
 
 /// Prevents a button from passing the Space key to the key bindings of the
 /// window.
@@ -50,6 +51,8 @@ pub fn control(
         .border_1()
         .border_color(gpui::transparent_black())
         .focus_visible(move |style| style.border_color(focus_ring))
+        // In the title bar, the event would also move the window.
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
 /// A button with an icon, a text, or both.
@@ -128,7 +131,7 @@ impl RenderOnce for Button {
         } else {
             theme.text_muted
         };
-        let (raised, hover) = (theme.raised, theme.hover);
+        let (background, hover) = (theme.control, theme.hover);
         let tooltip = (!self.shows_label).then(|| self.label.clone());
         control(self.id, Role::Button, self.label.clone(), theme)
             .when_some(self.toggled, |this, toggled| {
@@ -143,7 +146,7 @@ impl RenderOnce for Button {
             .when(self.shows_label, |this| this.px_2p5())
             .rounded(px(6.))
             .text_color(text_color)
-            .when(self.shows_label || is_on, |this| this.bg(raised))
+            .when(self.shows_label || is_on, |this| this.bg(background))
             .when(!self.shows_label && !is_on, |this| {
                 this.hover(move |style| style.bg(hover))
             })
@@ -157,6 +160,50 @@ impl RenderOnce for Button {
             })
             .when_some(self.on_click, |this, handler| this.on_click(handler))
     }
+}
+
+/// Creates a row of options. Exactly one option is selected.
+pub fn radio_group<T: Copy + PartialEq + 'static>(
+    label: &'static str,
+    options: &[T],
+    selected: T,
+    option_label: fn(T) -> &'static str,
+    theme: &Theme,
+    on_select: impl Fn(T, &mut App) + Clone + 'static,
+) -> Stateful<Div> {
+    let (selection, hover) = (theme.control, theme.hover);
+    div()
+        .id(label)
+        .role(Role::RadioGroup)
+        .aria_label(label)
+        .flex()
+        .gap_0p5()
+        .children(options.iter().map(|&option| {
+            let is_selected = option == selected;
+            let label = option_label(option);
+            let on_select = on_select.clone();
+            control(label, Role::RadioButton, label, theme)
+                .aria_toggled(Toggled::from(is_selected))
+                .flex()
+                .items_center()
+                .h(CONTROL_HEIGHT)
+                .px_2()
+                .rounded(px(6.))
+                .text_color(if is_selected {
+                    theme.text
+                } else {
+                    theme.text_muted
+                })
+                .map(|this| {
+                    if is_selected {
+                        this.bg(selection)
+                    } else {
+                        this.hover(move |style| style.bg(hover))
+                    }
+                })
+                .on_click(move |_, _, cx| on_select(option, cx))
+                .child(label)
+        }))
 }
 
 /// A short explanation next to the pointer.
@@ -189,30 +236,6 @@ pub fn floating(theme: &Theme) -> Div {
         .text_color(theme.text)
 }
 
-/// A thin bar that shows how much of a capacity is in use.
-#[derive(IntoElement)]
-pub struct LevelBar {
-    pub level: f32,
-    pub color: Hsla,
-}
-
-impl RenderOnce for LevelBar {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        div()
-            .h(px(3.))
-            .w_full()
-            .rounded_full()
-            .bg(cx.theme().grid)
-            .child(
-                div()
-                    .h_full()
-                    .w(relative(self.level.clamp(0., 1.)))
-                    .rounded_full()
-                    .bg(self.color),
-            )
-    }
-}
-
 /// A reading in large numerals with a smaller unit.
 #[derive(IntoElement)]
 pub struct Reading {
@@ -222,29 +245,31 @@ pub struct Reading {
 }
 
 impl RenderOnce for Reading {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (number, unit) = split_unit(&self.text);
-        div()
-            .flex()
-            .items_baseline()
-            .gap(self.size * 0.08)
-            .whitespace_nowrap()
-            .text_color(self.color)
-            .child(
-                div()
-                    .font_family(NUMERAL_FONT)
-                    .text_size(self.size)
-                    .line_height(relative(1.))
-                    .child(number.to_owned()),
-            )
-            .when(!unit.is_empty(), |this| {
-                this.child(
-                    div()
-                        .text_size((self.size * 0.42).max(px(10.)))
-                        .text_color(cx.theme().text_muted)
-                        .child(unit.to_owned()),
-                )
-            })
+        let format = TextFormat::new(window).size((self.size * 0.42).max(px(10.)));
+        let gap = if unit.is_empty() { 0. } else { 0.08 };
+        let unit = format.shape(unit.to_owned(), window);
+        let number = format
+            .family(NUMERAL_FONT)
+            .size(self.size)
+            .shape(number.to_owned(), window);
+        let unit_left = number.width() + self.size * gap;
+        let width = unit_left + unit.width();
+        let unit_color = cx.theme().text_muted;
+        canvas(
+            |_, _, _| (),
+            move |bounds, (), window, _| {
+                let (left, center) = (bounds.left(), bounds.center().y);
+                number.paint(left, center, self.color, window);
+                // Both texts are on the same baseline.
+                let center = center + number.baseline() - unit.baseline();
+                unit.paint(left + unit_left, center, unit_color, window);
+            },
+        )
+        .flex_none()
+        .w(width)
+        .h(self.size)
     }
 }
 

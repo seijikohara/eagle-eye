@@ -5,7 +5,7 @@ use std::{
     collections::{HashMap, HashSet},
 };
 
-use eagle_eye_metrics::{ProcessId, ProcessSample, ProcessUsage};
+use eagle_eye_metrics::{ProcessId, ProcessSample, ProcessTraffic, ProcessUsage};
 
 use crate::{format, resource::Resource};
 
@@ -19,22 +19,36 @@ pub enum Column {
     Cpu,
     Memory,
     Gpu,
+    Network,
     Disk,
     Power,
     Pid,
     User,
+    Path,
 }
 
 impl Column {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 10] = [
         Self::Name,
         Self::Cpu,
         Self::Memory,
         Self::Gpu,
+        Self::Network,
         Self::Disk,
         Self::Power,
         Self::Pid,
         Self::User,
+        Self::Path,
+    ];
+
+    /// The columns that measure resource use.
+    pub const MEASUREMENTS: [Self; 6] = [
+        Self::Cpu,
+        Self::Memory,
+        Self::Gpu,
+        Self::Network,
+        Self::Disk,
+        Self::Power,
     ];
 
     pub fn label(self) -> &'static str {
@@ -43,24 +57,24 @@ impl Column {
             Self::Cpu => "CPU %",
             Self::Memory => "Memory",
             Self::Gpu => "GPU %",
+            Self::Network => "Network",
             Self::Disk => "Disk",
             Self::Power => "Power",
             Self::Pid => "PID",
             Self::User => "User",
+            Self::Path => "Path",
         }
     }
 
     /// Returns the column that ranks processes by their use of `resource`.
-    ///
-    /// macOS does not report network traffic per process.
-    pub fn for_resource(resource: Resource) -> Option<Self> {
+    pub fn for_resource(resource: Resource) -> Self {
         match resource {
-            Resource::Cpu => Some(Self::Cpu),
-            Resource::Memory => Some(Self::Memory),
-            Resource::Gpu => Some(Self::Gpu),
-            Resource::Network => None,
-            Resource::Disk => Some(Self::Disk),
-            Resource::Energy => Some(Self::Power),
+            Resource::Cpu => Self::Cpu,
+            Resource::Memory => Self::Memory,
+            Resource::Gpu => Self::Gpu,
+            Resource::Network => Self::Network,
+            Resource::Disk => Self::Disk,
+            Resource::Energy => Self::Power,
         }
     }
 
@@ -68,7 +82,7 @@ impl Column {
     pub fn resource(self) -> Option<Resource> {
         Resource::ALL
             .into_iter()
-            .find(|&resource| Self::for_resource(resource) == Some(self))
+            .find(|&resource| Self::for_resource(resource) == self)
     }
 
     /// Returns whether the column measures resource use.
@@ -95,9 +109,10 @@ impl Column {
             Self::Cpu => Some(|process| usage(process, |usage| f64::from(usage.cpu_percent))),
             Self::Memory => Some(|process| usage(process, |usage| usage.memory as f64)),
             Self::Gpu => Some(|process| Some(f64::from(process.gpu))),
+            Self::Network => Some(|process| process.network.map(|traffic| traffic.rate())),
             Self::Disk => Some(|process| usage(process, |usage| usage.disk_rate())),
             Self::Power => Some(|process| usage(process, |usage| f64::from(usage.watts))),
-            Self::Name | Self::Pid | Self::User => None,
+            Self::Name | Self::Pid | Self::User | Self::Path => None,
         }
     }
 
@@ -123,10 +138,11 @@ impl Column {
             Self::Name => return identity.name.clone(),
             Self::Pid => return identity.id.pid.to_string(),
             Self::User => return identity.user.to_string(),
+            Self::Path => return identity.path.clone().unwrap_or_default(),
             Self::Cpu => |percent| format::process_percent(percent as f32),
             Self::Memory => |bytes| format::memory(bytes as u64),
             Self::Gpu => |share| format::process_percent(share as f32 * 100.0),
-            Self::Disk => format::rate,
+            Self::Network | Self::Disk => format::rate,
             Self::Power => |watts| format!("{watts:.2} W"),
         };
         self.value(process)
@@ -187,6 +203,7 @@ impl Sort {
             None => directed(match self.column {
                 Column::Pid => pid(a).cmp(&pid(b)),
                 Column::User => a.identity.user.cmp(&b.identity.user),
+                Column::Path => a.identity.path.cmp(&b.identity.path),
                 _ => compare_ignoring_case(&a.identity.name, &b.identity.name),
             }),
         };
@@ -228,6 +245,8 @@ pub struct Row {
     /// The process. A collapsed parent carries the total use of its hidden
     /// descendants.
     pub process: ProcessSample,
+    /// The hidden descendants whose use is part of `process`.
+    pub hidden: Vec<ProcessId>,
     /// The nesting level in the tree.
     pub depth: usize,
     /// Whether the children are visible. `None` if the process has none.
@@ -249,6 +268,7 @@ pub fn arrange(processes: &[ProcessSample], options: &Options) -> Vec<Row> {
         .into_iter()
         .map(|process| Row {
             process: process.clone(),
+            hidden: Vec::new(),
             depth: 0,
             is_expanded: None,
         })
@@ -336,6 +356,13 @@ impl<'a> Tree<'a> {
             let child = self.totals[child].clone();
             let total = &mut self.totals[index];
             total.gpu = (total.gpu + child.gpu).min(1.0);
+            total.network = match (total.network, child.network) {
+                (Some(total), Some(child)) => Some(ProcessTraffic {
+                    receive_rate: total.receive_rate + child.receive_rate,
+                    send_rate: total.send_rate + child.send_rate,
+                }),
+                (total, child) => total.or(child),
+            };
             total.usage = match (total.usage, child.usage) {
                 (Some(total), Some(child)) => Some(ProcessUsage {
                     cpu_percent: total.cpu_percent + child.cpu_percent,
@@ -357,6 +384,13 @@ impl<'a> Tree<'a> {
         rows
     }
 
+    fn collect_descendants(&self, index: usize, descendants: &mut Vec<ProcessId>) {
+        for &child in &self.children[index] {
+            descendants.push(self.processes[child].identity.id);
+            self.collect_descendants(child, descendants);
+        }
+    }
+
     /// Appends a process and its visible descendants. Returns whether anything
     /// matched the filter.
     fn append(
@@ -373,12 +407,17 @@ impl<'a> Tree<'a> {
         // process that the user is looking for.
         let is_expanded = !collapsed.contains(&process.identity.id) || !filter.is_empty();
         let position = rows.len();
+        let mut hidden = Vec::new();
+        if !is_expanded {
+            self.collect_descendants(index, &mut hidden);
+        }
         rows.push(Row {
             process: if is_expanded {
                 process.clone()
             } else {
                 self.totals[index].clone()
             },
+            hidden,
             depth,
             is_expanded: (!children.is_empty()).then_some(is_expanded),
         });
@@ -465,6 +504,29 @@ mod tests {
     }
 
     #[test]
+    fn ranks_processes_by_received_and_sent_data() {
+        let mut processes = family();
+        let mut transfer = |index: usize, receive_rate, send_rate| {
+            processes[index].network = Some(ProcessTraffic {
+                receive_rate,
+                send_rate,
+            });
+        };
+        transfer(2, 2_000.0, 0.0);
+        transfer(4, 1_000.0, 1_500.0);
+        processes[5].network = None;
+        let options = Options {
+            sort: Sort::by(Column::Network),
+            ..Options::default()
+        };
+        let rows = arrange(&processes, &options);
+        let first: Vec<_> = names(&rows).into_iter().take(2).collect();
+        assert_eq!(first, [(0, "editor"), (0, "Browser Tab")]);
+        let last = &rows.last().unwrap().process;
+        assert_eq!(Column::Network.text(last), format::UNAVAILABLE);
+    }
+
+    #[test]
     fn a_second_click_reverses_the_order() {
         let sort = Sort::by(Column::Cpu);
         assert_eq!(sort.direction, Direction::Descending);
@@ -517,6 +579,9 @@ mod tests {
         let rows = arrange(&processes, &options);
         assert_eq!(rows[0].process.usage.unwrap().cpu_percent, 55.0);
         assert_eq!(rows[0].is_expanded, Some(false));
+        let shown: usize = rows.iter().map(|row| 1 + row.hidden.len()).sum();
+        assert_eq!(shown, processes.len());
+        assert!(rows[1].hidden.is_empty());
         assert_eq!(rows[1].process.identity.name, "editor");
         assert_eq!(rows[1].is_expanded, None);
     }

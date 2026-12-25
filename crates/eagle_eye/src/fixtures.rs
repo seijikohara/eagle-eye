@@ -12,7 +12,7 @@ use std::{
 use eagle_eye_metrics::{
     Battery, CoreCluster, CpuLoad, CpuSample, DiskSample, GpuSample, HostInfo, Interface,
     MemoryPressure, MemorySample, NetworkSample, PowerSample, ProcessId, ProcessIdentity,
-    ProcessSample, ProcessState, ProcessUsage, Snapshot, ThermalPressure, Volume,
+    ProcessSample, ProcessState, ProcessTraffic, ProcessUsage, Snapshot, ThermalPressure, Volume,
 };
 
 const GIB: u64 = 1 << 30;
@@ -31,11 +31,11 @@ const PROCESSES: &[ProcessTemplate] = &[
     ("Safari Web Content", 502, 501, 31.8, 1_480, 0.06, 1.12),
     ("Safari Web Content", 503, 501, 4.1, 734, 0.0, 0.14),
     ("Safari Graphics", 504, 501, 8.9, 318, 0.09, 0.30),
-    ("Xcode", 620, 1, 22.4, 3_912, 0.01, 0.83),
+    ("swift-build", 620, 1, 22.4, 3_912, 0.01, 0.83),
     ("clang", 641, 620, 97.6, 284, 0.0, 3.41),
     ("clang", 642, 620, 94.2, 301, 0.0, 3.28),
     ("clang", 643, 620, 61.0, 176, 0.0, 2.05),
-    ("Final Cut Pro", 710, 1, 44.7, 5_324, 0.22, 1.74),
+    ("Photos", 710, 1, 44.7, 5_324, 0.22, 1.74),
     ("Mail", 801, 1, 0.8, 402, 0.0, 0.02),
     ("Music", 812, 1, 2.6, 288, 0.0, 0.07),
     ("Notes", 823, 1, 0.2, 164, 0.0, 0.01),
@@ -46,7 +46,7 @@ const PROCESSES: &[ProcessTemplate] = &[
     ("cargo", 840, 831, 3.2, 88, 0.0, 0.11),
     ("rustc", 841, 840, 88.1, 902, 0.0, 3.02),
     ("rustc", 842, 840, 71.5, 640, 0.0, 2.44),
-    ("Photos", 851, 1, 1.1, 520, 0.0, 0.03),
+    ("Maps", 851, 1, 1.1, 520, 0.0, 0.03),
     ("photoanalysisd", 852, 1, 12.3, 690, 0.01, 0.22),
     ("mds_stores", 310, 1, 7.7, 238, 0.0, 0.13),
     ("Calendar", 861, 1, 0.1, 118, 0.0, 0.0),
@@ -77,6 +77,15 @@ const SYSTEM_PROCESSES: &[(&str, i32, f32)] = &[
     ("coreaudiod", 301, 0.0),
     ("trustd", 305, 0.0),
     ("airportd", 330, 0.0),
+];
+
+/// Process ID and the shares of the received and the sent data.
+const TRAFFIC_SHARES: &[(i32, f64, f64)] = &[
+    (502, 0.61, 0.08),
+    (710, 0.19, 0.57),
+    (890, 0.08, 0.21),
+    (881, 0.05, 0.07),
+    (801, 0.03, 0.02),
 ];
 
 /// Returns facts about an imaginary Mac.
@@ -180,7 +189,7 @@ pub fn snapshot(seconds: u64) -> Snapshot {
                 adapter_watts: None,
             }),
         },
-        processes: processes(load, gpu, seconds),
+        processes: processes(load, gpu, receive, send, seconds),
     }
 }
 
@@ -204,6 +213,7 @@ pub fn process(pid: i32, parent_pid: i32, name: &str, cpu_percent: Option<f32>) 
         parent_pid,
         state: ProcessState::Active,
         gpu: 0.0,
+        network: cpu_percent.map(|_| ProcessTraffic::default()),
         usage: cpu_percent.map(|cpu_percent| ProcessUsage {
             cpu_percent,
             ..ProcessUsage::default()
@@ -215,8 +225,16 @@ fn started_at() -> SystemTime {
     UNIX_EPOCH + START - Duration::from_secs(5_400)
 }
 
-fn processes(load: f32, gpu: f32, seconds: u64) -> Vec<ProcessSample> {
+fn processes(load: f32, gpu: f32, receive: f64, send: f64, seconds: u64) -> Vec<ProcessSample> {
     let started_at = started_at();
+    let traffic = |pid: i32| {
+        let shares = TRAFFIC_SHARES.iter().find(|shares| shares.0 == pid);
+        let (_, receive_share, send_share) = shares.copied().unwrap_or_default();
+        Some(ProcessTraffic {
+            receive_rate: receive * receive_share,
+            send_rate: send * send_share,
+        })
+    };
     let own = PROCESSES.iter().enumerate().map(
         |(index, &(name, pid, parent_pid, cpu, memory, gpu_share, watts))| {
             let variation = (0.55 + load) * (0.85 + 0.3 * noise(seconds, 20 + index as u64));
@@ -231,6 +249,7 @@ fn processes(load: f32, gpu: f32, seconds: u64) -> Vec<ProcessSample> {
                 parent_pid,
                 state: ProcessState::Active,
                 gpu: gpu_share * (0.6 + gpu),
+                network: traffic(pid),
                 usage: Some(ProcessUsage {
                     cpu_percent: cpu * variation,
                     memory: memory * MIB,
@@ -254,17 +273,32 @@ fn processes(load: f32, gpu: f32, seconds: u64) -> Vec<ProcessSample> {
             parent_pid: i32::from(pid != 1),
             state: ProcessState::Active,
             gpu: gpu_share * (0.6 + gpu),
+            network: None,
             usage: None,
         });
     own.chain(system).collect()
 }
 
+/// Returns the path that macOS uses for the executable. The process table then
+/// shows the icons of the apps that exist on this Mac.
 fn executable_path(name: &str) -> String {
-    if name.starts_with(char::is_uppercase) {
-        format!("/System/Applications/{name}.app/Contents/MacOS/{name}")
-    } else {
-        format!("/usr/bin/{name}")
-    }
+    let app = match name {
+        "Safari" => "/System/Cryptexes/App/System/Applications/Safari.app",
+        "Slack" | "Slack Helper" => "/Applications/Slack.app",
+        "Terminal" => "/System/Applications/Utilities/Terminal.app",
+        "Control Center" => "/System/Library/CoreServices/ControlCenter.app",
+        "AirPlayUIAgent" | "Dock" | "Finder" | "NotificationCenter" | "Spotlight" => {
+            return format!("/System/Library/CoreServices/{name}.app/Contents/MacOS/{name}");
+        }
+        "Safari Graphics" | "Safari Web Content" => {
+            return format!("/System/Library/Frameworks/WebKit.framework/{name}");
+        }
+        _ if name.starts_with(char::is_uppercase) => {
+            return format!("/System/Applications/{name}.app/Contents/MacOS/{name}");
+        }
+        _ => return format!("/usr/bin/{name}"),
+    };
+    format!("{app}/Contents/MacOS/{name}")
 }
 
 fn core_load(core: usize, load: f32, time: f32, seconds: u64) -> CpuLoad {
@@ -289,8 +323,8 @@ fn interface(
     send_rate: f64,
 ) -> Interface {
     Interface {
-        name: name.to_owned(),
-        display_name: display_name.map(str::to_owned),
+        name: name.into(),
+        display_name: display_name.map(Into::into),
         address: Some(Ipv4Addr::new(192, 0, 2, 10 + name.len() as u8)),
         receive_rate,
         send_rate,
@@ -301,8 +335,8 @@ fn interface(
 
 fn volume(name: &str, mount_point: &str, total_gb: u64, available_gb: u64) -> Volume {
     Volume {
-        name: name.to_owned(),
-        mount_point: mount_point.to_owned(),
+        name: name.into(),
+        mount_point: mount_point.into(),
         total: total_gb * 1_000_000_000,
         available: available_gb * 1_000_000_000,
         is_read_only: false,

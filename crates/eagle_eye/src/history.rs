@@ -8,8 +8,9 @@ use std::{
 
 use eagle_eye_metrics::{ProcessSample, Snapshot};
 
-/// The number of samples to keep: one hour at one sample per second.
-const CAPACITY: usize = 3_600;
+/// The age of the oldest sample. The longest time range is one hour. The
+/// additional minute fills the left edge of a chart that shows the past.
+const RETENTION: Millis = 61 * 60 * 1_000;
 
 /// The number of processes to keep per measurement in a past snapshot.
 ///
@@ -20,9 +21,9 @@ const RECORDED_PER_MEASUREMENT: usize = 12;
 /// The largest number of series in one chart.
 pub const MAX_SERIES: usize = 3;
 
-/// A sample gap longer than this many typical intervals breaks the chart line,
-/// for example after the Mac wakes from sleep.
-const GAP_FACTOR: i64 = 4;
+/// A longer time between two samples breaks the chart line, for example after
+/// the Mac wakes from sleep. The longest update interval is five seconds.
+const LONGEST_GAP: Millis = 15_000;
 
 /// Milliseconds since the Unix epoch.
 pub type Millis = i64;
@@ -132,14 +133,15 @@ impl TimeWindow {
 
     /// Returns the time at a horizontal position.
     pub fn time_at(self, position: f32) -> Millis {
-        self.start + ((self.end - self.start) as f32 * position.clamp(0.0, 1.0)) as Millis
+        let offset = (self.end - self.start) as f32 * position.clamp(0.0, 1.0);
+        self.start + offset.round() as Millis
     }
 
     /// Returns the length of time that one chart point covers.
     ///
     /// Buckets start at multiples of their length, not at the window edge.
     /// Points therefore keep their values while the window moves.
-    fn bucket(self, max_points: usize) -> Millis {
+    pub fn bucket(self, max_points: usize) -> Millis {
         ((self.end - self.start) / max_points as Millis).max(1)
     }
 }
@@ -184,7 +186,8 @@ impl History {
         if let Some(previous) = self.snapshots.back_mut() {
             *previous = Arc::new(summarize(previous));
         }
-        if self.times.len() == CAPACITY {
+        let oldest = millis(snapshot.taken_at) - RETENTION;
+        while self.times.front().is_some_and(|&time| time < oldest) {
             self.times.pop_front();
             self.snapshots.pop_front();
             for column in self.columns.iter_mut().chain(&mut self.cores) {
@@ -235,6 +238,15 @@ impl History {
         Some((self.times[index], &self.snapshots[index]))
     }
 
+    /// Returns up to `count` samples, oldest first. The last one is the sample
+    /// at `time`.
+    pub fn until(&self, time: Millis, count: usize) -> impl Iterator<Item = &Snapshot> {
+        let end = self.times.partition_point(|&sampled| sampled <= time);
+        self.snapshots
+            .range(end.saturating_sub(count)..end)
+            .map(AsRef::as_ref)
+    }
+
     /// Returns the time of the sample that is `offset` samples away from
     /// `time`. The result stays inside the history.
     pub fn step(&self, time: Millis, offset: isize) -> Option<Millis> {
@@ -250,19 +262,20 @@ impl History {
 
     /// Returns chart points for up to [`MAX_SERIES`] series inside `window`.
     ///
-    /// If several samples share one point, the sample with the largest total
-    /// represents them. Short peaks stay visible in long windows.
+    /// If several samples share a `bucket`, the sample with the largest total
+    /// represents them. Short peaks stay visible in long windows. The point is
+    /// at the time of the latest of these samples.
     pub fn points(
         &self,
         series: impl IntoIterator<Item = Series>,
         window: TimeWindow,
-        max_points: usize,
+        bucket: Millis,
     ) -> Vec<Segment> {
         let mut columns = [None; MAX_SERIES];
         for (column, series) in columns.iter_mut().zip(series) {
             *column = Some(&self.columns[series as usize]);
         }
-        self.segments(columns, window, max_points)
+        self.segments(columns, window, bucket)
     }
 
     pub fn core_count(&self) -> usize {
@@ -270,30 +283,35 @@ impl History {
     }
 
     /// Returns the busy share of one processor core inside `window`.
-    pub fn core_points(&self, core: usize, window: TimeWindow, max_points: usize) -> Vec<Segment> {
+    pub fn core_points(&self, core: usize, window: TimeWindow, bucket: Millis) -> Vec<Segment> {
         let mut columns = [None; MAX_SERIES];
         columns[0] = self.cores.get(core);
-        self.segments(columns, window, max_points)
+        self.segments(columns, window, bucket)
     }
 
     fn segments(
         &self,
         columns: [Option<&VecDeque<f32>>; MAX_SERIES],
         window: TimeWindow,
-        max_points: usize,
+        bucket: Millis,
     ) -> Vec<Segment> {
-        // One extra sample on the left lets the line reach the chart edge.
+        // The nearest samples outside the window let the line reach both edges.
+        // The first bucket is complete, so its value stays the same until it
+        // leaves the window.
+        let first_bucket_start = window.start.div_euclid(bucket) * bucket;
         let first = self
             .times
-            .partition_point(|&time| time < window.start)
+            .partition_point(|&time| time < first_bucket_start)
             .saturating_sub(1);
-        let last = self.times.partition_point(|&time| time <= window.end);
+        let last = self
+            .times
+            .partition_point(|&time| time < window.end)
+            .saturating_add(1)
+            .min(self.times.len());
         if first >= last {
             return Vec::new();
         }
 
-        let bucket = window.bucket(max_points);
-        let longest_step = (self.typical_interval(first, last) * GAP_FACTOR).max(bucket * 2);
         let mut segments = Vec::new();
         let mut segment = Segment::new();
         for index in first..last {
@@ -302,33 +320,21 @@ impl History {
                 values: columns.map(|column| column.map_or(0.0, |column| column[index])),
             };
             match segment.last_mut() {
+                Some(last) if point.time - last.time > LONGEST_GAP => {
+                    segments.push(std::mem::take(&mut segment));
+                    segment.push(point);
+                }
                 Some(last) if last.time / bucket == point.time / bucket => {
+                    last.time = point.time;
                     if point.total() > last.total() {
                         last.values = point.values;
                     }
-                }
-                Some(last) if point.time - last.time > longest_step => {
-                    segments.push(std::mem::take(&mut segment));
-                    segment.push(point);
                 }
                 _ => segment.push(point),
             }
         }
         segments.push(segment);
         segments
-    }
-
-    /// Returns the shortest interval between the last samples of a range.
-    ///
-    /// The minimum ignores gaps, such as the time that the Mac was asleep.
-    fn typical_interval(&self, first: usize, last: usize) -> Millis {
-        const INSPECTED: usize = 8;
-        let start = last.saturating_sub(INSPECTED).max(first);
-        (start + 1..last)
-            .map(|index| self.times[index] - self.times[index - 1])
-            .min()
-            .unwrap_or(1_000)
-            .max(1)
     }
 }
 
@@ -348,7 +354,7 @@ fn busiest(processes: &[ProcessSample]) -> Vec<ProcessSample> {
     if processes.len() <= RECORDED_PER_MEASUREMENT {
         return processes.to_vec();
     }
-    let measurements: [fn(&ProcessSample) -> f64; 5] = [
+    let measurements: [fn(&ProcessSample) -> f64; 6] = [
         |process| {
             process
                 .usage
@@ -358,6 +364,7 @@ fn busiest(processes: &[ProcessSample]) -> Vec<ProcessSample> {
         |process| process.usage.map_or(0.0, |usage| usage.disk_rate()),
         |process| process.usage.map_or(0.0, |usage| f64::from(usage.watts)),
         |process| f64::from(process.gpu),
+        |process| process.network.map_or(0.0, |traffic| traffic.rate()),
     ];
     let mut order: Vec<usize> = (0..processes.len()).collect();
     let mut selected: Vec<usize> =
@@ -408,6 +415,20 @@ mod tests {
     }
 
     #[test]
+    fn returns_the_samples_before_a_moment() {
+        let history = history(&[1_000, 2_000, 3_000, 4_000], |_| 0.0);
+        let times = |time, count| -> Vec<Millis> {
+            history
+                .until(time, count)
+                .map(|snapshot| millis(snapshot.taken_at))
+                .collect()
+        };
+        assert_eq!(times(3_000, 2), [2_000, 3_000]);
+        assert_eq!(times(2_000, 60), [1_000, 2_000]);
+        assert!(times(500, 60).is_empty());
+    }
+
+    #[test]
     fn steps_stay_inside_the_history() {
         let history = history(&[1_000, 2_000, 3_000], |_| 0.0);
         assert_eq!(history.step(2_000, -1), Some(1_000));
@@ -417,18 +438,17 @@ mod tests {
     }
 
     #[test]
-    fn drops_the_oldest_sample_at_capacity() {
-        let times: Vec<_> = (0..CAPACITY as Millis + 5).map(|n| n * 1_000).collect();
+    fn drops_samples_after_the_longest_time_range() {
+        const INTERVAL: Millis = 5_000;
+        let newest = RETENTION + 2 * INTERVAL;
+        let times: Vec<_> = (0..=newest / INTERVAL).map(|n| n * INTERVAL).collect();
         let history = history(&times, |_| 0.0);
-        assert_eq!(history.times.len(), CAPACITY);
-        assert_eq!(history.oldest_time(), Some(5_000));
-        assert!(
-            history
-                .columns
-                .iter()
-                .all(|column| column.len() == CAPACITY)
-        );
-        assert!(history.cores.iter().all(|column| column.len() == CAPACITY));
+        let count = times.len() - 2;
+        assert_eq!(history.times.len(), count);
+        assert_eq!(history.snapshots.len(), count);
+        assert_eq!(history.oldest_time(), Some(2 * INTERVAL));
+        assert!(history.columns.iter().all(|column| column.len() == count));
+        assert!(history.cores.iter().all(|column| column.len() == count));
     }
 
     #[test]
@@ -436,19 +456,68 @@ mod tests {
         let times: Vec<_> = (0..3_600).map(|n| n * 1_000).collect();
         let history = history(&times, |index| if index == 1_801 { 0.9 } else { 0.1 });
         let window = TimeWindow::ending_at(3_599_000, Duration::from_secs(3_600));
-        let segments = history.points([Series::CpuUser], window, 450);
+        let segments = history.points([Series::CpuUser], window, window.bucket(450));
         assert_eq!(segments.len(), 1);
         assert!(segments[0].len() <= 451);
         assert!(segments[0].iter().any(|point| point.values[0] == 0.9));
     }
 
     #[test]
+    fn the_line_reaches_both_edges_of_the_window() {
+        let history = history(&[1_000, 2_000, 3_000, 4_000, 5_000], |_| 0.5);
+        let window = TimeWindow {
+            start: 2_500,
+            end: 3_500,
+        };
+        let times = |window| -> Vec<Millis> {
+            let segments = history.points([Series::CpuUser], window, 1);
+            segments[0].iter().map(|point| point.time).collect()
+        };
+        assert_eq!(times(window), [2_000, 3_000, 4_000]);
+        // A sample on the edge needs no neighbor.
+        let window = TimeWindow {
+            start: 2_500,
+            end: 4_000,
+        };
+        assert_eq!(times(window), [2_000, 3_000, 4_000]);
+    }
+
+    #[test]
+    fn a_shared_point_is_at_its_latest_sample() {
+        let times: Vec<_> = (0..=10).map(|n| n * 1_000).collect();
+        let history = history(&times, |index| index as f32);
+        // The first bucket starts before the window and is still complete.
+        let window = TimeWindow {
+            start: 5_500,
+            end: 10_000,
+        };
+        let segments = history.points([Series::CpuUser], window, 4_000);
+        let points: Vec<_> = segments[0]
+            .iter()
+            .map(|point| (point.time, point.values[0]))
+            .collect();
+        assert_eq!(points, [(3_000, 3.), (7_000, 7.), (10_000, 10.)]);
+    }
+
+    #[test]
     fn breaks_the_line_at_a_gap() {
         let history = history(&[1_000, 2_000, 3_000, 60_000, 61_000], |_| 0.5);
         let window = TimeWindow::ending_at(61_000, Duration::from_secs(60));
-        let segments = history.points([Series::CpuUser], window, 450);
+        let segments = history.points([Series::CpuUser], window, window.bucket(450));
         assert_eq!(segments.len(), 2);
         assert_eq!(segments[1][0].time, 60_000);
+    }
+
+    #[test]
+    fn breaks_the_line_at_a_gap_that_is_shorter_than_a_shared_point() {
+        let history = history(&[1_000, 2_000, 30_000, 31_000], |_| 0.5);
+        let window = TimeWindow::ending_at(31_000, Duration::from_secs(60));
+        let segments = history.points([Series::CpuUser], window, 60_000);
+        let times: Vec<_> = segments
+            .iter()
+            .map(|segment| segment.iter().map(|point| point.time).collect::<Vec<_>>())
+            .collect();
+        assert_eq!(times, [[2_000], [31_000]]);
     }
 
     #[test]
@@ -472,8 +541,21 @@ mod tests {
         };
         let gpu = by(|process| f64::from(process.gpu));
         let memory = by(|process| process.usage.map_or(0.0, |usage| usage.memory as f64));
+        let network = by(|process| process.network.map_or(0.0, |traffic| traffic.rate()));
         assert!(recorded.contains(gpu));
+        assert!(recorded.contains(network));
         assert!(recorded.contains(memory));
+    }
+
+    #[test]
+    fn the_position_of_a_sample_leads_back_to_the_sample() {
+        for minutes in [1, 5, 15, 60] {
+            let window =
+                TimeWindow::ending_at(1_767_225_600_000, Duration::from_secs(minutes * 60));
+            for time in (window.start..=window.end).step_by(499) {
+                assert_eq!(window.time_at(window.position(time)), time);
+            }
+        }
     }
 
     #[test]

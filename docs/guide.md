@@ -1,0 +1,118 @@
+# Use Eagle Eye
+
+This guide is for people who installed Eagle Eye.
+For the installation, read the [README](../README.md#install).
+
+- [Read the window](#read-the-window)
+- [Adjust the window](#adjust-the-window)
+- [Keyboard shortcuts](#keyboard-shortcuts)
+
+## Read the window
+
+Each resource has a panel with its current value, its history, and its most important readings.
+
+| Panel | Chart | Additional readings |
+| --- | --- | --- |
+| CPU | User and system load, load of each core | Load average, uptime |
+| GPU | Load | Renderer and tiler load, GPU memory, power |
+| Energy | Power of the CPU, GPU, and Neural Engine | Power of the whole Mac, chip temperature, battery |
+| Memory | App, wired, and compressed memory | Memory pressure, cached files, swap |
+| Network | Received and sent data | The busiest interfaces, totals since startup |
+| Disk | Read and written data | Free space of each volume, operations |
+
+The last line names the process that uses the resource most.
+A small panel shows fewer readings.
+
+### Compare all resources at one moment
+
+Point to a chart.
+Every chart then marks the same moment and shows its value.
+The chart below the pointer also shows the parts of the value and the busiest process.
+
+![All charts mark the moment below the pointer](images/crosshair-dark.png)
+
+### Go back in time
+
+Eagle Eye records the last hour.
+Click a chart to see the whole window as it was at that moment, including the processes.
+Recording continues while the window shows the past.
+To return to live data, press <kbd>⌘L</kbd>.
+
+Past samples contain only the busiest processes, because a full list for each sample would need more memory.
+A small chart in the process list has a gap where a process was not among the busiest.
+
+![The window at an earlier moment](images/history-light.png)
+
+### Find a process
+
+- To sort the processes, click a column or the name of a panel.
+- To filter them by name, user, or PID, press <kbd>⌘F</kbd>.
+- To see which process started another one, press <kbd>⌘T</kbd>.
+- To see the details of a process, click it. To close the details, click the process again or press <kbd>Esc</kbd>.
+
+The small charts show how the use of each process changed during the latest 60 samples.
+With the default update interval, a chart covers one minute.
+Each chart has its own scale, so compare the numbers to find the busiest process.
+The memory charts share one scale, because the memory use of a process changes slowly.
+
+The details contain the path and the parent of the process, and buttons that quit it.
+A process has the icon of its app. Processes without an app share one symbol.
+
+![The process tree and the details of the selected process](images/process-dark.png)
+
+### Alerts
+
+The bell in the title bar becomes a colored warning sign while one of these conditions exists:
+
+- The CPU or the GPU stays busy for 15 seconds.
+- The memory pressure rises.
+- A volume is almost full.
+- The Mac slows down because of heat.
+- The battery is low.
+
+Click the button to see the last alerts.
+Click an alert to see the window as it was when the condition began.
+
+## Adjust the window
+
+Eagle Eye keeps your settings, the size of each panel, and the size and position of the window.
+Only one instance of the app runs at a time. A second start shows the window of the first one.
+
+To open the settings, press <kbd>⌘,</kbd> or click the last button in the title bar:
+
+| Setting | Values | Effect |
+| --- | --- | --- |
+| Update interval | 0.5 s, **1 s**, 2 s, 5 s | The time between two samples |
+| Chart motion | **Off**, 30 fps, 60 fps | The charts move with each sample, or continuously with up to this frame rate |
+| Chart lines | **Straight**, Curved | The shape of the line between two samples |
+
+Bold values are the defaults. They need the least energy at one sample per second.
+[Performance](../README.md#performance) shows the cost of the other values.
+
+Drag a border to change the size of the panels next to it.
+
+| Reset | Command |
+| --- | --- |
+| One border | Double-click the border |
+| All borders | **Window** > **Reset Panel Sizes** |
+| The window | **Window** > **Reset Window Size and Position** |
+| All settings and borders | **Restore defaults** in the settings |
+
+## Keyboard shortcuts
+
+| Keys | Action |
+| --- | --- |
+| <kbd>⌘1</kbd> to <kbd>⌘6</kbd> | Sort the processes by CPU, memory, GPU, network, disk, or power |
+| <kbd>Space</kbd> | Pause, or return to live data |
+| <kbd>←</kbd> <kbd>→</kbd> | Show the previous or the next sample |
+| <kbd>⌘L</kbd> | Return to live data |
+| <kbd>⌘+</kbd> <kbd>⌘−</kbd> | Show a shorter or a longer time range |
+| <kbd>⌘F</kbd> | Filter the processes |
+| <kbd>⌘T</kbd> | Show child processes below their parent |
+| <kbd>↑</kbd> <kbd>↓</kbd> | Select a process |
+| <kbd>⌥→</kbd> <kbd>⌥←</kbd> | Show or hide the children of the process |
+| <kbd>⌘⌫</kbd> | Quit the process |
+| <kbd>⌥⌘⌫</kbd> | Force the process to quit |
+| <kbd>⇧⌘A</kbd> | Show the alerts |
+| <kbd>⌘,</kbd> | Show the settings |
+| <kbd>Esc</kbd> | Close the alerts or the settings, then clear the filter, the selection, and the pause |

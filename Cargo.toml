@@ -18,13 +18,45 @@ gpui = "0.3.0"
 gpui_platform = { version = "0.3.0", features = ["font-kit"] }
 
 anyhow = "1"
+block2 = "0.6"
+dispatch2 = "0.3"
 env_logger = "0.11"
 libc = "0.2"
 jiff = "0.2"
 log = "0.4"
 mach2 = "0.8"
+image = { version = "0.25", default-features = false }
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "NSGraphicsContext",
+    "NSImage",
+    "NSImageRep",
+    "NSResponder",
+    "NSRunningApplication",
+    "NSScreen",
+    "NSView",
+    "NSWindow",
+    "NSWorkspace",
+    "libc",
+    "objc2-core-graphics",
+] }
 objc2-core-foundation = "0.3"
+objc2-core-graphics = { version = "0.3", default-features = false, features = [
+    "CGBitmapContext",
+    "CGColorSpace",
+    "CGContext",
+    "CGImage",
+] }
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "NSArray",
+    "NSBundle",
+    "NSGeometry",
+    "NSString",
+    "NSURL",
+    "NSUserDefaults",
+] }
 objc2-io-kit = "0.3"
+raw-window-handle = "0.6"
 unicode-segmentation = "1"
 
 [workspace.lints.rust]
@@ -39,4 +71,5 @@ undocumented_unsafe_blocks = "warn"
 
 [profile.release]
 codegen-units = 1
-lto = "thin"
+lto = "fat"
+panic = "abort"

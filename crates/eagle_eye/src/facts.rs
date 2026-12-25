@@ -1,8 +1,8 @@
-//! Readings that accompany the chart of the focused resource.
+//! Readings that accompany the chart of a resource.
 
-use std::{ops::Range, time::SystemTime};
+use std::time::SystemTime;
 
-use eagle_eye_metrics::{CpuSample, HostInfo, MemoryPressure, Snapshot, ThermalPressure};
+use eagle_eye_metrics::{CpuLoad, HostInfo, MemoryPressure, Snapshot, ThermalPressure};
 
 use crate::{format, resource::Resource};
 
@@ -18,6 +18,8 @@ pub struct Fact {
     pub detail: Option<String>,
     /// The share of a capacity that is in use, between 0 and 1.
     pub level: Option<f32>,
+    /// The load of each processor core, between 0 and 1.
+    pub cores: Vec<f32>,
 }
 
 impl Fact {
@@ -38,6 +40,11 @@ impl Fact {
         self.level = Some(level.clamp(0.0, 1.0));
         self
     }
+
+    fn cores(mut self, cores: &[CpuLoad]) -> Self {
+        self.cores = cores.iter().map(|core| core.busy()).collect();
+        self
+    }
 }
 
 /// Returns the readings for `resource`, most important first.
@@ -54,16 +61,20 @@ pub fn facts(resource: Resource, snapshot: &Snapshot, host: &HostInfo) -> Vec<Fa
 
 fn cpu(snapshot: &Snapshot, host: &HostInfo) -> Vec<Fact> {
     let clusters = host.clusters.iter().map(|cluster| {
-        let busy = average_load(&snapshot.cpu, cluster.cores.clone());
+        let cores = snapshot
+            .cpu
+            .cores
+            .get(cluster.cores.clone())
+            .unwrap_or_default();
         Fact::new(
             format!(
                 "{} {} cores",
                 cluster.cores.len(),
                 cluster.name.to_lowercase()
             ),
-            format::percent(busy),
+            format::percent(average_load(cores)),
         )
-        .level(busy)
+        .cores(cores)
     });
     let [one, five, fifteen] = snapshot.cpu.load_average;
     clusters
@@ -75,8 +86,7 @@ fn cpu(snapshot: &Snapshot, host: &HostInfo) -> Vec<Fact> {
         .collect()
 }
 
-fn average_load(cpu: &CpuSample, cores: Range<usize>) -> f32 {
-    let cores = cpu.cores.get(cores).unwrap_or_default();
+fn average_load(cores: &[CpuLoad]) -> f32 {
     cores.iter().map(|core| core.busy()).sum::<f32>() / cores.len().max(1) as f32
 }
 
@@ -103,7 +113,7 @@ fn memory(snapshot: &Snapshot) -> Vec<Fact> {
         .level(memory.used_fraction()),
         Fact::new("Pressure", pressure),
         Fact::new("Cached files", format::memory(memory.cached))
-            .detail("macOS frees this memory on demand"),
+            .detail("macOS can free this memory"),
         Fact::new("Swap in use", format::memory(memory.swap_used)).detail(
             if memory.swap_total == 0 {
                 "No swap files".to_owned()
@@ -169,7 +179,7 @@ fn disk(snapshot: &Snapshot) -> Vec<Fact> {
     let disk = &snapshot.disk;
     let volumes = disk.volumes.iter().map(|volume| {
         Fact::new(
-            &volume.name,
+            &*volume.name,
             format!("{} left", format::storage(volume.available)),
         )
         .level(volume.used_fraction())
@@ -255,7 +265,7 @@ mod tests {
         }
         let facts = facts(Resource::Cpu, &snapshot, &fixtures::host());
         assert_eq!(find(&facts, "6 performance cores").value, "50%");
-        assert_eq!(find(&facts, "4 efficiency cores").level, Some(0.25));
+        assert_eq!(find(&facts, "4 efficiency cores").cores, [0.25; 4]);
         assert_eq!(find(&facts, "Uptime").value, "3 d 9 h");
     }
 

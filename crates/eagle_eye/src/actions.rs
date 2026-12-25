@@ -4,11 +4,7 @@ use gpui::{
     Action, App, ClickEvent, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, Window, actions,
 };
 
-use crate::{
-    monitor::{Monitor, UpdateInterval},
-    resource::Resource,
-    ui::text_input,
-};
+use crate::{monitor::Monitor, process_list::Column, ui::text_input};
 
 /// The key context of the window.
 pub const WINDOW_CONTEXT: &str = "EagleEye";
@@ -35,20 +31,22 @@ actions!(
         Minimize,
         /// Resizes the window to fit the screen.
         Zoom,
+        /// Moves the window to the center of its display with the default size.
+        ResetWindow,
         /// Opens the website of the project.
         OpenWebsite,
-        /// Shows the CPU in the center.
-        FocusCpu,
-        /// Shows the memory in the center.
-        FocusMemory,
-        /// Shows the GPU in the center.
-        FocusGpu,
-        /// Shows the network in the center.
-        FocusNetwork,
-        /// Shows the disk in the center.
-        FocusDisk,
-        /// Shows the energy use in the center.
-        FocusEnergy,
+        /// Sorts the processes by CPU use.
+        SortByCpu,
+        /// Sorts the processes by memory use.
+        SortByMemory,
+        /// Sorts the processes by GPU use.
+        SortByGpu,
+        /// Sorts the processes by network traffic.
+        SortByNetwork,
+        /// Sorts the processes by disk use.
+        SortByDisk,
+        /// Sorts the processes by power use.
+        SortByPower,
         /// Pauses the window, or returns to live data.
         TogglePause,
         /// Returns to live data.
@@ -61,12 +59,12 @@ actions!(
         LongerRange,
         /// Shows a shorter time range.
         ShorterRange,
-        /// Takes a sample every second.
-        UpdateEverySecond,
-        /// Takes a sample every two seconds.
-        UpdateEveryTwoSeconds,
-        /// Takes a sample every five seconds.
-        UpdateEveryFiveSeconds,
+        /// Shows or hides the settings.
+        ToggleSettings,
+        /// Returns all borders between the panels to their default positions.
+        ResetPanels,
+        /// Returns all settings and borders to their default values.
+        RestoreDefaults,
         /// Shows or hides the list of alerts.
         ToggleAlerts,
         /// Moves the keyboard focus to the process filter.
@@ -85,7 +83,7 @@ actions!(
         QuitProcess,
         /// Stops the selected process immediately.
         ForceQuitProcess,
-        /// Clears the filter, then the selection, then the pause.
+        /// Closes a list, then clears the filter, the selection, and the pause.
         Cancel,
         /// Moves the keyboard focus to the next control.
         FocusNextControl,
@@ -113,14 +111,15 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-h", Hide, None),
         KeyBinding::new("alt-cmd-h", HideOthers, None),
+        KeyBinding::new("cmd-,", ToggleSettings, window),
         KeyBinding::new("cmd-w", CloseWindow, window),
         KeyBinding::new("cmd-m", Minimize, window),
-        KeyBinding::new("cmd-1", FocusCpu, window),
-        KeyBinding::new("cmd-2", FocusMemory, window),
-        KeyBinding::new("cmd-3", FocusGpu, window),
-        KeyBinding::new("cmd-4", FocusNetwork, window),
-        KeyBinding::new("cmd-5", FocusDisk, window),
-        KeyBinding::new("cmd-6", FocusEnergy, window),
+        KeyBinding::new("cmd-1", SortByCpu, window),
+        KeyBinding::new("cmd-2", SortByMemory, window),
+        KeyBinding::new("cmd-3", SortByGpu, window),
+        KeyBinding::new("cmd-4", SortByNetwork, window),
+        KeyBinding::new("cmd-5", SortByDisk, window),
+        KeyBinding::new("cmd-6", SortByPower, window),
         KeyBinding::new("space", TogglePause, outside_controls),
         KeyBinding::new("cmd-l", ReturnToLive, window),
         KeyBinding::new("left", StepBack, outside_text),
@@ -152,53 +151,61 @@ pub fn dispatch(
     move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx)
 }
 
+/// Returns the command that sorts the processes by `column`, or `None` for a
+/// column that does not measure resource use.
+pub fn sort_by(column: Column) -> Option<Box<dyn Action>> {
+    match column {
+        Column::Cpu => Some(Box::new(SortByCpu)),
+        Column::Memory => Some(Box::new(SortByMemory)),
+        Column::Gpu => Some(Box::new(SortByGpu)),
+        Column::Network => Some(Box::new(SortByNetwork)),
+        Column::Disk => Some(Box::new(SortByDisk)),
+        Column::Power => Some(Box::new(SortByPower)),
+        Column::Name | Column::Pid | Column::User | Column::Path => None,
+    }
+}
+
 /// The state that determines the check marks in the menus.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MenuState {
-    focus: Resource,
-    interval: UpdateInterval,
+    sort: Column,
     is_paused: bool,
     is_shortest_range: bool,
     is_longest_range: bool,
+    is_fullscreen: bool,
 }
 
 impl MenuState {
-    pub fn new(monitor: &Monitor) -> Self {
+    pub fn new(monitor: &Monitor, sort: Column, is_fullscreen: bool) -> Self {
         let range = monitor.range();
         Self {
-            focus: monitor.focus(),
-            interval: monitor.interval(),
+            sort,
             is_paused: monitor.pinned_time().is_some(),
             is_shortest_range: range.shorter() == range,
             is_longest_range: range.longer() == range,
+            is_fullscreen,
         }
     }
 
     /// Creates the menu bar.
     pub fn menus(self) -> Vec<Menu> {
-        let focus = |resource: Resource| {
-            let name = resource.label();
-            let item = match resource {
-                Resource::Cpu => MenuItem::action(name, FocusCpu),
-                Resource::Memory => MenuItem::action(name, FocusMemory),
-                Resource::Gpu => MenuItem::action(name, FocusGpu),
-                Resource::Network => MenuItem::action(name, FocusNetwork),
-                Resource::Disk => MenuItem::action(name, FocusDisk),
-                Resource::Energy => MenuItem::action(name, FocusEnergy),
+        let sort = |column: Column| {
+            let name = match column {
+                Column::Cpu => "CPU",
+                Column::Gpu => "GPU",
+                _ => column.label(),
             };
-            item.checked(resource == self.focus)
-        };
-        let interval = |interval: UpdateInterval| {
-            let name = interval.label();
-            let item = match interval {
-                UpdateInterval::OneSecond => MenuItem::action(name, UpdateEverySecond),
-                UpdateInterval::TwoSeconds => MenuItem::action(name, UpdateEveryTwoSeconds),
-                UpdateInterval::FiveSeconds => MenuItem::action(name, UpdateEveryFiveSeconds),
+            let item = match column {
+                Column::Cpu => MenuItem::action(name, SortByCpu),
+                Column::Memory => MenuItem::action(name, SortByMemory),
+                Column::Gpu => MenuItem::action(name, SortByGpu),
+                Column::Network => MenuItem::action(name, SortByNetwork),
+                Column::Disk => MenuItem::action(name, SortByDisk),
+                _ => MenuItem::action(name, SortByPower),
             };
-            item.checked(interval == self.interval)
+            item.checked(column == self.sort)
         };
-        let view = Resource::ALL.into_iter().map(focus).chain([
-            MenuItem::separator(),
+        let view = [
             MenuItem::action("Pause", TogglePause).checked(self.is_paused),
             MenuItem::action("Return to Live", ReturnToLive).disabled(!self.is_paused),
             MenuItem::action("Previous Sample", StepBack),
@@ -206,15 +213,14 @@ impl MenuState {
             MenuItem::separator(),
             MenuItem::action("Shorter Time Range", ShorterRange).disabled(self.is_shortest_range),
             MenuItem::action("Longer Time Range", LongerRange).disabled(self.is_longest_range),
-            MenuItem::submenu(
-                Menu::new("Update Interval").items(UpdateInterval::ALL.map(interval)),
-            ),
             MenuItem::separator(),
             MenuItem::action("Show Alerts", ToggleAlerts),
-        ]);
+        ];
         vec![
             Menu::new("Eagle Eye").items([
                 MenuItem::action("About Eagle Eye", About),
+                MenuItem::separator(),
+                MenuItem::action("Settings…", ToggleSettings),
                 MenuItem::separator(),
                 MenuItem::os_submenu("Services", SystemMenuType::Services),
                 MenuItem::separator(),
@@ -234,6 +240,7 @@ impl MenuState {
             Menu::new("Process").items([
                 MenuItem::action("Find…", FindProcess),
                 MenuItem::action("Show as Tree", ToggleTree),
+                MenuItem::submenu(Menu::new("Sort By").items(Column::MEASUREMENTS.map(sort))),
                 MenuItem::separator(),
                 MenuItem::action("Quit Process…", QuitProcess),
                 MenuItem::action("Force Quit Process…", ForceQuitProcess),
@@ -241,6 +248,10 @@ impl MenuState {
             Menu::new("Window").items([
                 MenuItem::action("Minimize", Minimize),
                 MenuItem::action("Zoom", Zoom),
+                MenuItem::action("Reset Window Size and Position", ResetWindow)
+                    .disabled(self.is_fullscreen),
+                MenuItem::action("Reset Panel Sizes", ResetPanels),
+                MenuItem::separator(),
                 MenuItem::action("Close", CloseWindow),
             ]),
             Menu::new("Help").items([MenuItem::action("Eagle Eye on GitHub", OpenWebsite)]),

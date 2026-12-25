@@ -2,14 +2,14 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [develop]
   pull_request:
 
 permissions:
   contents: read
 
 concurrency:
-  # Every commit on main keeps its result. A pull request needs only the latest.
+  # Every commit on develop keeps its result. A pull request needs only the latest.
   group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -29,7 +29,8 @@ jobs:
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # All pull requests can read the cache of the default branch.
+          save-if: ${{ github.ref == 'refs/heads/develop' }}
       - name: Check the format
         run: cargo fmt --all --check
       - name: Lint

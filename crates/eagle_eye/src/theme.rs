@@ -1,7 +1,8 @@
 //! Colors and type styles.
 //!
-//! The palette follows the way an eagle sees. The center of the view has color
-//! and detail. The periphery is neutral and shows color only for a warning.
+//! Each resource has its own hue, so its panel is easy to find. The parts of a
+//! chart are shades of that hue. The power chart is an exception: its parts are
+//! other resources, so they use the hues of those resources.
 
 use gpui::{App, FontFeatures, Global, Hsla, WindowAppearance, rgb};
 
@@ -13,11 +14,14 @@ pub const NUMERAL_FONT: &str = "DIN Alternate";
 /// The colors of one appearance.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Theme {
-    /// The background of the sidebar.
-    pub periphery: Hsla,
-    /// The background of the focused resource and the process table.
-    pub stage: Hsla,
-    /// The background of controls and selected items.
+    /// The background of the title bar.
+    pub title_bar: Hsla,
+    /// The background of the panels.
+    pub panel: Hsla,
+    /// The background of controls. The color is translucent, because controls
+    /// appear on several surfaces.
+    pub control: Hsla,
+    /// The background of selected items and labels.
     pub raised: Hsla,
     /// The background of tooltips and lists that cover other content.
     pub floating: Hsla,
@@ -28,8 +32,6 @@ pub struct Theme {
     pub text_muted: Hsla,
     /// The color of axis labels and unavailable values.
     pub text_faint: Hsla,
-    /// The color of sparklines outside the focus.
-    pub neutral: Hsla,
     pub grid: Hsla,
     pub focus_ring: Hsla,
     pub warning: Hsla,
@@ -41,15 +43,16 @@ pub struct Theme {
 /// Chart colors.
 ///
 /// Neighbors in each chart stay distinct for readers with a color vision
-/// deficiency. The difference is at least 8 in OKLab, scaled by 100.
+/// deficiency. The difference is at least 8 in OKLab, scaled by 100. The first
+/// shade identifies the resource.
 #[derive(Clone, Debug, PartialEq)]
 struct Hues {
-    blue: Hsla,
-    violet: Hsla,
-    magenta: Hsla,
-    teal: Hsla,
-    green: Hsla,
-    lime: Hsla,
+    cpu: [Hsla; 2],
+    memory: [Hsla; 3],
+    gpu: Hsla,
+    network: [Hsla; 2],
+    disk: [Hsla; 2],
+    energy: Hsla,
 }
 
 impl Global for Theme {}
@@ -65,8 +68,9 @@ impl Theme {
 
     pub fn dark() -> Self {
         Self {
-            periphery: color(0x14191E),
-            stage: color(0x1C2329),
+            title_bar: color(0x14191E),
+            panel: color(0x1C2329),
+            control: color(0xE8EDF1).opacity(0.1),
             raised: color(0x2A343D),
             floating: color(0x2A343D),
             hover: color(0x232C34),
@@ -74,27 +78,27 @@ impl Theme {
             text: color(0xE8EDF1),
             text_muted: color(0x9FACB7),
             text_faint: color(0x7F8C98),
-            neutral: color(0x72808C),
             grid: color(0x2A343C),
             focus_ring: color(0x6DB3F5),
             warning: color(0xF0A93B),
             critical: color(0xF26B62),
             shadow: gpui::black().opacity(0.45),
             hues: Hues {
-                blue: color(0x3E96EA),
-                violet: color(0x9385EC),
-                magenta: color(0xD0568A),
-                teal: color(0x1FA68D),
-                green: color(0x5FA83E),
-                lime: color(0x8CA02A),
+                cpu: [color(0x3E96EA), color(0xA9D3FB)],
+                memory: [color(0x7A69E3), color(0xAEA3F4), color(0xDCD7FC)],
+                gpu: color(0xD0568A),
+                network: [color(0x1FA68D), color(0x93E2D2)],
+                disk: [color(0x8CA02A), color(0xDCE79A)],
+                energy: color(0x5FA83E),
             },
         }
     }
 
     pub fn light() -> Self {
         Self {
-            periphery: color(0xEBEFF2),
-            stage: color(0xFFFFFF),
+            title_bar: color(0xEBEFF2),
+            panel: color(0xFFFFFF),
+            control: color(0x17212A).opacity(0.1),
             raised: color(0xE3E9ED),
             floating: color(0xFFFFFF),
             hover: color(0xF1F4F6),
@@ -102,51 +106,50 @@ impl Theme {
             text: color(0x17212A),
             text_muted: color(0x51606C),
             text_faint: color(0x667480),
-            neutral: color(0x8A98A4),
             grid: color(0xE8EDF0),
             focus_ring: color(0x1F6FC4),
             warning: color(0xA85B00),
             critical: color(0xC72E2E),
             shadow: color(0x17212A).opacity(0.18),
             hues: Hues {
-                blue: color(0x2A7FDB),
-                violet: color(0x6F5BDC),
-                magenta: color(0xD0437E),
-                teal: color(0x0E9C85),
-                green: color(0x4C9A2A),
-                lime: color(0x7C9012),
+                cpu: [color(0x3B8CE4), color(0x174A89)],
+                memory: [color(0x8F7EE8), color(0x5E49CC), color(0x33227F)],
+                gpu: color(0xD0437E),
+                network: [color(0x0E9C85), color(0x07564A)],
+                disk: [color(0x7C9012), color(0x3D4806)],
+                energy: color(0x4C9A2A),
             },
         }
     }
 
-    /// Returns the color that identifies `resource` while it is in focus.
+    /// Returns the color that identifies `resource`.
     pub fn resource(&self, resource: Resource) -> Hsla {
         match resource {
-            Resource::Cpu => self.hues.blue,
-            Resource::Memory => self.hues.violet,
-            Resource::Gpu => self.hues.magenta,
-            Resource::Network => self.hues.teal,
-            Resource::Disk => self.hues.green,
-            Resource::Energy => self.hues.lime,
+            Resource::Cpu => self.hues.cpu[0],
+            Resource::Memory => self.hues.memory[0],
+            Resource::Gpu => self.hues.gpu,
+            Resource::Network => self.hues.network[0],
+            Resource::Disk => self.hues.disk[0],
+            Resource::Energy => self.hues.energy,
         }
     }
 
     /// Returns the color of a chart part.
     pub fn series(&self, series: Series) -> Hsla {
         match series {
-            Series::CpuUser | Series::PowerCpu | Series::DiskWrite => self.hues.blue,
-            Series::MemoryApp | Series::NetworkSend => self.hues.violet,
-            Series::CpuSystem
-            | Series::MemoryWired
-            | Series::Gpu
-            | Series::GpuRenderer
-            | Series::GpuTiler
-            | Series::PowerGpu => self.hues.magenta,
-            Series::NetworkReceive => self.hues.teal,
-            Series::DiskRead => self.hues.green,
-            Series::MemoryCompressed | Series::PowerNeuralEngine | Series::ChipTemperature => {
-                self.hues.lime
+            Series::CpuUser | Series::PowerCpu => self.hues.cpu[0],
+            Series::CpuSystem => self.hues.cpu[1],
+            Series::MemoryApp => self.hues.memory[0],
+            Series::MemoryWired => self.hues.memory[1],
+            Series::MemoryCompressed => self.hues.memory[2],
+            Series::Gpu | Series::GpuRenderer | Series::GpuTiler | Series::PowerGpu => {
+                self.hues.gpu
             }
+            Series::NetworkReceive => self.hues.network[0],
+            Series::NetworkSend => self.hues.network[1],
+            Series::DiskRead => self.hues.disk[0],
+            Series::DiskWrite => self.hues.disk[1],
+            Series::PowerNeuralEngine | Series::ChipTemperature => self.hues.energy,
         }
     }
 
