@@ -31,11 +31,11 @@ const PROCESSES: &[ProcessTemplate] = &[
     ("Safari Web Content", 502, 501, 31.8, 1_480, 0.06, 1.12),
     ("Safari Web Content", 503, 501, 4.1, 734, 0.0, 0.14),
     ("Safari Graphics", 504, 501, 8.9, 318, 0.09, 0.30),
-    ("Xcode", 620, 1, 22.4, 3_912, 0.01, 0.83),
+    ("swift-build", 620, 1, 22.4, 3_912, 0.01, 0.83),
     ("clang", 641, 620, 97.6, 284, 0.0, 3.41),
     ("clang", 642, 620, 94.2, 301, 0.0, 3.28),
     ("clang", 643, 620, 61.0, 176, 0.0, 2.05),
-    ("Final Cut Pro", 710, 1, 44.7, 5_324, 0.22, 1.74),
+    ("Photos", 710, 1, 44.7, 5_324, 0.22, 1.74),
     ("Mail", 801, 1, 0.8, 402, 0.0, 0.02),
     ("Music", 812, 1, 2.6, 288, 0.0, 0.07),
     ("Notes", 823, 1, 0.2, 164, 0.0, 0.01),
@@ -46,7 +46,7 @@ const PROCESSES: &[ProcessTemplate] = &[
     ("cargo", 840, 831, 3.2, 88, 0.0, 0.11),
     ("rustc", 841, 840, 88.1, 902, 0.0, 3.02),
     ("rustc", 842, 840, 71.5, 640, 0.0, 2.44),
-    ("Photos", 851, 1, 1.1, 520, 0.0, 0.03),
+    ("Maps", 851, 1, 1.1, 520, 0.0, 0.03),
     ("photoanalysisd", 852, 1, 12.3, 690, 0.01, 0.22),
     ("mds_stores", 310, 1, 7.7, 238, 0.0, 0.13),
     ("Calendar", 861, 1, 0.1, 118, 0.0, 0.0),
@@ -259,12 +259,26 @@ fn processes(load: f32, gpu: f32, seconds: u64) -> Vec<ProcessSample> {
     own.chain(system).collect()
 }
 
+/// Returns the path that macOS uses for the executable. The process table then
+/// shows the icons of the apps that exist on this Mac.
 fn executable_path(name: &str) -> String {
-    if name.starts_with(char::is_uppercase) {
-        format!("/System/Applications/{name}.app/Contents/MacOS/{name}")
-    } else {
-        format!("/usr/bin/{name}")
-    }
+    let app = match name {
+        "Safari" => "/System/Cryptexes/App/System/Applications/Safari.app",
+        "Slack" | "Slack Helper" => "/Applications/Slack.app",
+        "Terminal" => "/System/Applications/Utilities/Terminal.app",
+        "Control Center" => "/System/Library/CoreServices/ControlCenter.app",
+        "AirPlayUIAgent" | "Dock" | "Finder" | "NotificationCenter" | "Spotlight" => {
+            return format!("/System/Library/CoreServices/{name}.app/Contents/MacOS/{name}");
+        }
+        "Safari Graphics" | "Safari Web Content" => {
+            return format!("/System/Library/Frameworks/WebKit.framework/{name}");
+        }
+        _ if name.starts_with(char::is_uppercase) => {
+            return format!("/System/Applications/{name}.app/Contents/MacOS/{name}");
+        }
+        _ => return format!("/usr/bin/{name}"),
+    };
+    format!("{app}/Contents/MacOS/{name}")
 }
 
 fn core_load(core: usize, load: f32, time: f32, seconds: u64) -> CpuLoad {

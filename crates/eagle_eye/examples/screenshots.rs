@@ -1,41 +1,58 @@
 //! Renders the window with synthetic data and saves the images.
 //!
-//! The example uses the headless renderer of GPUI. It needs no permission to
-//! record the screen, and the images contain no information about this Mac.
+//! The example uses the headless renderer of GPUI, so it needs no permission to
+//! record the screen. The images contain no data of this Mac. Only the icons
+//! come from its installed apps.
 //!
 //! ```sh
 //! cargo run --release --example screenshots --features fixtures -- <directory>
 //! ```
+//!
+//! With `--all` after the directory, the example also renders the settings, the
+//! smallest window, and a window that fills a 4K display.
 
-use std::{path::Path, sync::Arc};
+use std::{fs::File, io::BufWriter, path::Path, sync::Arc};
 
 use anyhow::{Context as _, Result};
 use eagle_eye::{
-    actions, assets::Assets, fixtures, monitor::Monitor, resource::Resource, theme::Theme,
+    actions,
+    assets::Assets,
+    fixtures,
+    monitor::Monitor,
+    settings::{LineShape, Settings},
+    theme::Theme,
     ui::Workspace,
+    window_frame::{MIN_SIZE, PREFERRED_SIZE},
 };
 use gpui::{Action, AppContext as _, HeadlessAppContext, Modifiers, Pixels, Size, point, px, size};
+use image::{
+    DynamicImage,
+    codecs::png::{CompressionType, FilterType, PngEncoder},
+};
 
 /// The number of seconds of recorded data.
 const SECONDS: u64 = 900;
 
+/// A window that fills a 4K display.
+const FULL_SCREEN: Size<Pixels> = size(px(3_840.), px(2_130.));
+
 struct Scene {
     name: &'static str,
     theme: fn() -> Theme,
-    focus: Resource,
     size: Size<Pixels>,
+    settings: Settings,
     actions: Vec<Box<dyn Action>>,
     /// A pointer position, as a share of the window size.
     pointer: Option<(f32, f32)>,
 }
 
 impl Scene {
-    fn new(name: &'static str, theme: fn() -> Theme, focus: Resource) -> Self {
+    fn new(name: &'static str, theme: fn() -> Theme) -> Self {
         Self {
             name,
             theme,
-            focus,
-            size: size(px(1_240.), px(840.)),
+            size: PREFERRED_SIZE,
+            settings: Settings::default(),
             actions: Vec::new(),
             pointer: None,
         }
@@ -43,41 +60,53 @@ impl Scene {
 }
 
 fn main() -> Result<()> {
-    let directory = std::env::args()
-        .nth(1)
+    let mut arguments = std::env::args().skip(1);
+    let directory = arguments
+        .next()
         .context("Pass the directory for the images")?;
-    let scenes = [
+    let is_complete = arguments.any(|argument| argument == "--all");
+    let mut scenes = vec![
+        Scene::new("dashboard-dark", Theme::dark),
+        Scene::new("dashboard-light", Theme::light),
         Scene {
-            pointer: Some((0.55, 0.35)),
-            ..Scene::new("cpu-dark", Theme::dark, Resource::Cpu)
+            pointer: Some((0.3, 0.2)),
+            ..Scene::new("crosshair-dark", Theme::dark)
         },
-        Scene::new("cpu-light", Theme::light, Resource::Cpu),
         Scene {
             actions: vec![
+                Box::new(actions::SortByMemory),
                 Box::new(actions::ToggleTree),
                 Box::new(actions::SelectNext),
                 Box::new(actions::SelectNext),
             ],
-            ..Scene::new("memory-dark", Theme::dark, Resource::Memory)
-        },
-        Scene::new("gpu-dark", Theme::dark, Resource::Gpu),
-        Scene::new("network-light", Theme::light, Resource::Network),
-        Scene {
-            actions: vec![Box::new(actions::ToggleAlerts)],
-            ..Scene::new("disk-dark", Theme::dark, Resource::Disk)
+            ..Scene::new("process-dark", Theme::dark)
         },
         Scene {
             actions: std::iter::repeat_with(|| Box::new(actions::StepBack) as Box<dyn Action>)
                 .take(80)
                 .collect(),
-            ..Scene::new("energy-light", Theme::light, Resource::Energy)
-        },
-        Scene {
-            size: size(px(920.), px(640.)),
-            actions: vec![Box::new(actions::SelectNext)],
-            ..Scene::new("small-dark", Theme::dark, Resource::Cpu)
+            ..Scene::new("history-light", Theme::light)
         },
     ];
+    if is_complete {
+        scenes.push(Scene {
+            settings: Settings {
+                lines: LineShape::Curved,
+                ..Settings::default()
+            },
+            actions: vec![
+                Box::new(actions::ShorterRange),
+                Box::new(actions::ToggleSettings),
+            ],
+            ..Scene::new("settings-dark", Theme::dark)
+        });
+        for (name, size) in [("small-dark", MIN_SIZE), ("full-screen-dark", FULL_SCREEN)] {
+            scenes.push(Scene {
+                size,
+                ..Scene::new(name, Theme::dark)
+            });
+        }
+    }
     for scene in scenes {
         render(&scene, Path::new(&directory))
             .with_context(|| format!("Failed to render {}", scene.name))?;
@@ -98,7 +127,9 @@ fn render(scene: &Scene, directory: &Path) -> Result<()> {
         let monitor = cx.new(|_| {
             Monitor::with_recording(fixtures::host(), (0..SECONDS).map(fixtures::snapshot))
         });
-        monitor.update(cx, |monitor, cx| monitor.set_focus(scene.focus, cx));
+        monitor.update(cx, |monitor, cx| {
+            monitor.change_settings(scene.settings, cx)
+        });
         cx.new(|cx| Workspace::new(monitor, window, cx))
     })?;
     cx.run_until_parked();
@@ -124,9 +155,19 @@ fn render(scene: &Scene, directory: &Path) -> Result<()> {
         })?;
         cx.run_until_parked();
     }
+    // The first frame requests the app icons, and the second frame shows them.
+    cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))?;
+    cx.run_until_parked();
     cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))?;
     let path = directory.join(format!("{}.png", scene.name));
-    cx.capture_screenshot(window.into())?.save(&path)?;
+    // The window is opaque, so the image needs no transparency.
+    let image = DynamicImage::from(cx.capture_screenshot(window.into())?).into_rgb8();
+    let file = BufWriter::new(File::create(&path)?);
+    image.write_with_encoder(PngEncoder::new_with_quality(
+        file,
+        CompressionType::Best,
+        FilterType::Adaptive,
+    ))?;
     println!("{}", path.display());
     Ok(())
 }

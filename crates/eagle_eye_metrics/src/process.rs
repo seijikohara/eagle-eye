@@ -49,6 +49,22 @@ impl ProcessId {
         }
     }
 
+    /// Returns the ID of the process that uses `pid` now.
+    pub fn of_running(pid: i32) -> Option<Self> {
+        let mut buffer = vec![0; size_of::<KernelProcess>()];
+        let mut mib = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PID, pid];
+        let bytes = sysctl::read_list(&mut mib, &mut buffer).ok()?;
+        sysctl::records::<KernelProcess>(bytes)
+            .map(|kernel| kernel.id())
+            .find(|id| id.pid == pid)
+    }
+
+    /// Returns whether the process started before `other`. The process IDs
+    /// decide if both started at the same time.
+    pub fn started_before(self, other: Self) -> bool {
+        (self.started_at_micros, self.pid) < (other.started_at_micros, other.pid)
+    }
+
     /// Returns whether the ID belongs to the kernel, which nobody can end.
     pub fn is_kernel(self) -> bool {
         self.pid <= 0
@@ -472,10 +488,7 @@ pub fn terminate(id: ProcessId, termination: Termination) -> io::Result<()> {
 }
 
 fn is_running(id: ProcessId) -> bool {
-    let mut buffer = vec![0; size_of::<KernelProcess>()];
-    let mut mib = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PID, id.pid];
-    sysctl::read_list(&mut mib, &mut buffer)
-        .is_ok_and(|bytes| sysctl::records::<KernelProcess>(bytes).any(|kernel| kernel.id() == id))
+    ProcessId::of_running(id.pid) == Some(id)
 }
 
 fn read_task(pid: i32) -> Option<libc::proc_taskinfo> {
@@ -587,6 +600,9 @@ mod tests {
         let mut child = Command::new("/bin/sleep").arg("60").spawn().unwrap();
         let samples = ProcessCollector::new().sample(Duration::from_secs(1), &GpuTimes::new());
         let id = find(&samples, child.id()).identity.id;
+        assert_eq!(ProcessId::of_running(id.pid), Some(id));
+        let own_id = ProcessId::of_running(process::id() as i32).unwrap();
+        assert!(own_id.started_before(id) && !id.started_before(own_id));
 
         let stale = ProcessId {
             started_at_micros: id.started_at_micros - 1,

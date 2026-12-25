@@ -23,10 +23,11 @@ pub enum Column {
     Power,
     Pid,
     User,
+    Path,
 }
 
 impl Column {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Name,
         Self::Cpu,
         Self::Memory,
@@ -35,7 +36,12 @@ impl Column {
         Self::Power,
         Self::Pid,
         Self::User,
+        Self::Path,
     ];
+
+    /// The columns that measure resource use.
+    pub const MEASUREMENTS: [Self; 5] =
+        [Self::Cpu, Self::Memory, Self::Gpu, Self::Disk, Self::Power];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -47,6 +53,7 @@ impl Column {
             Self::Power => "Power",
             Self::Pid => "PID",
             Self::User => "User",
+            Self::Path => "Path",
         }
     }
 
@@ -97,7 +104,7 @@ impl Column {
             Self::Gpu => Some(|process| Some(f64::from(process.gpu))),
             Self::Disk => Some(|process| usage(process, |usage| usage.disk_rate())),
             Self::Power => Some(|process| usage(process, |usage| f64::from(usage.watts))),
-            Self::Name | Self::Pid | Self::User => None,
+            Self::Name | Self::Pid | Self::User | Self::Path => None,
         }
     }
 
@@ -123,6 +130,7 @@ impl Column {
             Self::Name => return identity.name.clone(),
             Self::Pid => return identity.id.pid.to_string(),
             Self::User => return identity.user.to_string(),
+            Self::Path => return identity.path.clone().unwrap_or_default(),
             Self::Cpu => |percent| format::process_percent(percent as f32),
             Self::Memory => |bytes| format::memory(bytes as u64),
             Self::Gpu => |share| format::process_percent(share as f32 * 100.0),
@@ -187,6 +195,7 @@ impl Sort {
             None => directed(match self.column {
                 Column::Pid => pid(a).cmp(&pid(b)),
                 Column::User => a.identity.user.cmp(&b.identity.user),
+                Column::Path => a.identity.path.cmp(&b.identity.path),
                 _ => compare_ignoring_case(&a.identity.name, &b.identity.name),
             }),
         };

@@ -3,48 +3,17 @@
 use std::{sync::Arc, time::Duration};
 
 use eagle_eye_metrics::{HostInfo, Sampler, Snapshot};
-use gpui::{AppContext as _, Context, EventEmitter, Task};
+use gpui::{AppContext as _, Context, Task};
 
 use crate::{
     alerts::{AlertLog, Severity},
     history::{History, Millis, TimeWindow, millis},
     resource::{Resource, TimeRange},
+    settings::Settings,
 };
 
-/// The time between two samples.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum UpdateInterval {
-    #[default]
-    OneSecond,
-    TwoSeconds,
-    FiveSeconds,
-}
-
-impl UpdateInterval {
-    pub const ALL: [Self; 3] = [Self::OneSecond, Self::TwoSeconds, Self::FiveSeconds];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::OneSecond => "Every second",
-            Self::TwoSeconds => "Every 2 seconds",
-            Self::FiveSeconds => "Every 5 seconds",
-        }
-    }
-
-    pub fn duration(self) -> Duration {
-        Duration::from_secs(match self {
-            Self::OneSecond => 1,
-            Self::TwoSeconds => 2,
-            Self::FiveSeconds => 5,
-        })
-    }
-}
-
-/// A change that some views handle separately from a new sample.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MonitorEvent {
-    FocusChanged(Resource),
-}
+/// The time that a new sample needs to reach the history.
+const COLLECTION_TIME: Millis = 100;
 
 /// A past moment that the window shows instead of live data.
 #[derive(Clone, Debug)]
@@ -63,15 +32,14 @@ pub struct Monitor {
     host: Option<HostInfo>,
     history: History,
     alerts: AlertLog,
-    focus: Resource,
     range: TimeRange,
-    interval: UpdateInterval,
+    settings: Settings,
+    /// The right edge of live charts that move between two samples.
+    moving_end: Option<Millis>,
     pin: Option<Pin>,
     /// Stops the collection when the monitor is dropped.
     _sampling: Task<()>,
 }
-
-impl EventEmitter<MonitorEvent> for Monitor {}
 
 impl Monitor {
     /// Creates a monitor that samples this Mac until it is dropped.
@@ -97,9 +65,9 @@ impl Monitor {
             host: None,
             history: History::default(),
             alerts: AlertLog::default(),
-            focus: Resource::default(),
             range: TimeRange::default(),
-            interval: UpdateInterval::default(),
+            settings: Settings::default(),
+            moving_end: None,
             pin: None,
             _sampling: Task::ready(()),
         }
@@ -119,7 +87,7 @@ impl Monitor {
             let mut wait = cx.background_executor().timer(Duration::from_millis(250));
             loop {
                 wait.await;
-                let Ok(interval) = this.read_with(cx, |this, _| this.interval) else {
+                let Ok(interval) = this.read_with(cx, |this, _| this.settings.interval) else {
                     return;
                 };
                 // The timer starts before the sample. The collection time
@@ -162,6 +130,7 @@ impl Monitor {
             log::warn!("The clock moved back. The history starts again.");
             self.history = History::default();
             self.alerts = AlertLog::default();
+            self.moving_end = None;
             self.pin = None;
         }
         let alerts_changed = self.alerts.update(&snapshot);
@@ -185,18 +154,6 @@ impl Monitor {
         self.alerts.severity(resource)
     }
 
-    pub fn focus(&self) -> Resource {
-        self.focus
-    }
-
-    pub fn set_focus(&mut self, resource: Resource, cx: &mut Context<Self>) {
-        if self.focus != resource {
-            self.focus = resource;
-            cx.emit(MonitorEvent::FocusChanged(resource));
-            cx.notify();
-        }
-    }
-
     pub fn range(&self) -> TimeRange {
         self.range
     }
@@ -209,13 +166,36 @@ impl Monitor {
         }
     }
 
-    pub fn interval(&self) -> UpdateInterval {
-        self.interval
+    pub fn settings(&self) -> Settings {
+        self.settings
     }
 
-    pub fn set_interval(&mut self, interval: UpdateInterval, cx: &mut Context<Self>) {
-        self.interval = interval;
+    pub fn change_settings(&mut self, settings: Settings, cx: &mut Context<Self>) {
+        self.settings = settings;
         cx.notify();
+    }
+
+    /// Moves the live charts to their position at the time `now`. Returns the
+    /// shortest time until the next movement, or `None` if the charts move only
+    /// when a sample arrives.
+    ///
+    /// The charts show each sample one update interval late. The next sample
+    /// is then known before its position reaches the right edge.
+    ///
+    /// The function does not notify the observers, because only the charts
+    /// change.
+    pub fn advance(&mut self, now: Millis) -> Option<Duration> {
+        let frame_interval = self.settings.motion.frame_interval();
+        let latest = self.history.latest_time();
+        let (Some(frame_interval), Some(latest), None) = (frame_interval, latest, &self.pin) else {
+            self.moving_end = None;
+            return None;
+        };
+        let delay = self.settings.interval.duration().as_millis() as Millis + COLLECTION_TIME;
+        // After a change of the interval, the charts wait. They never go back.
+        let end = (now - delay).max(self.moving_end.unwrap_or(Millis::MIN));
+        self.moving_end = Some(end.min(latest));
+        Some(frame_interval)
     }
 
     /// Returns the sample that the window shows.
@@ -238,9 +218,20 @@ impl Monitor {
             .pin
             .as_ref()
             .map(|pin| pin.window_end)
+            .or(self.moving_end)
             .or(self.history.latest_time())
             .unwrap_or(0);
         TimeWindow::ending_at(end, self.range.duration())
+    }
+
+    /// Returns the part of the history that the charts need until the next
+    /// sample arrives.
+    pub fn window_until_next_sample(&self) -> TimeWindow {
+        let mut window = self.window();
+        if let (None, Some(latest)) = (&self.pin, self.history.latest_time()) {
+            window.end = latest;
+        }
+        window
     }
 
     /// Returns the pinned moment, or `None` while the window shows live data.
@@ -303,7 +294,7 @@ impl Monitor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixtures;
+    use crate::{fixtures, settings::ChartMotion};
     use gpui::{Entity, TestAppContext};
 
     fn monitor(cx: &mut TestAppContext, seconds: u64) -> Entity<Monitor> {
@@ -326,6 +317,47 @@ mod tests {
 
             monitor.resume(cx);
             assert_eq!(monitor.window().end, end + 1_000);
+        });
+    }
+
+    #[gpui::test]
+    fn live_charts_move_between_two_samples(cx: &mut TestAppContext) {
+        let monitor = monitor(cx, 120);
+        monitor.update(cx, |monitor, cx| {
+            let latest = latest(monitor);
+            assert_eq!(monitor.advance(latest), None);
+            assert_eq!(monitor.window().end, latest);
+
+            let settings = Settings {
+                motion: ChartMotion::UpTo60Frames,
+                ..Settings::default()
+            };
+            monitor.change_settings(settings, cx);
+            assert!(monitor.advance(latest + 600).is_some());
+            assert_eq!(monitor.window().end, latest - 500);
+            assert_eq!(monitor.window_until_next_sample().end, latest);
+            // The charts neither go back nor move beyond the latest sample.
+            monitor.advance(latest + 500);
+            assert_eq!(monitor.window().end, latest - 500);
+            monitor.advance(latest + 60_000);
+            assert_eq!(monitor.window().end, latest);
+        });
+    }
+
+    #[gpui::test]
+    fn pinned_charts_do_not_move_between_two_samples(cx: &mut TestAppContext) {
+        let monitor = monitor(cx, 120);
+        monitor.update(cx, |monitor, cx| {
+            let latest = latest(monitor);
+            let settings = Settings {
+                motion: ChartMotion::UpTo30Frames,
+                ..Settings::default()
+            };
+            monitor.change_settings(settings, cx);
+            monitor.advance(latest + 600);
+            monitor.pin(latest - 30_000, cx);
+            assert_eq!(monitor.advance(latest + 900), None);
+            assert_eq!(monitor.window().end, latest - 500);
         });
     }
 
@@ -408,20 +440,5 @@ mod tests {
             assert_eq!(monitor.pinned_time(), None);
             assert!(monitor.snapshot().is_none());
         });
-    }
-
-    #[gpui::test]
-    fn announces_a_focus_change_once(cx: &mut TestAppContext) {
-        let monitor = monitor(cx, 1);
-        let mut events = cx.events(&monitor);
-        monitor.update(cx, |monitor, cx| {
-            monitor.set_focus(Resource::Memory, cx);
-            monitor.set_focus(Resource::Memory, cx);
-        });
-        assert_eq!(
-            events.try_recv().ok(),
-            Some(MonitorEvent::FocusChanged(Resource::Memory))
-        );
-        assert!(events.try_recv().is_err());
     }
 }
