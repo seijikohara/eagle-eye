@@ -34,6 +34,29 @@ You need a Mac with Apple silicon and macOS 13 or later.
 Eagle Eye does not support Macs with an Intel processor.
 Development and tests use macOS 26. Earlier versions are untested.
 
+### Install with Homebrew
+
+1. Run this command:
+
+   ```sh
+   brew install --cask seijikohara/tap/eagle-eye
+   ```
+
+2. [Approve the app](#approve-the-app).
+
+To update the app, run `brew upgrade --cask eagle-eye`.
+The cask contains a new release within one day.
+
+To remove the app, run `brew uninstall --cask eagle-eye`.
+With the option `--zap`, Homebrew also removes your settings.
+
+For the nightly build, use the cask `seijikohara/tap/eagle-eye@nightly` instead.
+It contains the latest commit of the `develop` branch.
+A nightly build has no version for Homebrew, so `brew upgrade` skips it unless you name the cask.
+You can install only one of the two casks.
+
+### Install without Homebrew
+
 1. Download one of these builds:
 
    | Build | Content | Download |
