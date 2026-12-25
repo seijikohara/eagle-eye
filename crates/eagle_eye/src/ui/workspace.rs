@@ -25,6 +25,13 @@ use crate::{
     window_frame::WindowFrame,
 };
 
+/// The version of the app. `script/bundle` passes the version of a published
+/// build to the compiler.
+pub(super) const VERSION: &str = match option_env!("EAGLE_EYE_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
 /// Identifies the build. `script/bundle` passes the value to the compiler.
 const BUILD: Option<&str> = option_env!("EAGLE_EYE_BUILD");
 
@@ -220,10 +227,10 @@ fn reset_window(window: &Window, cx: &App) {
 }
 
 fn show_version(window: &mut Window, cx: &mut App) {
-    let title = concat!("Eagle Eye ", env!("CARGO_PKG_VERSION"));
+    let title = format!("Eagle Eye {VERSION}");
     let answers = [PromptButton::ok("OK")];
     // The dialog has a single button, so the answer carries no information.
-    drop(window.prompt(PromptLevel::Info, title, BUILD, &answers, cx));
+    drop(window.prompt(PromptLevel::Info, &title, BUILD, &answers, cx));
 }
 
 impl Render for Workspace {

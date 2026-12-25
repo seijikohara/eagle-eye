@@ -3,8 +3,11 @@
 # Builds "target/bundle/Eagle Eye.app".
 #
 # Environment variables:
+#   EAGLE_EYE_VERSION  The version, such as "2026.12.25-1". The text before the
+#                      hyphen becomes CFBundleShortVersionString. Default: the
+#                      version in Cargo.toml.
 #   BUILD_NUMBER       The value of CFBundleVersion. Default: 1.
-#   EAGLE_EYE_BUILD    A label for the About dialog, such as "nightly 1a2b3c4".
+#   EAGLE_EYE_BUILD    The second line of the About dialog. Default: none.
 #   CODESIGN_IDENTITY  The signing identity. Default: "-", an ad hoc signature.
 set -euo pipefail
 
@@ -39,10 +42,10 @@ iconutil --convert icns --output "$contents/Resources/AppIcon.icns" "$iconset"
 cp LICENSE "$contents/Resources/LICENSE.txt"
 script/third-party-licenses >"$contents/Resources/ThirdPartyLicenses.txt"
 
-version="$(cargo metadata --format-version 1 --no-deps --locked |
-    plutil -extract packages.0.version raw -)"
+version="${EAGLE_EYE_VERSION:-$(cargo metadata --format-version 1 --no-deps --locked |
+    plutil -extract packages.0.version raw -)}"
 cp resources/Info.plist "$plist"
-plutil -replace CFBundleShortVersionString -string "$version" "$plist"
+plutil -replace CFBundleShortVersionString -string "${version%%-*}" "$plist"
 plutil -replace CFBundleVersion -string "${BUILD_NUMBER:-1}" "$plist"
 
 codesign --force --sign "${CODESIGN_IDENTITY:--}" "$app"

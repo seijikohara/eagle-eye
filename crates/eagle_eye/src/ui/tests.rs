@@ -13,6 +13,7 @@ use super::{
     components::PANEL_PADDING,
     layout::{Arrangement, Divider, Layout, TITLE_BAR_HEIGHT},
     title_bar::Popover,
+    workspace::VERSION,
 };
 use crate::{
     actions, fixtures,
@@ -552,5 +553,5 @@ fn the_about_command_shows_the_version(cx: &mut TestAppContext) {
     let (_, cx) = open(cx);
     cx.dispatch_action(actions::About);
     let (title, _) = cx.pending_prompt().unwrap();
-    assert!(title.ends_with(env!("CARGO_PKG_VERSION")), "{title}");
+    assert_eq!(title, format!("Eagle Eye {VERSION}"));
 }

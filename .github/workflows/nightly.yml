@@ -1,84 +1,53 @@
 name: Nightly
 
-# Publishes the latest commit of main as the "nightly" prerelease.
+# Replaces the "nightly" prerelease with a build of the latest commit of develop.
 on:
-  schedule:
-    # 18:23 UTC is 03:23 in Japan. GitHub delays jobs at the start of an hour.
-    - cron: "23 18 * * *"
+  push:
+    branches: [develop]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: nightly-release
+  # A running build finishes. Of the waiting builds, only the latest one starts.
+  group: nightly
   cancel-in-progress: false
 
 env:
-  CARGO_TERM_COLOR: always
   ARCHIVE: EagleEye-nightly-arm64.zip
 
 jobs:
-  changes:
-    name: Look for new commits
-    if: github.ref == 'refs/heads/main'
+  version:
+    name: Select the version
+    if: github.ref == 'refs/heads/develop'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      found: ${{ steps.compare.outputs.found }}
+      archive: ${{ env.ARCHIVE }}
+      version: ${{ steps.version.outputs.version }}
+      label: ${{ steps.version.outputs.label }}
     steps:
-      - name: Compare main with the published build
-        id: compare
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
+      - id: version
         run: |
-          # The tag does not exist before the first nightly build.
-          published="$(gh api "repos/$GH_REPO/commits/nightly" --jq .sha 2>/dev/null || true)"
-          if [[ "$published" == "$GITHUB_SHA" ]]; then
-            echo "The nightly build already contains $GITHUB_SHA." >>"$GITHUB_STEP_SUMMARY"
-            echo "found=false" >>"$GITHUB_OUTPUT"
-          else
-            echo "found=true" >>"$GITHUB_OUTPUT"
-          fi
+          {
+            echo "version=$(TZ=Asia/Tokyo date +%Y.%m.%d)"
+            echo "label=Nightly build of commit ${GITHUB_SHA::7}"
+          } >>"$GITHUB_OUTPUT"
 
   build:
-    name: Test and build the app
-    needs: changes
-    if: needs.changes.outputs.found == 'true'
-    runs-on: macos-26
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install the toolchain from rust-toolchain.toml
-        run: rustup toolchain install
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      # The tests run in this job, because each macOS job can wait a long time
-      # for a runner.
-      - name: Test
-        run: cargo test --workspace --locked
-      - name: Build the app bundle
-        env:
-          BUILD_NUMBER: ${{ github.run_number }}
-        run: |
-          EAGLE_EYE_BUILD="Nightly build of $(date -u +%Y-%m-%d), commit ${GITHUB_SHA::7}"
-          export EAGLE_EYE_BUILD
-          script/bundle
-      - name: Archive the app bundle
-        # ditto keeps the permissions and the signature of the bundle.
-        run: ditto -c -k --keepParent "target/bundle/Eagle Eye.app" "$ARCHIVE"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: nightly
-          path: ${{ env.ARCHIVE }}
-          if-no-files-found: error
-          retention-days: 7
+    name: Build
+    needs: version
+    uses: ./.github/workflows/build.yml
+    with:
+      archive: ${{ needs.version.outputs.archive }}
+      version: ${{ needs.version.outputs.version }}
+      build-number: ${{ github.run_number }}
+      label: ${{ needs.version.outputs.label }}
 
   publish:
     name: Publish the prerelease
-    needs: build
+    needs: [version, build]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -90,33 +59,34 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: nightly
+          name: app
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: ${{ env.ARCHIVE }}
-      - name: Update the release
+      - name: Replace the prerelease
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
           cat >notes.md <<NOTES
-          This build contains commit $GITHUB_SHA of the \`main\` branch.
+          This build contains commit $GITHUB_SHA of the \`develop\` branch.
+          The next commit on \`develop\` replaces the build.
           The build passed the automated tests. Nobody tested the build by hand.
 
           For the installation steps, read the
-          [README]($GITHUB_SERVER_URL/$GH_REPO#install-the-nightly-build).
+          [README]($GITHUB_SERVER_URL/$GH_REPO#install).
           NOTES
-          title="Nightly $(date -u +%Y-%m-%d)"
+          title="Nightly $VERSION"
 
           if gh release view nightly >/dev/null 2>&1; then
             gh release upload nightly "$ARCHIVE" --clobber
             # The explicit target matters: GitHub rejects the edit if the old
-            # target has different workflow files than main. An interrupted
+            # target has different workflow files than develop. An interrupted
             # first run can leave a draft, which this command publishes.
             gh release edit nightly --target "$GITHUB_SHA" --draft=false \
               --title "$title" --notes-file notes.md --prerelease
-            # The tag moves last. If an earlier step fails, the next run finds
-            # the old tag and publishes the build again.
+            # The tag moves last, so it never names a commit without a build.
             gh api --method PATCH "repos/$GH_REPO/git/refs/tags/nightly" \
               -f sha="$GITHUB_SHA" -F force=true --silent
           else
