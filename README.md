@@ -69,6 +69,7 @@ To make sure that this repository produced your download, run this command befor
 gh attestation verify EagleEye-arm64.zip --repo seijikohara/eagle-eye
 ```
 
+For the nightly build, use the name of its archive.
 If the command reports an error, delete the archive and download it again.
 
 ## First steps
