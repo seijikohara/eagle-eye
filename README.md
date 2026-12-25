@@ -16,6 +16,7 @@ This document is for Mac users who want to install the app, and for Rust develop
 ## Install
 
 You need a Mac with Apple silicon and macOS 13 or later.
+Eagle Eye does not support Macs with an Intel processor.
 Development and tests use macOS 26. Earlier versions are untested.
 
 Only nightly builds exist.

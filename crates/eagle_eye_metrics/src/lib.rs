@@ -1,4 +1,4 @@
-//! System and process metrics for macOS.
+//! System and process metrics for Macs with Apple silicon.
 //!
 //! [`Sampler`] reads kernel counters directly through Mach, `sysctl`,
 //! `libproc`, and the I/O Registry. It never starts a helper command, and it
@@ -19,8 +19,8 @@
 //! println!("CPU: {:.0}%", snapshot.cpu.total.busy_percent());
 //! ```
 
-#[cfg(not(target_os = "macos"))]
-compile_error!("eagle_eye_metrics supports only macOS");
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+compile_error!("eagle_eye_metrics supports only Macs with Apple silicon");
 
 mod cpu;
 mod disk;
