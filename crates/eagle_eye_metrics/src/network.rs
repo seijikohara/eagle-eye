@@ -12,7 +12,7 @@ use std::{
 
 use crate::{
     rate::{Counters, Rates},
-    sys::{network_names, sysctl},
+    sys::{network_interfaces, sysctl},
 };
 
 /// The interface name prefix for built-in and external network adapters.
@@ -20,6 +20,14 @@ use crate::{
 /// Totals include only these interfaces. Traffic on tunnels and bridges also
 /// passes through an adapter, so including them would count it twice.
 const ADAPTER_PREFIX: &str = "en";
+
+/// `SIOCGIFMEDIA` from `sys/sockio.h`. The number contains the size of the
+/// request.
+const SIOCGIFMEDIA: libc::c_ulong = 0xc02c_6938;
+/// `IFM_AVALID` from `net/if_media.h`: the interface reports its link.
+const LINK_IS_KNOWN: i32 = 1;
+/// `IFM_ACTIVE` from `net/if_media.h`: the interface has a link.
+const LINK_IS_ACTIVE: i32 = 2;
 
 /// Network activity since the previous sample.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -55,6 +63,62 @@ pub struct Interface {
     pub sent_total: u64,
 }
 
+/// A network interface that System Settings shows, with or without traffic.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InterfaceInfo {
+    /// The kernel name, such as `en0`.
+    pub name: Arc<str>,
+    /// The name that System Settings shows, such as "Wi-Fi". Two adapters of
+    /// the same type can have the same name.
+    pub display_name: Arc<str>,
+    /// What the interface connects to.
+    pub kind: InterfaceKind,
+    /// Whether the interface has a link, such as a connected cable or a Wi-Fi
+    /// network. `None` if the interface does not report it.
+    pub is_active: Option<bool>,
+}
+
+/// What a network interface connects to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InterfaceKind {
+    /// A Wi-Fi network.
+    WiFi,
+    /// A cable. Many adapters and docks present themselves as Ethernet.
+    Ethernet,
+    /// Other interfaces of the Mac, which the bridge combines.
+    Bridge,
+    /// Anything else, such as a modem.
+    Other,
+}
+
+impl InterfaceKind {
+    /// Maps the interface types of the `SystemConfiguration` framework.
+    fn of(interface_type: Option<&str>) -> Self {
+        match interface_type {
+            Some("IEEE80211") => Self::WiFi,
+            Some("Ethernet") => Self::Ethernet,
+            Some("Bridge") => Self::Bridge,
+            _ => Self::Other,
+        }
+    }
+}
+
+/// Returns the interfaces that System Settings shows.
+pub(crate) fn interfaces() -> Vec<InterfaceInfo> {
+    let socket = open_socket();
+    network_interfaces::list()
+        .into_iter()
+        .map(|interface| InterfaceInfo {
+            kind: InterfaceKind::of(interface.kind.as_deref()),
+            is_active: socket
+                .as_ref()
+                .and_then(|socket| is_link_active(socket, &interface.name)),
+            name: interface.name.into(),
+            display_name: interface.display_name,
+        })
+        .collect()
+}
+
 pub(crate) struct NetworkCollector {
     buffer: Vec<u8>,
     interfaces: Vec<KnownInterface>,
@@ -75,7 +139,10 @@ impl NetworkCollector {
         Self {
             buffer: Vec::new(),
             interfaces: Vec::new(),
-            display_names: network_names::display_names(),
+            display_names: network_interfaces::list()
+                .into_iter()
+                .map(|interface| (interface.name, interface.display_name))
+                .collect(),
             socket: open_socket(),
         }
     }
@@ -180,6 +247,19 @@ fn parse_interfaces(records: &[u8]) -> Vec<(InterfaceName, Counters)> {
         .collect()
 }
 
+/// Returns a name in the form of a kernel request. `None` if it is too long.
+fn interface_name(name: &str) -> Option<InterfaceName> {
+    let mut buffer = [0; libc::IFNAMSIZ];
+    // The last byte stays zero to end the name.
+    if name.len() >= buffer.len() {
+        return None;
+    }
+    for (target, &byte) in buffer.iter_mut().zip(name.as_bytes()) {
+        *target = byte as libc::c_char;
+    }
+    Some(buffer)
+}
+
 fn open_socket() -> Option<OwnedFd> {
     // SAFETY: The call has no memory safety preconditions.
     let socket = unsafe { libc::socket(libc::AF_INET, libc::SOCK_DGRAM, 0) };
@@ -194,13 +274,7 @@ fn open_socket() -> Option<OwnedFd> {
 fn address(socket: &OwnedFd, name: &str) -> Option<Ipv4Addr> {
     // SAFETY: Zero is a valid value for every field.
     let mut request: libc::ifreq = unsafe { mem::zeroed() };
-    // The last byte stays zero to end the name.
-    if name.len() >= request.ifr_name.len() {
-        return None;
-    }
-    for (target, &byte) in request.ifr_name.iter_mut().zip(name.as_bytes()) {
-        *target = byte as libc::c_char;
-    }
+    request.ifr_name = interface_name(name)?;
     // SAFETY: The request requires a pointer to an `ifreq`.
     let status = unsafe { libc::ioctl(socket.as_raw_fd(), libc::SIOCGIFADDR, &mut request) };
     if status != 0 {
@@ -212,6 +286,52 @@ fn address(socket: &OwnedFd, name: &str) -> Option<Ipv4Addr> {
         ptr::read_unaligned((&raw const request.ifr_ifru.ifru_addr).cast::<libc::sockaddr_in>())
     };
     Some(Ipv4Addr::from(u32::from_be(address.sin_addr.s_addr)))
+}
+
+/// `struct ifmediareq` from `net/if.h`.
+#[repr(C, packed(4))]
+struct MediaRequest {
+    name: InterfaceName,
+    current: i32,
+    mask: i32,
+    status: i32,
+    active: i32,
+    /// The number of elements in `media_types`.
+    count: i32,
+    media_types: *mut i32,
+}
+
+const _: () = {
+    assert!(size_of::<MediaRequest>() == 44);
+    assert!(size_of::<MediaRequest>() as libc::c_ulong == (SIOCGIFMEDIA >> 16) & 0x1fff);
+    assert!(mem::offset_of!(MediaRequest, status) == 24);
+};
+
+/// Returns whether an interface has a link. `None` if it does not report it.
+///
+/// The flag `IFF_RUNNING` does not answer the question. An adapter without a
+/// cable also has it.
+fn is_link_active(socket: &OwnedFd, name: &str) -> Option<bool> {
+    let mut request = MediaRequest {
+        name: interface_name(name)?,
+        current: 0,
+        mask: 0,
+        status: 0,
+        active: 0,
+        count: 0,
+        media_types: ptr::null_mut(),
+    };
+    // SAFETY: The request requires a pointer to an `ifmediareq`. The kernel
+    // writes no media types, because the list has space for none.
+    let result = unsafe { libc::ioctl(socket.as_raw_fd(), SIOCGIFMEDIA, &raw mut request) };
+    if result != 0 {
+        return None;
+    }
+    link_state(request.status)
+}
+
+fn link_state(status: i32) -> Option<bool> {
+    (status & LINK_IS_KNOWN != 0).then_some(status & LINK_IS_ACTIVE != 0)
 }
 
 #[cfg(test)]
@@ -241,6 +361,26 @@ mod tests {
         assert_eq!(address(&socket, "lo0"), Some(Ipv4Addr::LOCALHOST));
         assert_eq!(address(&socket, "missing0"), None);
         assert_eq!(address(&socket, "a_name_that_is_too_long"), None);
+    }
+
+    #[test]
+    fn reads_the_link_state() {
+        assert_eq!(link_state(LINK_IS_KNOWN | LINK_IS_ACTIVE), Some(true));
+        assert_eq!(link_state(LINK_IS_KNOWN), Some(false));
+        assert_eq!(link_state(LINK_IS_ACTIVE), None);
+
+        let socket = open_socket().unwrap();
+        assert_eq!(is_link_active(&socket, "missing0"), None);
+        assert_eq!(is_link_active(&socket, "a_name_that_is_too_long"), None);
+    }
+
+    #[test]
+    fn maps_interface_types() {
+        assert_eq!(InterfaceKind::of(Some("IEEE80211")), InterfaceKind::WiFi);
+        assert_eq!(InterfaceKind::of(Some("Ethernet")), InterfaceKind::Ethernet);
+        assert_eq!(InterfaceKind::of(Some("Bridge")), InterfaceKind::Bridge);
+        assert_eq!(InterfaceKind::of(Some("PPP")), InterfaceKind::Other);
+        assert_eq!(InterfaceKind::of(None), InterfaceKind::Other);
     }
 
     #[test]

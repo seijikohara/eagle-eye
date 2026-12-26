@@ -44,7 +44,7 @@ pub use disk::{DiskSample, Drive, Volume};
 pub use gpu::GpuSample;
 pub use host::HostInfo;
 pub use memory::{MemoryPressure, MemorySample};
-pub use network::{Interface, NetworkSample};
+pub use network::{Interface, InterfaceInfo, InterfaceKind, NetworkSample};
 pub use power::{Battery, PowerSample, ThermalPressure};
 pub use process::{
     ProcessDetails, ProcessId, ProcessIdentity, ProcessSample, ProcessState, ProcessTraffic,
