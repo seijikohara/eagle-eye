@@ -214,6 +214,7 @@ impl Readings {
             .items_center()
             .gap_1p5()
             .min_w(NAME_WIDTH)
+            .debug_selector(|| format!("{name}-title"))
             .font_weight(FontWeight::SEMIBOLD)
             .child(
                 control(name, Role::Button, hint.clone(), theme)
