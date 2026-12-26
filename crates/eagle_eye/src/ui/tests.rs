@@ -705,3 +705,19 @@ fn keys_without_a_modifier_always_have_a_handler(cx: &mut TestAppContext) {
         cx.simulate_keystrokes("space");
     }
 }
+
+#[gpui::test]
+fn a_value_that_looks_like_zero_is_faint(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    workspace.read_with(cx, |workspace, cx| {
+        let table = workspace.process_table.read(cx);
+        let color = |cpu| {
+            let mut row = table.rows[0].clone();
+            row.process.usage.as_mut().unwrap().cpu_percent = cpu;
+            table.cell(Column::Cpu, &row, cx).color
+        };
+        assert_eq!(color(0.), cx.theme().text_faint);
+        assert_eq!(color(0.04), cx.theme().text_faint);
+        assert_eq!(color(0.06), cx.theme().text);
+    });
+}

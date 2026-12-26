@@ -38,12 +38,15 @@ const PATH_WIDTH: Pixels = px(520.);
 /// points, so all bars are equally wide on a display without Retina resolution.
 const MIN_BAR_WIDTH: Pixels = px(2.);
 const MAX_BAR_WIDTH: Pixels = px(4.);
-/// The gap between two bars is one pixel on a Retina display.
-const BAR_GAP: Pixels = px(0.5);
+/// A lower bar is hard to see. The value next to the chart shows the low use.
+const MIN_BAR_HEIGHT: Pixels = px(1.);
+/// A chart without a higher bar does not appear. Only some of its bars would
+/// reach the smallest height, and they would look like dust.
+const MIN_PEAK_HEIGHT: Pixels = px(1.5);
 const CHART_HEIGHT: Pixels = px(14.);
 /// The limits for the space between the value of a column and the chart of the
 /// next column. It is wider than the space between a chart and its value.
-const MIN_COLUMN_GAP: Pixels = px(12.);
+const MIN_COLUMN_GAP: Pixels = px(11.);
 const MAX_COLUMN_GAP: Pixels = px(28.);
 /// The space on the left side of a text column. The previous column can be
 /// right-aligned, so the texts would touch.
@@ -65,6 +68,10 @@ pub struct Placement {
 impl Placement {
     fn right(self) -> Pixels {
         self.left + self.width
+    }
+
+    fn chart_width(self) -> Pixels {
+        self.bar_width * trends::BARS as f32
     }
 }
 
@@ -119,15 +126,16 @@ impl Spacing {
     /// Returns the width of `column`, or `None` for a column that takes a share
     /// of the remaining space.
     fn column_width(self, column: Column) -> Option<Pixels> {
-        // The width of a long value, such as "12.3 MB/s".
+        // The width of a long value, such as "12.3 MB/s", and the space between
+        // the chart and the value.
         let value = match column {
             Column::Name | Column::Path => return None,
             Column::Pid => return Some(px(68.)),
             Column::User => return Some(px(116.)),
             Column::Cpu => px(47.),
-            Column::Memory => px(52.),
+            Column::Memory => px(54.),
             Column::Gpu => px(39.),
-            Column::Network | Column::Disk => px(64.),
+            Column::Network | Column::Disk => px(66.),
             Column::Power => px(51.),
         };
         let chart = self.bar_width * trends::BARS as f32;
@@ -231,7 +239,8 @@ impl RowContent {
                 if is_right_aligned(placement.column) {
                     if let Some((trend, color)) = &cell.chart {
                         let origin = point(left, center - CHART_HEIGHT / 2.);
-                        paint_trend(trend, origin, placement.bar_width, *color, window);
+                        let size = size(placement.chart_width(), CHART_HEIGHT);
+                        paint_trend(trend, Bounds::new(origin, size), *color, window);
                     }
                     let line = recent_values.get(cell.text, |text| values.shape(text, window));
                     let left = right - VALUE_PADDING - line.width();
@@ -289,25 +298,49 @@ fn paint_icon(
     }
 }
 
-/// Draws the bars of a chart. A process that uses a resource has a bar of at
-/// least one pixel, so a low value differs from zero.
-fn paint_trend(
-    trend: &Trend,
-    origin: Point<Pixels>,
-    bar_width: Pixels,
-    color: Hsla,
-    window: &mut Window,
-) {
+/// Draws a chart as one solid shape.
+fn paint_trend(trend: &Trend, area: Bounds<Pixels>, color: Hsla, window: &mut Window) {
     let pixel = px(1. / window.scale_factor());
-    for (index, &share) in trend.iter().enumerate() {
-        if share <= 0. {
-            continue;
-        }
-        let height = (CHART_HEIGHT * share).max(pixel);
-        let offset = point(bar_width * index as f32, CHART_HEIGHT - height);
-        let bar = Bounds::new(origin + offset, size(bar_width - BAR_GAP, height));
+    for bar in bars(trend, area, pixel) {
         window.paint_quad(fill(bar, color));
     }
+}
+
+/// Returns the bars of a chart in `area`. Neighbors with the same height are one
+/// bar, because a flat chart then needs only one rectangle.
+///
+/// `pixel` is the size of a device pixel. The heights are multiples of it.
+pub fn bars(
+    shares: &[f32],
+    area: Bounds<Pixels>,
+    pixel: Pixels,
+) -> impl Iterator<Item = Bounds<Pixels>> {
+    let pitch = area.size.width / shares.len() as f32;
+    let height = move |share: f32| {
+        let height = area.size.height * share;
+        if height < MIN_BAR_HEIGHT {
+            px(0.)
+        } else {
+            pixel * (height / pixel).round()
+        }
+    };
+    let peak = shares.iter().copied().fold(0., f32::max);
+    let is_visible = area.size.height * peak >= MIN_PEAK_HEIGHT;
+    let mut end = 0;
+    shares
+        .chunk_by(move |&a, &b| height(a) == height(b))
+        .filter_map(move |run| {
+            let start = end;
+            end += run.len();
+            let height = height(run[0]);
+            let corner = |index: usize, y| point(area.left() + pitch * index as f32, y);
+            (is_visible && height > px(0.)).then(|| {
+                Bounds::from_corners(
+                    corner(start, area.bottom() - height),
+                    corner(end, area.bottom()),
+                )
+            })
+        })
 }
 
 #[cfg(test)]
@@ -340,7 +373,7 @@ mod tests {
         };
         let fixed = total_width(&COLUMNS, true) - NAME_MIN_WIDTH - PATH_MIN_WIDTH;
         assert_eq!(widths(fixed + px(600.)), (px(280.), px(320.)));
-        assert_eq!(widths(fixed + px(1_000.)), (px(280.), px(674.)));
+        assert_eq!(widths(fixed + px(1_000.)), (px(280.), px(673.)));
     }
 
     /// Returns the bar width and the gap of the measurements in a table without
@@ -356,7 +389,7 @@ mod tests {
     fn the_measurements_grow_in_a_large_window() {
         assert_eq!(spacing(3_840., &Column::ALL), (px(4.), px(28.)));
         let without_path = &Column::ALL[..Column::ALL.len() - 1];
-        assert_eq!(spacing(1_920., without_path), (px(2.), px(12.)));
+        assert_eq!(spacing(1_920., without_path), (px(2.), px(11.)));
     }
 
     #[test]
@@ -381,6 +414,52 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Returns the left edge, the width, and the height of each bar in a chart
+    /// of 10 points for each share.
+    fn sizes(shares: &[f32], pixel: f32) -> Vec<[f32; 3]> {
+        let area = Bounds::new(
+            point(px(100.), px(50.)),
+            size(px(10.) * shares.len() as f32, CHART_HEIGHT),
+        );
+        bars(shares, area, px(pixel))
+            .inspect(|bar| assert_eq!(bar.bottom(), area.bottom()))
+            .map(|bar| [bar.left(), bar.size.width, bar.size.height].map(Pixels::as_f32))
+            .collect()
+    }
+
+    #[test]
+    fn neighbors_with_the_same_height_are_one_bar() {
+        assert_eq!(sizes(&[1.; 6], 1.), [[100., 60., 14.]]);
+        assert_eq!(
+            sizes(&[0.5, 0.5, 1., 0., 0.5], 1.),
+            [[100., 20., 7.], [120., 10., 14.], [140., 10., 7.]]
+        );
+    }
+
+    #[test]
+    fn the_height_of_a_bar_is_a_whole_number_of_pixels() {
+        // 5.32 and 5.18 points
+        assert_eq!(sizes(&[0.38, 0.37], 1.), [[100., 20., 5.]]);
+        assert_eq!(
+            sizes(&[0.38, 0.37], 0.5),
+            [[100., 10., 5.5], [110., 10., 5.]]
+        );
+    }
+
+    #[test]
+    fn a_chart_has_no_bar_below_one_point() {
+        assert_eq!(
+            sizes(&[0.07, 0.08, 0.5, 0.], 0.5),
+            [[110., 10., 1.], [120., 10., 7.]]
+        );
+    }
+
+    #[test]
+    fn a_chart_of_very_low_values_is_empty() {
+        assert!(sizes(&[0.07, 0.1, 0.08], 0.5).is_empty());
+        assert_eq!(sizes(&[0.08, 0.11], 0.5).len(), 2);
     }
 
     #[test]

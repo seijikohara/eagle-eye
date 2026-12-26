@@ -122,6 +122,17 @@ impl Column {
         self.measure()?(process)
     }
 
+    /// Returns the smallest value that a cell does not show as zero.
+    pub fn smallest_shown_value(self) -> f64 {
+        match self {
+            Self::Cpu => 0.05,
+            Self::Gpu => 0.000_5,
+            Self::Power => 0.005,
+            Self::Memory | Self::Network | Self::Disk => 0.5,
+            Self::Name | Self::Pid | Self::User | Self::Path => 0.0,
+        }
+    }
+
     /// Returns the text of a cell with its unit, for use outside the table.
     pub fn text_with_unit(self, process: &ProcessSample) -> String {
         let text = self.text(process);
@@ -525,6 +536,32 @@ mod tests {
         assert_eq!(first, [(0, "editor"), (0, "Browser Tab")]);
         let last = &rows.last().unwrap().process;
         assert_eq!(Column::Network.text(last), format::UNAVAILABLE);
+    }
+
+    #[test]
+    fn the_smallest_shown_value_separates_zeros_from_low_values() {
+        let text = |column: Column, value: f64| {
+            let mut process = process(1, 0, "idle", Some(0.0));
+            let usage = process.usage.as_mut().unwrap();
+            match column {
+                Column::Cpu => usage.cpu_percent = value as f32,
+                Column::Gpu => process.gpu = value as f32,
+                Column::Network => process.network.as_mut().unwrap().send_rate = value,
+                Column::Disk => usage.disk_read_rate = value,
+                Column::Power => usage.watts = value as f32,
+                _ => unreachable!("{column:?} does not measure a fraction"),
+            }
+            column.text(&process)
+        };
+        let is_zero = |text: &str| !text.contains(|digit| ('1'..='9').contains(&digit));
+        for column in Column::MEASUREMENTS {
+            // The memory use is a whole number of bytes.
+            if column != Column::Memory {
+                let limit = column.smallest_shown_value();
+                assert!(is_zero(&text(column, limit * 0.99)), "{column:?}");
+                assert!(!is_zero(&text(column, limit * 1.01)), "{column:?}");
+            }
+        }
     }
 
     #[test]
