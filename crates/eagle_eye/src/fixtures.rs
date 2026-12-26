@@ -79,6 +79,29 @@ const SYSTEM_PROCESSES: &[(&str, i32, f32)] = &[
     ("airportd", 330, 0.0),
 ];
 
+/// Background services of macOS. A real Mac runs hundreds of processes, and most
+/// of them do nothing.
+const SERVICES: &[&str] = &[
+    "accountsd",
+    "bluetoothuserd",
+    "callservicesd",
+    "cloudd",
+    "contactsd",
+    "distnoted",
+    "fileproviderd",
+    "imagent",
+    "lsd",
+    "mediaanalysisd",
+    "nsurlsessiond",
+    "pboard",
+    "rapportd",
+    "secd",
+    "suggestd",
+    "usernoted",
+];
+/// The process ID of the first background service.
+const FIRST_SERVICE: i32 = 2_000;
+
 /// Process ID and the shares of the received and the sent data.
 const TRAFFIC_SHARES: &[(i32, f64, f64)] = &[
     (502, 0.61, 0.08),
@@ -193,6 +216,24 @@ pub fn snapshot(seconds: u64) -> Snapshot {
         },
         processes: processes(load, gpu, receive, send, seconds),
     }
+}
+
+/// Returns the sample of [`snapshot`] with `count` more background services.
+pub fn busy_snapshot(seconds: u64, count: usize) -> Snapshot {
+    let mut snapshot = snapshot(seconds);
+    let services = (FIRST_SERVICE..).zip(SERVICES.iter().cycle()).take(count);
+    snapshot.processes.extend(services.map(|(pid, name)| {
+        let is_active = noise(seconds / 5, pid as u64) > 0.9;
+        let mut service = process(pid, 1, name, Some(if is_active { 0.1 } else { 0.0 }));
+        let identity = Arc::make_mut(&mut service.identity);
+        identity.path = Some(format!("/usr/libexec/{name}"));
+        identity.user = "alex".into();
+        if let Some(usage) = &mut service.usage {
+            usage.memory = (4 + pid as u64 * 7 % 60) * MIB;
+        }
+        service
+    }));
+    snapshot
 }
 
 /// Returns a process with a fixed start time. `cpu_percent` is `None` for a

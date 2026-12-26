@@ -146,7 +146,10 @@ impl Inspector {
 /// Describes the parent of `process`. The sample can lack the parent.
 fn parent(process: &ProcessSample, processes: &[ProcessSample]) -> String {
     let pid = process.parent_pid;
-    match processes.iter().find(|other| other.identity.id.pid() == pid) {
+    match processes
+        .iter()
+        .find(|other| other.identity.id.pid() == pid)
+    {
         Some(parent) => format!("{} ({pid})", parent.identity.name),
         None => pid.to_string(),
     }
