@@ -7,7 +7,7 @@ use gpui::{
 
 use super::text::TextFormat;
 use crate::{
-    facts::Fact,
+    facts::{Fact, Leader},
     theme::{ActiveTheme as _, Theme},
 };
 
@@ -36,13 +36,12 @@ const LEADER_GAP: Pixels = px(6.);
 /// The readings of a resource.
 pub struct FactList {
     facts: Vec<Fact>,
-    /// The process that uses the resource most, and its use.
-    leader: Option<(String, String)>,
+    leader: Option<Leader>,
 }
 
 impl FactList {
     /// Selects the readings that fit into `height`. The leader always stays.
-    pub fn new(facts: Vec<Fact>, leader: Option<(String, String)>, height: Pixels) -> Self {
+    pub fn new(facts: Vec<Fact>, leader: Option<Leader>, height: Pixels) -> Self {
         let height = match leader {
             Some(_) => height - LINE_HEIGHT - GAP,
             None => height,
@@ -160,22 +159,17 @@ impl Painter {
         }
     }
 
-    fn paint_leader(
-        &self,
-        (name, value): (String, String),
-        area: Bounds<Pixels>,
-        window: &mut Window,
-    ) {
+    fn paint_leader(&self, leader: Leader, area: Bounds<Pixels>, window: &mut Window) {
         let theme = &self.theme;
         let center = area.top() + LINE_HEIGHT / 2.;
         let title = self.values.shape("Top", window);
         title.paint(area.left(), center, theme.text_faint, window);
-        let value = self.values.shape(value, window);
+        let value = self.values.shape(leader.value, window);
         let value_left = area.right() - value.width();
         value.paint(value_left, center, theme.text, window);
         let left = area.left() + title.width() + LEADER_GAP;
         let width = value_left - LEADER_GAP - left;
-        let name = self.values.shape_within(width, name, window);
+        let name = self.values.shape_within(width, leader.name, window);
         name.paint(left, center, theme.text_muted, window);
     }
 }
@@ -256,7 +250,10 @@ mod tests {
 
     #[test]
     fn the_leader_stays_below_the_readings() {
-        let leader = Some(("worker".to_owned(), "20%".to_owned()));
+        let leader = Some(Leader {
+            name: "worker".to_owned(),
+            value: "20%".to_owned(),
+        });
         let height = (LINE_HEIGHT + GAP) * 2. + LINE_HEIGHT;
         let list = FactList::new(vec![fact("a"), fact("b"), fact("c")], leader, height);
         assert_eq!(labels(&list.facts), ["a", "b"]);

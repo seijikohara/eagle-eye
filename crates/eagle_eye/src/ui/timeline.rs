@@ -11,10 +11,10 @@ use gpui::{
 };
 
 use crate::{
+    facts::leader,
     format,
     history::{Millis, system_time},
     monitor::Monitor,
-    process_list::Column,
     resource::Resource,
     theme::{ActiveTheme as _, tabular_digits},
     ui::{
@@ -218,9 +218,9 @@ impl Timeline {
                     .child(format::clock(system_time(time))),
             )
             .children(parts)
-            .when_some(leader(resource, &snapshot), |this, (name, value)| {
+            .when_some(leader(resource, &snapshot), |this, leader| {
                 this.child(div().h(px(1.)).my_0p5().bg(theme.border))
-                    .child(row(None, name, value))
+                    .child(row(None, leader.name, leader.value))
             });
         // A panel can be narrower than the readout. The readout therefore
         // covers the neighbors, but it never leaves the window.
@@ -234,23 +234,6 @@ impl Timeline {
             .with_priority(1),
         )
     }
-}
-
-/// Returns the process with the highest use of `resource` and its use.
-pub fn leader(resource: Resource, snapshot: &Snapshot) -> Option<(String, String)> {
-    let column = Column::for_resource(resource);
-    snapshot
-        .processes
-        .iter()
-        .filter_map(|process| Some((process, column.value(process)?)))
-        .filter(|&(_, value)| value > 0.)
-        .max_by(|(_, a), (_, b)| a.total_cmp(b))
-        .map(|(process, _)| {
-            (
-                process.identity.name.clone(),
-                column.text_with_unit(process),
-            )
-        })
 }
 
 /// Connects the pointer to the timeline.

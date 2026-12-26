@@ -10,7 +10,7 @@ use crate::{
     actions::{self, SortBy},
     alerts::Severity,
     assets::Icon,
-    facts::facts,
+    facts::{facts, leader},
     format,
     monitor::Monitor,
     process_list::Column,
@@ -23,7 +23,7 @@ use crate::{
         layout::Layout,
         legend::{self, Legend},
         scroller::Scroller,
-        timeline::{Timeline, leader},
+        timeline::Timeline,
     },
 };
 
