@@ -9,7 +9,7 @@
 //! ```
 //!
 //! With `--all` after the directory, the example also renders the settings, the
-//! smallest window, and a window that fills a 4K display.
+//! alerts, and windows from the smallest size to the size of a 4K display.
 
 use std::{fs::File, io::BufWriter, path::Path, sync::Arc};
 
@@ -34,14 +34,21 @@ use image::{
 /// The number of seconds of recorded data.
 const SECONDS: u64 = 900;
 
-/// A window that fills a 4K display.
-const FULL_SCREEN: Size<Pixels> = size(px(3_840.), px(2_130.));
+/// Windows that fill common displays.
+const FULL_HD: Size<Pixels> = size(px(1_920.), px(1_050.));
+const QUAD_HD: Size<Pixels> = size(px(2_560.), px(1_410.));
+const ULTRA_HD: Size<Pixels> = size(px(3_840.), px(2_130.));
+
+/// The number of background services in the additional images.
+const SERVICES: usize = 400;
 
 struct Scene {
     name: &'static str,
     theme: fn() -> Theme,
     size: Size<Pixels>,
     settings: Settings,
+    /// The number of background services in addition to the usual processes.
+    services: usize,
     actions: Vec<Box<dyn Action>>,
     /// A pointer position, as a share of the window size.
     pointer: Option<(f32, f32)>,
@@ -54,6 +61,7 @@ impl Scene {
             theme,
             size: PREFERRED_SIZE,
             settings: Settings::default(),
+            services: 0,
             actions: Vec::new(),
             pointer: None,
         }
@@ -101,10 +109,31 @@ fn main() -> Result<()> {
             ],
             ..Scene::new("settings-dark", Theme::dark)
         });
-        for (name, size) in [("small-dark", MIN_SIZE), ("full-screen-dark", FULL_SCREEN)] {
+        scenes.push(Scene {
+            actions: vec![Box::new(actions::ToggleAlerts)],
+            ..Scene::new("alerts-light", Theme::light)
+        });
+        let selection = || -> Vec<Box<dyn Action>> {
+            vec![Box::new(actions::ToggleTree), Box::new(actions::SelectNext)]
+        };
+        for (name, theme, size, actions) in [
+            ("small-dark", Theme::dark as fn() -> Theme, MIN_SIZE, vec![]),
+            ("full-hd-dark", Theme::dark, FULL_HD, vec![]),
+            ("quad-hd-light", Theme::light, QUAD_HD, vec![]),
+            ("quad-hd-process-dark", Theme::dark, QUAD_HD, selection()),
+            ("ultra-hd-dark", Theme::dark, ULTRA_HD, vec![]),
+            (
+                "ultra-hd-process-light",
+                Theme::light,
+                ULTRA_HD,
+                selection(),
+            ),
+        ] {
             scenes.push(Scene {
                 size,
-                ..Scene::new(name, Theme::dark)
+                services: SERVICES,
+                actions,
+                ..Scene::new(name, theme)
             });
         }
     }
@@ -126,7 +155,9 @@ fn render(scene: &Scene, directory: &Path) -> Result<()> {
     });
     let window = cx.open_window(scene.size, |window, cx| {
         let monitor = cx.new(|_| {
-            Monitor::with_recording(fixtures::host(), (0..SECONDS).map(fixtures::snapshot))
+            let snapshots =
+                (0..SECONDS).map(|second| fixtures::busy_snapshot(second, scene.services));
+            Monitor::with_recording(fixtures::host(), snapshots)
         });
         monitor.update(cx, |monitor, cx| {
             monitor.change_settings(scene.settings, cx)
