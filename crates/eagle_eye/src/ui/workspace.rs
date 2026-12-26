@@ -224,10 +224,10 @@ impl Render for Workspace {
                 .border_color(border)
                 .child(self.panels[resource as usize].clone())
         };
-        let has_details = self.process_table.read(cx).has_details();
+        let details = self.process_table.read(cx).details();
         let dividers = Divider::ALL
             .into_iter()
-            .filter(|&divider| divider != Divider::Details || has_details)
+            .filter(|&divider| divider != Divider::Details || details.is_some())
             .map(|divider| self.render_divider(divider, layout, cx))
             .collect::<Vec<_>>();
         window_root(theme)
@@ -338,7 +338,7 @@ impl Render for Workspace {
                 div()
                     .flex_none()
                     .h(TITLE_BAR_HEIGHT)
-                    .child(self.title_bar.clone().cached(cached.clone())),
+                    .child(self.title_bar.clone().cached(cached)),
             )
             .child(
                 div()
@@ -365,9 +365,25 @@ impl Render for Workspace {
                     ))
                     .child(
                         div()
+                            .id("process-table")
+                            .track_focus(&self.focus_handle(cx))
+                            .flex()
                             .flex_1()
                             .min_w_0()
-                            .child(self.process_table.clone().cached(cached)),
+                            .child(
+                                self.process_table
+                                    .clone()
+                                    .cached(StyleRefinement::default().flex_1().min_w_0().h_full()),
+                            )
+                            // GPUI also draws the cached views inside a view
+                            // that it draws again. The details are therefore
+                            // next to the table, which changes when the pointer
+                            // enters another row.
+                            .children(details.map(|details| {
+                                let width = layout.details_width();
+                                let style = StyleRefinement::default().flex_none();
+                                details.cached(style.w(width).h_full())
+                            })),
                     ),
             )
             .children(dividers)

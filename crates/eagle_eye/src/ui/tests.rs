@@ -392,6 +392,20 @@ fn the_details_have_a_close_button(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_click_on_the_details_leaves_the_filter(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    cx.simulate_keystrokes("down cmd-f");
+    let is_table_focused = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| workspace.focus_handle(cx).is_focused(window))
+    };
+    assert!(!is_table_focused(cx));
+    let corner = point(PREFERRED_SIZE.width, PREFERRED_SIZE.height);
+    cx.simulate_click(corner - point(px(20.), px(20.)), Modifiers::default());
+    assert!(is_table_focused(cx));
+    assert!(selected_pid(&workspace, cx).is_some());
+}
+
+#[gpui::test]
 fn the_selection_follows_the_process(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx);
     cx.simulate_keystrokes("down down");

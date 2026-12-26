@@ -5,7 +5,7 @@ use std::{cell::RefCell, ops::Range, rc::Rc};
 use eagle_eye_metrics::{ProcessId, ProcessSample, Termination};
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, FontWeight, Hsla,
-    IntoElement, Pixels, Render, Role, ScrollStrategy, Stateful, StyleRefinement, Subscription,
+    IntoElement, Pixels, Render, Role, ScrollStrategy, Stateful, Subscription,
     UniformListScrollHandle, Window, canvas, div,
     prelude::{FluentBuilder, *},
     px, uniform_list,
@@ -362,9 +362,9 @@ impl ProcessTable {
             .collect()
     }
 
-    /// Returns whether the details of a process are visible.
-    pub fn has_details(&self) -> bool {
-        self.selected.is_some()
+    /// Returns the view next to the table, or `None` if no process is selected.
+    pub fn details(&self) -> Option<Entity<Inspector>> {
+        self.selected.map(|_| self.inspector.clone())
     }
 
     fn process_icon(&self, process: &ProcessSample, cx: &mut Context<Self>) -> ProcessIcon {
@@ -527,56 +527,38 @@ impl Render for ProcessTable {
         self.shows_charts = total_width(&columns, true) <= width;
         self.columns = place(&columns, width, self.shows_charts).into();
         div()
-            .id("process-table")
-            .track_focus(&self.focus_handle)
-            .size_full()
             .flex()
+            .flex_col()
+            .size_full()
+            .child(self.render_toolbar(cx))
             .child(
                 div()
+                    .id("processes")
+                    .role(Role::Table)
+                    .aria_label("Processes")
+                    .aria_row_count(self.rows.len())
+                    .aria_column_count(columns.len())
                     .flex()
                     .flex_col()
                     .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .child(self.render_toolbar(cx))
-                    .child(
-                        div()
-                            .id("processes")
-                            .role(Role::Table)
-                            .aria_label("Processes")
-                            .aria_row_count(self.rows.len())
-                            .aria_column_count(columns.len())
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_h_0()
-                            .child(self.render_header(cx))
-                            .map(|this| {
-                                if self.rows.is_empty() && !self.options.filter.is_empty() {
-                                    this.child(self.render_no_match(cx))
-                                } else {
-                                    this.child(
-                                        uniform_list(
-                                            "process-rows",
-                                            self.rows.len(),
-                                            cx.processor(|this, range, _, cx| {
-                                                this.render_rows(range, cx)
-                                            }),
-                                        )
-                                        .debug_selector(|| "process-rows".to_owned())
-                                        .flex_1()
-                                        .track_scroll(&self.scroll),
-                                    )
-                                }
-                            }),
-                    ),
+                    .min_h_0()
+                    .child(self.render_header(cx))
+                    .map(|this| {
+                        if self.rows.is_empty() && !self.options.filter.is_empty() {
+                            this.child(self.render_no_match(cx))
+                        } else {
+                            this.child(
+                                uniform_list(
+                                    "process-rows",
+                                    self.rows.len(),
+                                    cx.processor(|this, range, _, cx| this.render_rows(range, cx)),
+                                )
+                                .debug_selector(|| "process-rows".to_owned())
+                                .flex_1()
+                                .track_scroll(&self.scroll),
+                            )
+                        }
+                    }),
             )
-            .when(self.has_details(), |this| {
-                let style = StyleRefinement::default()
-                    .flex_none()
-                    .w(inspector_width)
-                    .h_full();
-                this.child(self.inspector.clone().cached(style))
-            })
     }
 }
