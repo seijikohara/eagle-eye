@@ -4,7 +4,7 @@ use std::time::SystemTime;
 
 use eagle_eye_metrics::{CpuLoad, HostInfo, MemoryPressure, Snapshot, ThermalPressure};
 
-use crate::{format, resource::Resource};
+use crate::{format, process_list::Column, resource::Resource};
 
 /// The number of network interfaces to list.
 const INTERFACES: usize = 4;
@@ -45,6 +45,30 @@ impl Fact {
         self.cores = cores.iter().map(|core| core.busy()).collect();
         self
     }
+}
+
+/// The process that uses a resource most.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Leader {
+    pub name: String,
+    /// The use of the resource with its unit.
+    pub value: String,
+}
+
+/// Returns the process with the highest use of `resource`, or `None` if no
+/// process uses it.
+pub fn leader(resource: Resource, snapshot: &Snapshot) -> Option<Leader> {
+    let column = Column::for_resource(resource);
+    snapshot
+        .processes
+        .iter()
+        .filter_map(|process| Some((process, column.value(process)?)))
+        .filter(|&(_, value)| value > 0.)
+        .max_by(|(_, a), (_, b)| a.total_cmp(b))
+        .map(|(process, _)| Leader {
+            name: process.identity.name.clone(),
+            value: column.text_with_unit(process),
+        })
 }
 
 /// Returns the readings for `resource`, most important first.
@@ -258,6 +282,28 @@ mod tests {
             .iter()
             .find(|fact| fact.label == label)
             .unwrap_or_else(|| panic!("no fact with the label {label:?}"))
+    }
+
+    #[test]
+    fn the_leader_has_the_highest_use() {
+        let mut snapshot = fixtures::snapshot(0);
+        let mut leader_of = |processes: &[(&str, Option<f32>)]| {
+            snapshot.processes = processes
+                .iter()
+                .zip(1..)
+                .map(|(&(name, cpu), pid)| fixtures::process(pid, 0, name, cpu))
+                .collect();
+            leader(Resource::Cpu, &snapshot)
+        };
+        let expected = Leader {
+            name: "busy".to_owned(),
+            value: "40.0%".to_owned(),
+        };
+        // macOS hides the use of some processes.
+        let processes = [("quiet", Some(2.5)), ("hidden", None), ("busy", Some(40.0))];
+        assert_eq!(leader_of(&processes), Some(expected));
+        assert_eq!(leader_of(&[("idle", Some(0.0)), ("hidden", None)]), None);
+        assert_eq!(leader_of(&[]), None);
     }
 
     #[test]
