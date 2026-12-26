@@ -3,7 +3,7 @@
 use std::{ffi::CStr, fs, path::Path, sync::Arc, time::Duration};
 
 use crate::{
-    rate::{ByteCounters, per_second},
+    rate::Counters,
     sys::{
         registry::{self, Entry, KnownEntries},
         sysctl,
@@ -60,17 +60,18 @@ impl Volume {
     }
 }
 
+/// Counters of the storage drivers. Reads are inbound, and writes are outbound.
 #[derive(Clone, Copy, Debug, Default)]
-struct Counters {
-    bytes: ByteCounters,
-    operations: ByteCounters,
+struct DriverCounters {
+    bytes: Counters,
+    operations: Counters,
 }
 
 pub(crate) struct DiskCollector {
     /// The storage drivers. The value is whether the driver serves a disk
     /// image.
     drivers: KnownEntries<bool>,
-    previous: Counters,
+    previous: DriverCounters,
     volumes: VolumeReader,
 }
 
@@ -78,7 +79,7 @@ impl DiskCollector {
     pub(crate) fn new() -> Self {
         Self {
             drivers: KnownEntries::new(),
-            previous: Counters::default(),
+            previous: DriverCounters::default(),
             volumes: VolumeReader::new(),
         }
     }
@@ -90,26 +91,22 @@ impl DiskCollector {
         let current = read_counters(&mut self.drivers);
         let previous = std::mem::replace(&mut self.previous, current);
         let bytes = current.bytes.rates_since(previous.bytes, elapsed);
-        let operations = current.operations;
+        let operations = current.operations.rates_since(previous.operations, elapsed);
         DiskSample {
             read_rate: bytes.inbound,
             write_rate: bytes.outbound,
             read_total: current.bytes.inbound,
             written_total: current.bytes.outbound,
-            read_operations: per_second(operations.inbound, previous.operations.inbound, elapsed),
-            write_operations: per_second(
-                operations.outbound,
-                previous.operations.outbound,
-                elapsed,
-            ),
+            read_operations: operations.inbound,
+            write_operations: operations.outbound,
             volumes: self.volumes.read(),
         }
     }
 }
 
-fn read_counters(drivers: &mut KnownEntries<bool>) -> Counters {
+fn read_counters(drivers: &mut KnownEntries<bool>) -> DriverCounters {
     drivers.update(Entry::matching(DRIVER_CLASS), is_disk_image);
-    let mut counters = Counters::default();
+    let mut counters = DriverCounters::default();
     for (driver, is_disk_image) in drivers.iter_mut() {
         // The physical drive that stores the image already counts its traffic.
         if *is_disk_image {
@@ -123,10 +120,14 @@ fn read_counters(drivers: &mut KnownEntries<bool>) -> Counters {
                 .and_then(|value| u64::try_from(value).ok())
                 .unwrap_or(0)
         };
-        counters.bytes.inbound += value("Bytes (Read)");
-        counters.bytes.outbound += value("Bytes (Write)");
-        counters.operations.inbound += value("Operations (Read)");
-        counters.operations.outbound += value("Operations (Write)");
+        counters.bytes += Counters {
+            inbound: value("Bytes (Read)"),
+            outbound: value("Bytes (Write)"),
+        };
+        counters.operations += Counters {
+            inbound: value("Operations (Read)"),
+            outbound: value("Operations (Write)"),
+        };
     }
     counters
 }
