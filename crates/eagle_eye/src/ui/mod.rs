@@ -1,9 +1,10 @@
-//! The views of the window.
+//! The views of the windows.
 
 mod app_icons;
 mod components;
 mod crosshair;
 mod fact_list;
+pub mod information;
 mod inspector;
 pub mod layout;
 mod legend;

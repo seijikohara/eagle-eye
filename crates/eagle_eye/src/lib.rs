@@ -31,6 +31,7 @@ use gpui::{
 };
 
 use crate::{
+    actions::SystemInformation,
     assets::Assets,
     monitor::Monitor,
     settings::Settings,
@@ -47,10 +48,12 @@ pub fn run() {
     }
     gpui_platform::application()
         .with_assets(Assets)
-        .with_quit_mode(QuitMode::LastWindowClosed)
+        .with_quit_mode(QuitMode::Explicit)
         .run(|cx: &mut App| {
             cx.set_global(Theme::for_appearance(cx.window_appearance()));
             actions::init(cx);
+            cx.on_action(|_: &SystemInformation, cx| ui::information::show(information::read, cx));
+            quit_with_main_window(cx);
             let window = cx.open_window(window_options(cx), |window, cx| {
                 let monitor = cx.new(Monitor::new);
                 keep_settings(&monitor, cx);
@@ -71,6 +74,23 @@ pub fn run() {
             .detach_and_log_err(cx);
             cx.activate(true);
         });
+}
+
+/// Quits the app when the main window closes. No command opens the main window
+/// again, so the app must not continue with only another window.
+fn quit_with_main_window(cx: &App) {
+    cx.on_window_closed(|cx, _| {
+        if !has_main_window(cx) {
+            cx.quit();
+        }
+    })
+    .detach();
+}
+
+fn has_main_window(cx: &App) -> bool {
+    cx.windows()
+        .iter()
+        .any(|window| window.downcast::<Workspace>().is_some())
 }
 
 /// Restores the settings of the previous start, and saves all later changes.
@@ -112,5 +132,40 @@ fn window_options(cx: &App) -> WindowOptions {
         }),
         app_owns_titlebar_drag: true,
         ..WindowOptions::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Task, TestAppContext, px, size};
+
+    use super::*;
+    use crate::ui::information::InformationWindow;
+
+    #[gpui::test]
+    fn the_app_needs_its_main_window(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Theme::dark());
+            actions::init(cx);
+        });
+        let window_size = size(px(1_440.), px(900.));
+        let monitor = cx.new(|_| Monitor::with_recording(fixtures::host(), []));
+        let weak_monitor = monitor.downgrade();
+        let main = cx.open_window(window_size, |window, cx| {
+            Workspace::new(monitor, window, cx)
+        });
+        let other = cx.open_window(window_size, |window, cx| {
+            InformationWindow::new(|_| Task::ready(fixtures::readings()), window, cx)
+        });
+        cx.run_until_parked();
+        assert!(cx.update(|cx| has_main_window(cx)));
+
+        cx.simulate_keystrokes(main.into(), "cmd-w");
+        assert_eq!(cx.windows(), [other.into()]);
+        assert!(!cx.update(|cx| has_main_window(cx)));
+        assert!(
+            weak_monitor.upgrade().is_none(),
+            "the measurement must stop"
+        );
     }
 }
