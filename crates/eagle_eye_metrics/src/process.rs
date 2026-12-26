@@ -12,11 +12,11 @@ use std::{
 };
 
 use crate::{
-    rate::{ByteCounters, per_second},
+    rate::per_second,
     sys::{
         self,
         connections::ConnectionMonitor,
-        process_info::{self, KernelProcess, Timebase},
+        process_info::{self, KernelProcess, ResourceUsage, Timebase},
         sysctl,
     },
 };
@@ -188,6 +188,31 @@ struct Counters {
     energy_nanojoules: u64,
 }
 
+impl Counters {
+    fn new(usage: &ResourceUsage, timebase: Timebase) -> Self {
+        let cpu_time = usage.base.ri_user_time + usage.base.ri_system_time;
+        Self {
+            cpu_nanoseconds: timebase.to_nanoseconds(cpu_time),
+            bytes_read: usage.base.ri_diskio_bytesread,
+            bytes_written: usage.base.ri_diskio_byteswritten,
+            energy_nanojoules: usage.energy_nanojoules,
+        }
+    }
+
+    /// Returns the use since `previous`. `memory` is the current footprint.
+    fn usage_since(self, previous: Self, memory: u64, elapsed: Duration) -> ProcessUsage {
+        let rate =
+            |counter: fn(&Self) -> u64| per_second(counter(&self), counter(&previous), elapsed);
+        ProcessUsage {
+            cpu_percent: (rate(|counters| counters.cpu_nanoseconds) / 1e9 * 100.0) as f32,
+            memory,
+            disk_read_rate: rate(|counters| counters.bytes_read),
+            disk_write_rate: rate(|counters| counters.bytes_written),
+            watts: (rate(|counters| counters.energy_nanojoules) / 1e9) as f32,
+        }
+    }
+}
+
 struct TrackedProcess {
     identity: Arc<ProcessIdentity>,
     command: [u8; 17],
@@ -241,7 +266,6 @@ impl ProcessCollector {
             .connections
             .as_ref()
             .map(ConnectionMonitor::take_traffic);
-        let elapsed_nanoseconds = elapsed.as_nanos().max(1) as f64;
         let mut samples = Vec::with_capacity(processes.len());
         for kernel in processes {
             let id = ProcessId::of(&kernel);
@@ -274,34 +298,9 @@ impl ProcessCollector {
                     .ok()
             };
             let usage = usage.map(|usage| {
-                let current = Counters {
-                    cpu_nanoseconds: self
-                        .timebase
-                        .to_nanoseconds(usage.base.ri_user_time + usage.base.ri_system_time),
-                    bytes_read: usage.base.ri_diskio_bytesread,
-                    bytes_written: usage.base.ri_diskio_byteswritten,
-                    energy_nanojoules: usage.energy_nanojoules,
-                };
+                let current = Counters::new(&usage, self.timebase);
                 let previous = mem::replace(&mut tracked.counters, current);
-                let cpu_delta = current
-                    .cpu_nanoseconds
-                    .saturating_sub(previous.cpu_nanoseconds);
-                let energy_rate = per_second(
-                    current.energy_nanojoules,
-                    previous.energy_nanojoules,
-                    elapsed,
-                );
-                ProcessUsage {
-                    cpu_percent: (cpu_delta as f64 / elapsed_nanoseconds * 100.0) as f32,
-                    memory: usage.base.ri_phys_footprint,
-                    disk_read_rate: per_second(current.bytes_read, previous.bytes_read, elapsed),
-                    disk_write_rate: per_second(
-                        current.bytes_written,
-                        previous.bytes_written,
-                        elapsed,
-                    ),
-                    watts: (energy_rate / 1e9) as f32,
-                }
+                current.usage_since(previous, usage.base.ri_phys_footprint, elapsed)
             });
 
             samples.push(ProcessSample {
@@ -310,8 +309,8 @@ impl ProcessCollector {
                 state: ProcessState::of(&kernel),
                 gpu: 0.0,
                 network: usage.and(traffic.as_ref()).map(|traffic| {
-                    let bytes = traffic.get(&id.pid).copied().unwrap_or_default();
-                    let rates = bytes.rates_since(ByteCounters::default(), elapsed);
+                    let increase = traffic.get(&id.pid).copied().unwrap_or_default();
+                    let rates = increase.averaged_over(elapsed);
                     ProcessTraffic {
                         receive_rate: rates.inbound,
                         send_rate: rates.outbound,
@@ -476,6 +475,43 @@ mod tests {
         let launchd = find(&samples, 1);
         assert_eq!(launchd.identity.name, "launchd");
         assert_eq!(launchd.usage, None);
+    }
+
+    #[test]
+    fn calculates_the_use_between_two_readings() {
+        let previous = Counters {
+            cpu_nanoseconds: 1_000_000_000,
+            bytes_read: 500,
+            bytes_written: 9_000,
+            energy_nanojoules: 2_000_000_000,
+        };
+        let current = Counters {
+            cpu_nanoseconds: 4_000_000_000,
+            bytes_read: 2_500,
+            bytes_written: 13_000,
+            energy_nanojoules: 5_000_000_000,
+        };
+        let usage = current.usage_since(previous, 4_096, Duration::from_secs(2));
+        assert_eq!(
+            usage,
+            ProcessUsage {
+                cpu_percent: 150.0,
+                memory: 4_096,
+                disk_read_rate: 1_000.0,
+                disk_write_rate: 2_000.0,
+                watts: 1.5,
+            }
+        );
+        // The memory is a current value, not a rate.
+        let idle = ProcessUsage {
+            memory: 4_096,
+            ..ProcessUsage::default()
+        };
+        assert_eq!(current.usage_since(previous, 4_096, Duration::ZERO), idle);
+        assert_eq!(
+            previous.usage_since(current, 4_096, Duration::from_secs(2)),
+            idle
+        );
     }
 
     #[test]

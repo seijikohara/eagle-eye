@@ -19,7 +19,7 @@ use dispatch2::{DispatchQueue, DispatchRetained};
 use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CFString, CFType};
 
 use super::dynamic_library::DynamicLibrary;
-use crate::rate::ByteCounters;
+use crate::rate::Counters;
 
 const LIBRARY: &CStr =
     c"/System/Library/PrivateFrameworks/NetworkStatistics.framework/NetworkStatistics";
@@ -128,7 +128,7 @@ unsafe impl Sync for Shared {}
 struct ConnectionState {
     /// The latest counters. `None` before the first counters of a connection
     /// that is older than the monitor.
-    previous: Cell<Option<ByteCounters>>,
+    previous: Cell<Option<Counters>>,
     /// Whether the connection used an interface other than loopback.
     is_external: Cell<bool>,
 }
@@ -139,7 +139,7 @@ struct Collected {
     has_baseline: bool,
     /// The bytes that each process transferred since the last call of
     /// [`ConnectionMonitor::take_traffic`].
-    traffic: HashMap<i32, ByteCounters>,
+    traffic: HashMap<i32, Counters>,
 }
 
 impl Shared {
@@ -167,7 +167,7 @@ impl Shared {
         else {
             return;
         };
-        let current = ByteCounters { inbound, outbound };
+        let current = Counters { inbound, outbound };
         // The totals of the network adapters do not contain the traffic inside
         // the Mac either.
         match number(&self.keys.interface) {
@@ -192,15 +192,9 @@ impl Shared {
         let Some(previous) = connection.previous.replace(Some(current)) else {
             return;
         };
-        let increase = ByteCounters {
-            inbound: current.inbound.saturating_sub(previous.inbound),
-            outbound: current.outbound.saturating_sub(previous.outbound),
-        };
-        if increase != ByteCounters::default() {
-            let mut collected = self.collected();
-            let traffic = collected.traffic.entry(pid).or_default();
-            traffic.inbound += increase.inbound;
-            traffic.outbound += increase.outbound;
+        let increase = current.increase_since(previous);
+        if increase != Counters::default() {
+            *self.collected().traffic.entry(pid).or_default() += increase;
         }
     }
 }
@@ -239,7 +233,7 @@ impl ConnectionMonitor {
                 // first counters are the baseline.
                 let has_baseline = shared.collected().has_baseline;
                 let state = ConnectionState {
-                    previous: Cell::new(has_baseline.then(ByteCounters::default)),
+                    previous: Cell::new(has_baseline.then(Counters::default)),
                     is_external: Cell::new(false),
                 };
                 let record = RcBlock::new(move |values: NonNull<CFDictionary>| {
@@ -276,7 +270,7 @@ impl ConnectionMonitor {
     }
 
     /// Returns the bytes that each process transferred since the last call.
-    pub(crate) fn take_traffic(&self) -> HashMap<i32, ByteCounters> {
+    pub(crate) fn take_traffic(&self) -> HashMap<i32, Counters> {
         self.query();
         mem::take(&mut self.shared.collected().traffic)
     }
@@ -343,7 +337,7 @@ mod tests {
         assert_eq!(received.len(), bytes);
     }
 
-    fn own_traffic(monitor: &ConnectionMonitor) -> ByteCounters {
+    fn own_traffic(monitor: &ConnectionMonitor) -> Counters {
         monitor
             .take_traffic()
             .remove(&(std::process::id() as i32))
@@ -369,7 +363,7 @@ mod tests {
     fn ignores_traffic_inside_the_mac() {
         let monitor = ConnectionMonitor::start().unwrap();
         exchange(1_000);
-        assert_eq!(own_traffic(&monitor), ByteCounters::default());
+        assert_eq!(own_traffic(&monitor), Counters::default());
     }
 
     #[test]

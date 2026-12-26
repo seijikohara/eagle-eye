@@ -1,27 +1,47 @@
 //! Conversion of cumulative counters into rates.
 
-use std::time::Duration;
+use std::{ops::AddAssign, time::Duration};
 
-/// Bytes per second in each direction.
+/// The average increase per second in each direction.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct ByteRates {
+pub(crate) struct Rates {
     pub(crate) inbound: f64,
     pub(crate) outbound: f64,
 }
 
-/// Cumulative byte counters in each direction.
+/// Cumulative counters in each direction, for example of bytes or operations.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct ByteCounters {
+pub(crate) struct Counters {
     pub(crate) inbound: u64,
     pub(crate) outbound: u64,
 }
 
-impl ByteCounters {
-    pub(crate) fn rates_since(self, previous: Self, elapsed: Duration) -> ByteRates {
-        ByteRates {
-            inbound: per_second(self.inbound, previous.inbound, elapsed),
-            outbound: per_second(self.outbound, previous.outbound, elapsed),
+impl Counters {
+    /// Returns the increase since `previous`. It is zero after a reset.
+    pub(crate) fn increase_since(self, previous: Self) -> Self {
+        Self {
+            inbound: self.inbound.saturating_sub(previous.inbound),
+            outbound: self.outbound.saturating_sub(previous.outbound),
         }
+    }
+
+    pub(crate) fn rates_since(self, previous: Self, elapsed: Duration) -> Rates {
+        self.increase_since(previous).averaged_over(elapsed)
+    }
+
+    /// Returns the rates of an increase that took the time `elapsed`.
+    pub(crate) fn averaged_over(self, elapsed: Duration) -> Rates {
+        Rates {
+            inbound: per_second(self.inbound, 0, elapsed),
+            outbound: per_second(self.outbound, 0, elapsed),
+        }
+    }
+}
+
+impl AddAssign for Counters {
+    fn add_assign(&mut self, other: Self) {
+        self.inbound += other.inbound;
+        self.outbound += other.outbound;
     }
 }
 
@@ -54,5 +74,31 @@ mod tests {
     #[test]
     fn reports_zero_without_elapsed_time() {
         assert_eq!(per_second(10, 0, Duration::ZERO), 0.0);
+    }
+
+    #[test]
+    fn measures_each_direction_separately() {
+        let previous = Counters {
+            inbound: 1_000,
+            outbound: 9_000,
+        };
+        let current = Counters {
+            inbound: 3_000,
+            outbound: 100,
+        };
+        assert_eq!(
+            current.increase_since(previous),
+            Counters {
+                inbound: 2_000,
+                outbound: 0,
+            }
+        );
+        assert_eq!(
+            current.rates_since(previous, Duration::from_secs(4)),
+            Rates {
+                inbound: 500.0,
+                outbound: 0.0,
+            }
+        );
     }
 }

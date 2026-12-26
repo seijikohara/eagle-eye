@@ -11,7 +11,7 @@ use std::{
 };
 
 use crate::{
-    rate::{ByteCounters, ByteRates},
+    rate::{Counters, Rates},
     sys::{network_names, sysctl},
 };
 
@@ -67,7 +67,7 @@ pub(crate) struct NetworkCollector {
 struct KnownInterface {
     name: Arc<str>,
     display_name: Option<Arc<str>>,
-    counters: ByteCounters,
+    counters: Counters,
 }
 
 impl NetworkCollector {
@@ -98,7 +98,7 @@ impl NetworkCollector {
                     let previous = mem::replace(&mut interface.counters, counters);
                     (interface, counters.rates_since(previous, elapsed))
                 }
-                None => (self.describe(name, counters), ByteRates::default()),
+                None => (self.describe(name, counters), Rates::default()),
             };
             if interface.name.starts_with(ADAPTER_PREFIX) {
                 sample.receive_rate += rates.inbound;
@@ -129,7 +129,7 @@ impl NetworkCollector {
         sample
     }
 
-    fn describe(&self, name: &[u8], counters: ByteCounters) -> KnownInterface {
+    fn describe(&self, name: &[u8], counters: Counters) -> KnownInterface {
         let name = String::from_utf8_lossy(name);
         KnownInterface {
             display_name: self.display_names.get(&*name).cloned(),
@@ -145,7 +145,7 @@ type InterfaceName = [libc::c_char; libc::IFNAMSIZ];
 ///
 /// The routing message list (`NET_RT_IFLIST2`) is more common, but macOS
 /// truncates its counters to 32 bits for apps without an entitlement.
-fn read_counters(buffer: &mut Vec<u8>) -> Vec<(InterfaceName, ByteCounters)> {
+fn read_counters(buffer: &mut Vec<u8>) -> Vec<(InterfaceName, Counters)> {
     let mut mib = [
         libc::CTL_NET,
         libc::PF_LINK,
@@ -163,7 +163,7 @@ fn read_counters(buffer: &mut Vec<u8>) -> Vec<(InterfaceName, ByteCounters)> {
     }
 }
 
-fn parse_interfaces(records: &[u8]) -> Vec<(InterfaceName, ByteCounters)> {
+fn parse_interfaces(records: &[u8]) -> Vec<(InterfaceName, Counters)> {
     sysctl::records::<libc::ifmibdata>(records)
         .filter(|interface| {
             interface.ifmd_flags & libc::IFF_LOOPBACK as u32 == 0 && interface.ifmd_name[0] != 0
@@ -171,7 +171,7 @@ fn parse_interfaces(records: &[u8]) -> Vec<(InterfaceName, ByteCounters)> {
         .map(|interface| {
             (
                 interface.ifmd_name,
-                ByteCounters {
+                Counters {
                     inbound: interface.ifmd_data.ifi_ibytes,
                     outbound: interface.ifmd_data.ifi_obytes,
                 },
