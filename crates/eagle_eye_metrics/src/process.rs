@@ -23,6 +23,9 @@ use crate::{
 const RUSAGE_INFO_V6: i32 = 6;
 /// The largest path that `proc_pidpath` returns.
 const MAX_PATH_BYTES: usize = 4 * libc::MAXPATHLEN as usize;
+/// The kernel fills the space between the executable path and the arguments up
+/// to a multiple of the pointer size.
+const ARGUMENT_ALIGNMENT: usize = size_of::<u64>();
 /// `SSTOP` from `sys/proc.h`.
 const STATE_STOPPED: u8 = 4;
 /// `SZOMB` from `sys/proc.h`.
@@ -568,13 +571,17 @@ fn read_arguments(pid: i32) -> Option<Vec<String>> {
 /// path, padding, and then the arguments.
 ///
 /// The environment follows the arguments. It can contain secrets, so the
-/// function never reads it.
+/// function never returns a part of it. An argument can be empty, so only the
+/// alignment shows where the padding ends.
 fn parse_arguments(bytes: &[u8]) -> Option<Vec<String>> {
     let (count, rest) = bytes.split_first_chunk::<4>()?;
     let count = usize::try_from(i32::from_ne_bytes(*count)).ok()?;
-    let path_end = rest.iter().position(|&byte| byte == 0)?;
-    let rest = &rest[path_end..];
-    let start = rest.iter().position(|&byte| byte != 0)?;
+    let path_length = rest.iter().position(|&byte| byte == 0)?;
+    let start = (path_length + 1).next_multiple_of(ARGUMENT_ALIGNMENT);
+    if rest.get(path_length..start)?.iter().any(|&byte| byte != 0) {
+        // Without the expected padding, the count could include the environment.
+        return None;
+    }
     Some(
         rest[start..]
             .split(|&byte| byte == 0)
@@ -586,7 +593,9 @@ fn parse_arguments(bytes: &[u8]) -> Option<Vec<String>> {
 
 #[cfg(test)]
 mod tests {
-    use std::{hint::black_box, process, process::Command, time::Instant};
+    use std::{
+        hint::black_box, os::unix::process::CommandExt, process, process::Command, time::Instant,
+    };
 
     use super::*;
 
@@ -683,8 +692,37 @@ mod tests {
     #[test]
     fn parses_arguments_without_the_environment() {
         let mut bytes = 2_i32.to_ne_bytes().to_vec();
-        bytes.extend(b"/bin/echo\0\0\0\0echo\0hello world\0SECRET=1\0");
+        bytes.extend(b"/bin/echo\0\0\0\0\0\0\0echo\0hello world\0SECRET=1\0");
         assert_eq!(parse_arguments(&bytes).unwrap(), ["echo", "hello world"]);
         assert_eq!(parse_arguments(&[1, 0]), None);
+    }
+
+    #[test]
+    fn keeps_an_empty_first_argument() {
+        let mut bytes = 2_i32.to_ne_bytes().to_vec();
+        bytes.extend(b"/bin/sleep\0\0\0\0\0\0\x005\0SECRET=1\0");
+        assert_eq!(parse_arguments(&bytes).unwrap(), ["", "5"]);
+    }
+
+    #[test]
+    fn rejects_an_unexpected_position_of_the_arguments() {
+        let mut bytes = 2_i32.to_ne_bytes().to_vec();
+        bytes.extend(b"/bin/sleep\0sleep\x005\0SECRET=1\0");
+        assert_eq!(parse_arguments(&bytes), None);
+    }
+
+    #[test]
+    fn never_returns_the_environment_of_a_process() {
+        let mut child = Command::new("/bin/sleep")
+            .arg0("")
+            .arg("60")
+            .env_clear()
+            .env("SECRET", "1")
+            .spawn()
+            .unwrap();
+        let details = ProcessId::of_running(child.id() as i32).and_then(process_details);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(details.unwrap().arguments, ["", "60"]);
     }
 }
