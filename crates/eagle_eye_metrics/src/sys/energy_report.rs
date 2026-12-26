@@ -127,8 +127,9 @@ pub(crate) struct EnergyReport {
 }
 
 // SAFETY: The report owns its Core Foundation objects exclusively and never
-// hands out references. Core Foundation reference counts are atomic, so the
-// owner can move between threads.
+// hands out references. Core Foundation reference counts are atomic. Apple does
+// not document the rules for threads. The code assumes that the library accepts
+// calls from any thread, one at a time, because it receives no run loop.
 unsafe impl Send for EnergyReport {}
 
 impl EnergyReport {

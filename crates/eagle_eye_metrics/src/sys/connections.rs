@@ -37,8 +37,9 @@ type Connection = NonNull<c_void>;
 #[repr(transparent)]
 struct Manager(NonNull<c_void>);
 
-// SAFETY: The framework accepts calls from any thread and synchronizes them with
-// its queue.
+// SAFETY: Apple does not document the rules for threads. The code assumes that
+// the framework accepts calls from any thread, because the framework receives a
+// queue for its own work.
 unsafe impl Send for Manager {}
 
 type AddedBlock = Block<dyn Fn(Connection, *mut c_void)>;

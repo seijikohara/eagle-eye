@@ -410,10 +410,15 @@ pub fn process_details(id: ProcessId) -> Option<ProcessDetails> {
 
 /// Ends a process.
 ///
-/// The function checks the start time first, so it never signals a different
-/// process that received the same ID. The function also refuses to end the
-/// kernel. For `kill`, the ID of the kernel means "every process in the group
-/// of the caller".
+/// The function checks the start time first. It therefore refuses an ID that a
+/// different process received, unless the process ends between the check and
+/// the signal. The function also refuses to end the kernel. For `kill`, the ID
+/// of the kernel means "every process in the group of the caller".
+///
+/// # Errors
+///
+/// Returns `EPERM` for the kernel and for a process that the current user must
+/// not end. Returns `ESRCH` if the process has ended.
 pub fn terminate(id: ProcessId, termination: Termination) -> io::Result<()> {
     if id.is_kernel() {
         return Err(io::Error::from_raw_os_error(libc::EPERM));

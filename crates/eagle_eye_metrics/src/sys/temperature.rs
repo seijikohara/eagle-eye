@@ -54,8 +54,9 @@ struct Sensor {
 }
 
 // SAFETY: The struct owns its Core Foundation objects exclusively and never
-// hands out references. Core Foundation reference counts are atomic, so the
-// owner can move between threads.
+// hands out references. Core Foundation reference counts are atomic. Apple does
+// not document the rules for threads. The code assumes that the client accepts
+// calls from any thread, one at a time, because it receives no run loop.
 unsafe impl Send for TemperatureSensors {}
 
 impl TemperatureSensors {
@@ -86,37 +87,41 @@ impl TemperatureSensors {
         );
         let product_key = CFString::from_static_str("Product");
 
-        // SAFETY: "Create" and "Copy" functions return an owned reference or
-        // null. All arguments outlive the calls.
-        unsafe {
-            let client = owned(create_client(ptr::null()))?;
-            set_matching(&client, matching.as_opaque());
-            let services = owned(copy_services(&client))?;
-            let die_sensors: Vec<_> = services
-                .iter()
-                .filter(|service| {
-                    owned(copy_property(service, &product_key))
-                        .and_then(|name| name.downcast::<CFString>().ok())
-                        .is_some_and(|name| name.to_string().contains(DIE_SENSOR_MARKER))
-                })
-                .map(|service| Sensor {
-                    service,
-                    celsius: None,
-                })
-                .collect();
-            if die_sensors.is_empty() {
-                return None;
-            }
-            let mut sensors = Self {
-                copy_event,
-                float_value,
-                next: 0,
-                _client: client,
-                die_sensors,
-            };
-            sensors.refresh(sensors.die_sensors.len());
-            Some(sensors)
+        // SAFETY: A missing allocator selects the default allocator. The
+        // function returns an owned reference or null.
+        let client = unsafe { owned(create_client(ptr::null())) }?;
+        // SAFETY: Both arguments outlive the call.
+        unsafe { set_matching(&client, matching.as_opaque()) };
+        // SAFETY: The client outlives the call. The function returns an owned
+        // reference or null.
+        let services = unsafe { owned(copy_services(&client)) }?;
+        let is_die_sensor = |service: &CFType| {
+            // SAFETY: Both arguments outlive the call. The function returns an
+            // owned reference or null.
+            unsafe { owned(copy_property(service, &product_key)) }
+                .and_then(|name| name.downcast::<CFString>().ok())
+                .is_some_and(|name| name.to_string().contains(DIE_SENSOR_MARKER))
+        };
+        let die_sensors: Vec<_> = services
+            .iter()
+            .filter(|service| is_die_sensor(service))
+            .map(|service| Sensor {
+                service,
+                celsius: None,
+            })
+            .collect();
+        if die_sensors.is_empty() {
+            return None;
         }
+        let mut sensors = Self {
+            copy_event,
+            float_value,
+            next: 0,
+            _client: client,
+            die_sensors,
+        };
+        sensors.refresh(sensors.die_sensors.len());
+        Some(sensors)
     }
 
     /// Returns the hottest die sensor reading in degrees Celsius.
