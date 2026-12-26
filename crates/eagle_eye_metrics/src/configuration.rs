@@ -6,6 +6,7 @@ use crate::{
     host::{self, HostInfo},
     memory,
     network::{self, InterfaceInfo},
+    power::{self, Battery},
 };
 
 /// The hardware and the system software of the Mac at one moment.
@@ -30,6 +31,8 @@ pub struct SystemConfiguration {
     pub volumes: Vec<Volume>,
     /// Network interfaces that System Settings shows.
     pub interfaces: Vec<InterfaceInfo>,
+    /// The internal battery, if the Mac has one.
+    pub battery: Option<Battery>,
     /// The version of the kernel, such as `25.6.0`.
     pub kernel_version: Option<String>,
     /// Size of a memory page, in bytes.
@@ -49,6 +52,7 @@ impl SystemConfiguration {
             drives: disk::drives(),
             volumes: disk::volumes(),
             interfaces: network::interfaces(),
+            battery: power::battery(),
             kernel_version: host::kernel_version(),
             page_size: memory::page_size(),
         }
@@ -107,6 +111,12 @@ mod tests {
                 .iter()
                 .all(|interface| !interface.display_name.is_empty())
         );
+        assert!(configuration.battery.is_none_or(|battery| {
+            [battery.full_capacity_mah, battery.design_capacity_mah]
+                .iter()
+                .flatten()
+                .all(|capacity| (500..50_000).contains(capacity))
+        }));
         // A virtual machine does not provide these facts.
         assert!(configuration.model_name.is_none_or(|name| !name.is_empty()));
         assert!(

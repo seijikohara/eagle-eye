@@ -185,6 +185,8 @@ pub fn snapshot(seconds: u64) -> Snapshot {
                 is_plugged_in: false,
                 time_remaining: Some(Duration::from_secs(4 * 3_600 + 12 * 60)),
                 health: Some(0.91),
+                full_capacity_mah: Some(5_528),
+                design_capacity_mah: Some(6_075),
                 cycle_count: Some(128),
                 adapter_watts: None,
             }),
