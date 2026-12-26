@@ -744,3 +744,14 @@ fn the_table_and_the_details_share_the_title_line(cx: &mut TestAppContext) {
         }
     }
 }
+
+#[gpui::test]
+fn the_filter_stays_inside_a_narrow_table(cx: &mut TestAppContext) {
+    let (_, cx) = open(cx);
+    cx.simulate_resize(MIN_SIZE);
+    cx.simulate_keystrokes("down");
+    let rows = cx.debug_bounds("process-rows").unwrap();
+    let filter = cx.debug_bounds("process-filter").unwrap();
+    let difference = rows.right() - PANEL_PADDING - filter.right();
+    assert!(difference.abs() < px(1.), "{filter:?}");
+}

@@ -41,6 +41,9 @@ const TOGGLE_GAP: Pixels = px(6.);
 /// The charts of the other columns are weaker than the charts of the sorted
 /// column.
 const UNSORTED_CHART_OPACITY: f32 = 0.6;
+const FILTER_WIDTH: Pixels = px(200.);
+/// A narrower table needs the space of the process count for the filter.
+const MIN_WIDTH_FOR_COUNT: Pixels = px(430.);
 /// Columns that disappear first if the window is narrow.
 const OPTIONAL_COLUMNS: [Column; 9] = [
     Column::Path,
@@ -82,7 +85,7 @@ impl Focusable for ProcessTable {
 
 impl ProcessTable {
     pub fn new(monitor: Entity<Monitor>, window: &Window, cx: &mut Context<Self>) -> Self {
-        let filter = cx.new(|cx| TextInput::new("Filter processes", "Name, user, or PID", cx));
+        let filter = cx.new(|cx| TextInput::new("Filter processes", "Name, user, PID", cx));
         let icons = cx.new(|_| AppIcons::default());
         let inspector = cx.new(|cx| Inspector::new(icons.clone(), cx));
         let subscriptions = [
@@ -256,7 +259,7 @@ impl ProcessTable {
         columns
     }
 
-    fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_toolbar(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let monitor = self.monitor.read(cx);
         let is_filtered = !self.options.filter.is_empty();
@@ -277,26 +280,42 @@ impl ProcessTable {
             .child(
                 div()
                     .debug_selector(|| "process-table-title".to_owned())
+                    .flex_none()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Processes"),
             )
+            .when(width >= MIN_WIDTH_FOR_COUNT, |this| {
+                this.child(
+                    div()
+                        .flex_none()
+                        .text_color(theme.text_muted)
+                        .font_features(tabular_digits())
+                        .child(count),
+                )
+            })
             .child(
                 div()
-                    .text_color(theme.text_muted)
-                    .font_features(tabular_digits())
-                    .child(count),
+                    .flex()
+                    .gap_2()
+                    .min_w_0()
+                    .ml_auto()
+                    .child(
+                        Button::icon_only(
+                            "tree",
+                            "Show child processes below their parent",
+                            Icon::Tree,
+                        )
+                        .toggled(self.options.is_tree)
+                        .on_click(actions::dispatch(ToggleTree)),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| "process-filter".to_owned())
+                            .min_w_0()
+                            .w(FILTER_WIDTH)
+                            .child(self.filter.clone()),
+                    ),
             )
-            .child(div().flex_1())
-            .child(
-                Button::icon_only(
-                    "tree",
-                    "Show child processes below their parent",
-                    Icon::Tree,
-                )
-                .toggled(self.options.is_tree)
-                .on_click(actions::dispatch(ToggleTree)),
-            )
-            .child(div().flex_none().w(px(200.)).child(self.filter.clone()))
     }
 
     fn render_no_match(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -534,7 +553,8 @@ impl Render for ProcessTable {
             Some(_) => layout.details_width(),
             None => px(0.),
         };
-        let width = layout.process_table_width() - inspector_width - PANEL_PADDING * 2.;
+        let table_width = layout.process_table_width() - inspector_width;
+        let width = table_width - PANEL_PADDING * 2.;
         let columns = self.visible_columns(width);
         self.shows_charts = total_width(&columns, true) <= width;
         self.columns = place(&columns, width, self.shows_charts).into();
@@ -542,7 +562,7 @@ impl Render for ProcessTable {
             .flex()
             .flex_col()
             .size_full()
-            .child(self.render_toolbar(cx))
+            .child(self.render_toolbar(table_width, cx))
             .child(
                 div()
                     .id("processes")
