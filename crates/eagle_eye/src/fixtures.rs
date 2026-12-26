@@ -208,7 +208,6 @@ pub fn process(pid: i32, parent_pid: i32, name: &str, cpu_percent: Option<f32>) 
                 "root (user 0)"
             }
             .into(),
-            started_at,
         }),
         parent_pid,
         state: ProcessState::Active,
@@ -244,7 +243,6 @@ fn processes(load: f32, gpu: f32, receive: f64, send: f64, seconds: u64) -> Vec<
                     name: name.to_owned(),
                     path: Some(executable_path(name)),
                     user: "alex".into(),
-                    started_at,
                 }),
                 parent_pid,
                 state: ProcessState::Active,
@@ -268,7 +266,6 @@ fn processes(load: f32, gpu: f32, receive: f64, send: f64, seconds: u64) -> Vec<
                 name: name.to_owned(),
                 path: Some(format!("/usr/libexec/{name}")),
                 user: "root".into(),
-                started_at,
             }),
             parent_pid: i32::from(pid != 1),
             state: ProcessState::Active,

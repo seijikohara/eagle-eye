@@ -25,10 +25,9 @@ use crate::{
 ///
 /// macOS reuses process IDs. The start time tells two processes with the same
 /// ID apart.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ProcessId {
-    /// The process ID that commands such as `kill` accept.
-    pub pid: i32,
+    pid: i32,
     /// Start time in microseconds since the Unix epoch.
     started_at_micros: u64,
 }
@@ -50,6 +49,16 @@ impl ProcessId {
 
     fn of(kernel: &KernelProcess) -> Self {
         Self::new(kernel.pid, sysctl::system_time(kernel.start_time))
+    }
+
+    /// Returns the process ID that commands such as `kill` accept.
+    pub fn pid(self) -> i32 {
+        self.pid
+    }
+
+    /// Returns when the process started.
+    pub fn started_at(self) -> SystemTime {
+        UNIX_EPOCH + Duration::from_micros(self.started_at_micros)
     }
 
     /// Returns whether the process started before `other`. The process IDs
@@ -75,8 +84,6 @@ pub struct ProcessIdentity {
     pub path: Option<String>,
     /// The account that owns the process.
     pub user: Arc<str>,
-    /// When the process started.
-    pub started_at: SystemTime,
 }
 
 /// Whether a process can run.
@@ -344,7 +351,6 @@ fn identify(kernel: &KernelProcess, users: &mut HashMap<u32, Arc<str>>) -> Proce
         name,
         path,
         user: Arc::clone(user),
-        started_at: sysctl::system_time(kernel.start_time),
     }
 }
 
@@ -460,9 +466,17 @@ mod tests {
         // SAFETY: `getuid` has no preconditions.
         let uid = unsafe { libc::getuid() };
         assert_eq!(&*current.identity.user, user_name(uid));
-        assert!(current.identity.started_at <= SystemTime::now());
+        assert!(current.identity.id.started_at() <= SystemTime::now());
         assert!(current.usage.unwrap().memory > 0);
         assert!(current.network.is_some());
+    }
+
+    #[test]
+    fn keeps_the_start_time_in_the_id() {
+        let started_at = UNIX_EPOCH + Duration::from_micros(1_767_225_600_123_456);
+        let id = ProcessId::new(7, started_at);
+        assert_eq!(id.pid(), 7);
+        assert_eq!(id.started_at(), started_at);
     }
 
     #[test]
