@@ -4,7 +4,7 @@
 //! chart are shades of that hue. The power chart is an exception: its parts are
 //! other resources, so they use the hues of those resources.
 
-use gpui::{App, FontFeatures, Global, Hsla, WindowAppearance, rgb};
+use gpui::{App, Context, FontFeatures, Global, Hsla, Subscription, Window, WindowAppearance, rgb};
 
 use crate::{alerts::Severity, history::Series, resource::Resource};
 
@@ -168,6 +168,19 @@ impl ActiveTheme for App {
     fn theme(&self) -> &Theme {
         self.global::<Theme>()
     }
+}
+
+/// Keeps the theme in step with the appearance of macOS. The root view of every
+/// window needs a subscription, because macOS reports the change to each window.
+pub fn follow_appearance<T: 'static>(window: &mut Window, cx: &mut Context<T>) -> Subscription {
+    cx.observe_window_appearance(window, |_, window, cx| {
+        let theme = Theme::for_appearance(window.appearance());
+        if *cx.theme() != theme {
+            cx.set_global(theme);
+            // Every window uses the theme, and cached views do not observe it.
+            cx.refresh_windows();
+        }
+    })
 }
 
 /// Gives every digit the same width, so changing values do not shift.

@@ -12,7 +12,7 @@ use crate::{
     monitor::Monitor,
     resource::Resource,
     settings::Settings,
-    theme::{ActiveTheme as _, Theme},
+    theme::{ActiveTheme as _, follow_appearance},
     ui::{
         components::window_root,
         crosshair::Crosshair,
@@ -56,11 +56,7 @@ impl Workspace {
         let subscriptions = [
             cx.observe(&monitor, |this, _, cx| this.update_menus(cx)),
             cx.observe(&process_table, |this, _, cx| this.update_menus(cx)),
-            cx.observe_window_appearance(window, |_, window, cx| {
-                cx.set_global(Theme::for_appearance(window.appearance()));
-                // Every window uses the theme, and cached views do not observe it.
-                cx.refresh_windows();
-            }),
+            follow_appearance(window, cx),
         ];
         let mut workspace = Self {
             title_bar: cx.new(|cx| TitleBar::new(monitor.clone(), cx)),
