@@ -4,7 +4,11 @@ use gpui::{
     Action, App, ClickEvent, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, Window, actions,
 };
 
-use crate::{monitor::Monitor, process_list::Column, ui::text_input};
+use crate::{
+    monitor::Monitor,
+    process_list::Column,
+    ui::{information, text_input},
+};
 
 /// The key context of every window.
 pub const WINDOW_CONTEXT: &str = "EagleEye";
@@ -17,6 +21,8 @@ actions!(
     [
         /// Shows the version of the app.
         About,
+        /// Shows the window with facts about the hardware and macOS.
+        SystemInformation,
         /// Closes the app.
         Quit,
         /// Hides all windows of the app.
@@ -104,6 +110,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-h", Hide, None),
         KeyBinding::new("alt-cmd-h", HideOthers, None),
+        KeyBinding::new("cmd-i", SystemInformation, None),
         KeyBinding::new("cmd-,", ToggleSettings, window),
         KeyBinding::new("cmd-w", CloseWindow, window),
         KeyBinding::new("cmd-m", Minimize, window),
@@ -134,6 +141,9 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("tab", FocusNextControl, window),
         KeyBinding::new("shift-tab", FocusPreviousControl, window),
     ]);
+    // The window with the facts uses some of these keys for scrolling, so its
+    // key bindings come later.
+    information::init(cx);
 }
 
 /// Returns a click handler that runs `action`. Buttons, menus, and keys
@@ -184,6 +194,8 @@ impl MenuState {
         vec![
             Menu::new("Eagle Eye").items([
                 MenuItem::action("About Eagle Eye", About),
+                MenuItem::separator(),
+                MenuItem::action("System Information", SystemInformation),
                 MenuItem::separator(),
                 MenuItem::action("Settings…", ToggleSettings),
                 MenuItem::separator(),
