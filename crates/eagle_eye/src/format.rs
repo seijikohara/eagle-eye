@@ -16,6 +16,23 @@ pub fn memory(bytes: u64) -> String {
     scaled(bytes as f64, BINARY_STEP)
 }
 
+/// Formats the size of a memory component, such as "32 GB" or "192 KB". These
+/// sizes are whole numbers.
+pub fn memory_component(bytes: u64) -> String {
+    let step = BINARY_STEP as u64;
+    let mut value = bytes;
+    let mut unit = 0;
+    while value >= step && value.is_multiple_of(step) && unit < UNITS.len() - 1 {
+        value /= step;
+        unit += 1;
+    }
+    if value < step {
+        format!("{value} {}", UNITS[unit])
+    } else {
+        memory(bytes)
+    }
+}
+
 /// Formats a storage size. Like Finder, 1 KB is 1,000 bytes.
 pub fn storage(bytes: u64) -> String {
     scaled(bytes as f64, DECIMAL_STEP)
@@ -57,6 +74,11 @@ pub fn watts(watts: f32) -> String {
 /// Formats a temperature in degrees Celsius.
 pub fn celsius(celsius: f32) -> String {
     format!("{celsius:.0} °C")
+}
+
+/// Formats a frequency in hertz with up to two decimals.
+pub fn hertz(hertz: f64) -> String {
+    format!("{} Hz", (hertz * 100.0).round() / 100.0)
 }
 
 /// Formats the local time of day with seconds.
@@ -145,6 +167,15 @@ mod tests {
     }
 
     #[test]
+    fn a_memory_component_has_no_decimals() {
+        assert_eq!(memory_component(34_359_738_368), "32 GB");
+        assert_eq!(memory_component(196_608), "192 KB");
+        assert_eq!(memory_component(512), "512 B");
+        // A size that is not a whole number keeps three digits.
+        assert_eq!(memory_component(1_610_612_736), "1.50 GB");
+    }
+
+    #[test]
     fn shows_the_two_largest_units() {
         assert_eq!(duration(Duration::from_secs(42)), "42 s");
         assert_eq!(duration(Duration::from_secs(125)), "2 min 5 s");
@@ -158,6 +189,12 @@ mod tests {
         assert_eq!(count(999.0), "999");
         assert_eq!(count(7_890.2), "7,890");
         assert_eq!(count(1_234_567.0), "1,234,567");
+    }
+
+    #[test]
+    fn a_frequency_has_decimals_only_if_necessary() {
+        assert_eq!(hertz(120.0), "120 Hz");
+        assert_eq!(hertz(59.940_06), "59.94 Hz");
     }
 
     #[test]
