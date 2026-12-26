@@ -21,7 +21,7 @@ If the build fails with `xcrun: error: invalid active developer path`, run `xcod
 ## Measure the performance
 
 A change must not make the monitor a load for the Mac.
-To measure the preparation of the frames on your Mac, run this command:
+To measure the preparation of the frames for a Mac with about 450 processes, run this command before and after your change:
 
 ```sh
 cargo run --release --example frame_cost --features fixtures
