@@ -17,15 +17,36 @@ pub const SAMPLES: usize = BARS * SAMPLES_PER_BAR;
 pub type Trend = [f32; BARS];
 
 /// The use of one process in each of the latest samples as a share of the chart
-/// height, oldest first.
-pub type RecentUse = [f32; SAMPLES];
+/// height, oldest first. `None` if the sample does not contain the process.
+///
+/// A past sample contains only the busiest processes. A missing process can
+/// therefore have used the resource, so its use is not zero.
+pub type RecentUse = [Option<f32>; SAMPLES];
 
 /// The latest samples of one process. Sample `n` is at index `n % SAMPLES`.
 #[derive(Clone, Debug)]
 struct Track {
     values: [[f32; SAMPLES]; Column::MEASUREMENTS.len()],
+    /// The samples that contain the process, with one bit for each index.
+    present: u64,
     /// The number of samples when the process was last present.
     last_seen: usize,
+}
+
+const _: () = assert!(SAMPLES <= u64::BITS as usize);
+
+impl Track {
+    fn new() -> Self {
+        Self {
+            values: [[0.; SAMPLES]; Column::MEASUREMENTS.len()],
+            present: 0,
+            last_seen: 0,
+        }
+    }
+
+    fn contains(&self, index: usize) -> bool {
+        self.present & (1 << index) != 0
+    }
 }
 
 /// The latest [`SAMPLES`] samples of all processes.
@@ -64,13 +85,12 @@ impl Trends {
         let index = self.count % SAMPLES;
         self.count += 1;
         for process in &snapshot.processes {
-            let track = self.tracks.entry(process.identity.id).or_insert_with(|| {
-                Box::new(Track {
-                    values: [[0.; SAMPLES]; Column::MEASUREMENTS.len()],
-                    last_seen: 0,
-                })
-            });
+            let track = self
+                .tracks
+                .entry(process.identity.id)
+                .or_insert_with(|| Box::new(Track::new()));
             track.last_seen = self.count;
+            track.present |= 1 << index;
             for (values, column) in track.values.iter_mut().zip(Column::MEASUREMENTS) {
                 values[index] = column.value(process).unwrap_or(0.) as f32;
             }
@@ -123,12 +143,14 @@ impl Trends {
     /// result is `None` if no sample contains the process, and for a column
     /// that does not measure resource use.
     pub fn recent_use(&self, id: ProcessId, column: Column) -> Option<RecentUse> {
-        let values = &self.tracks.get(&id)?.values[position(column)?];
-        let mut recent = [0.; SAMPLES];
+        let track = self.tracks.get(&id)?;
+        let mut values = track.values[position(column)?];
+        self.scale(&mut values, column);
+        let mut recent = [None; SAMPLES];
         for sample in self.count.saturating_sub(SAMPLES)..self.count {
-            recent[sample + SAMPLES - self.count] = values[sample % SAMPLES];
+            let index = sample % SAMPLES;
+            recent[sample + SAMPLES - self.count] = track.contains(index).then_some(values[index]);
         }
-        self.scale(&mut recent, column);
         Some(recent)
     }
 
@@ -312,14 +334,24 @@ mod tests {
         let mut trends = Trends::default();
         let id = record(&mut trends, [20., 40., 80.]);
         let recent = trends.recent_use(id, Column::Cpu).unwrap();
-        assert_eq!(recent[SAMPLES - 3..], [0.25, 0.5, 1.]);
-        assert_eq!(recent[..SAMPLES - 3], [0.; SAMPLES - 3]);
+        assert_eq!(recent[SAMPLES - 3..], [0.25, 0.5, 1.].map(Some));
+        assert_eq!(recent[..SAMPLES - 3], [None; SAMPLES - 3]);
 
         record(&mut trends, [80.; SAMPLES - 1]);
         record(&mut trends, [40.]);
         let recent = trends.recent_use(id, Column::Cpu).unwrap();
-        assert_eq!(recent[SAMPLES - 1], 0.5);
-        assert_eq!(recent[..SAMPLES - 1], [1.; SAMPLES - 1]);
+        assert_eq!(recent[SAMPLES - 1], Some(0.5));
+        assert_eq!(recent[..SAMPLES - 1], [Some(1.); SAMPLES - 1]);
+    }
+
+    #[test]
+    fn the_recent_use_tells_a_missing_sample_from_no_use() {
+        let process = |cpu| fixtures::process(500, 1, "worker", Some(cpu));
+        let samples = [vec![process(40.)], Vec::new(), vec![process(0.)]].map(sample);
+        let trends = Trends::from_samples(&samples);
+        let id = process(0.).identity.id;
+        let cpu = trends.recent_use(id, Column::Cpu).unwrap();
+        assert_eq!(cpu[SAMPLES - 3..], [Some(1.), None, Some(0.)]);
     }
 
     #[test]
