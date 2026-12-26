@@ -479,13 +479,13 @@ impl ProcessTable {
             }))
     }
 
-    fn cell(&self, column: Column, row: &Row, cx: &App) -> Cell {
+    pub(super) fn cell(&self, column: Column, row: &Row, cx: &App) -> Cell {
         let theme = cx.theme();
         let is_sorted = self.options.sort.column == column;
         let color = match column.value(&row.process) {
             _ if column == Column::Name => theme.text,
             None if column.is_measurement() => theme.text_faint,
-            Some(0.) => theme.text_faint,
+            Some(value) if value < column.smallest_shown_value() => theme.text_faint,
             Some(_) if is_sorted => theme.text,
             _ => theme.text_muted,
         };
