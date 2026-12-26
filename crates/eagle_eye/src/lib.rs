@@ -14,6 +14,7 @@ pub mod assets;
 pub mod facts;
 pub mod format;
 pub mod history;
+pub mod information;
 pub mod monitor;
 pub mod process_list;
 pub mod resource;

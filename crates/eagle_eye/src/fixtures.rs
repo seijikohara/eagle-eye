@@ -10,13 +10,17 @@ use std::{
 };
 
 use eagle_eye_metrics::{
-    Battery, CoreCluster, CpuLoad, CpuSample, DiskSample, GpuSample, HostInfo, Interface,
-    MemoryPressure, MemorySample, NetworkSample, PowerSample, ProcessId, ProcessIdentity,
-    ProcessSample, ProcessState, ProcessTraffic, ProcessUsage, Snapshot, ThermalPressure, Volume,
+    Battery, CoreCluster, CoreGroup, CpuLoad, CpuSample, DiskSample, Drive, GpuSample, HostInfo,
+    Interface, InterfaceInfo, InterfaceKind, MemoryPressure, MemorySample, NetworkSample,
+    PowerSample, ProcessId, ProcessIdentity, ProcessSample, ProcessState, ProcessTraffic,
+    ProcessUsage, Snapshot, SystemConfiguration, ThermalPressure, Volume,
 };
+
+use crate::information::{Display, Graphics, Locale, Readings, Software};
 
 const GIB: u64 = 1 << 30;
 const MIB: u64 = 1 << 20;
+const KIB: u64 = 1 << 10;
 const PERFORMANCE_CORES: usize = 6;
 const EFFICIENCY_CORES: usize = 4;
 
@@ -136,6 +140,91 @@ pub fn host() -> HostInfo {
     }
 }
 
+/// Returns the facts about the imaginary Mac for the System Information window.
+pub fn readings() -> Readings {
+    Readings {
+        taken_at: UNIX_EPOCH + START,
+        configuration: SystemConfiguration {
+            host: host(),
+            model_name: Some("MacBook Pro (14-inch, 2023)".to_owned()),
+            memory_type: Some("LPDDR5".to_owned()),
+            core_groups: vec![
+                CoreGroup {
+                    name: "Performance".to_owned(),
+                    cores: PERFORMANCE_CORES,
+                    l1_instruction_cache: Some(192 * KIB),
+                    l1_data_cache: Some(128 * KIB),
+                    l2_cache: Some(16 * MIB),
+                    l2_cache_count: Some(2),
+                },
+                CoreGroup {
+                    name: "Efficiency".to_owned(),
+                    cores: EFFICIENCY_CORES,
+                    l1_instruction_cache: Some(128 * KIB),
+                    l1_data_cache: Some(64 * KIB),
+                    l2_cache: Some(4 * MIB),
+                    l2_cache_count: Some(1),
+                },
+            ],
+            neural_engine_cores: Some(16),
+            drives: vec![
+                drive("APPLE SSD AP0512Z", "Apple Fabric", true, Some(500)),
+                drive("Card Reader", "Secure Digital", true, None),
+                drive("Portable SSD", "USB", false, Some(2_000)),
+            ],
+            volumes: volumes(),
+            interfaces: vec![
+                interface_info("en1", "Thunderbolt 1", InterfaceKind::Ethernet, false),
+                interface_info("en2", "Thunderbolt 2", InterfaceKind::Ethernet, false),
+                interface_info("en3", "Thunderbolt 3", InterfaceKind::Ethernet, false),
+                interface_info("en0", "Wi-Fi", InterfaceKind::WiFi, true),
+                interface_info("en7", "USB Ethernet", InterfaceKind::Ethernet, true),
+                interface_info(
+                    "bridge0",
+                    "Thunderbolt Bridge",
+                    InterfaceKind::Bridge,
+                    false,
+                ),
+            ],
+            battery: Some(battery()),
+            kernel_version: Some("25.6.0".to_owned()),
+            page_size: Some(16 * KIB),
+        },
+        displays: vec![
+            Display {
+                name: "Built-in Retina Display".to_owned(),
+                is_built_in: true,
+                resolution: Some((1_512, 982)),
+                refresh_rate: Some(120.0),
+                native_resolution: Some((3_024, 1_964)),
+                diagonal: Some(14.1),
+            },
+            Display {
+                name: "Studio Display".to_owned(),
+                is_built_in: false,
+                resolution: Some((2_560, 1_440)),
+                refresh_rate: Some(60.0),
+                native_resolution: Some((5_120, 2_880)),
+                diagonal: Some(27.0),
+            },
+        ],
+        graphics: Graphics {
+            metal_version: Some(4),
+            family: Some(8),
+        },
+        software: Software {
+            version: "Version 26.7 (Build 25G77)".to_owned(),
+            is_low_power_mode_on: false,
+            has_rosetta: true,
+        },
+        locale: Locale {
+            language: Some("English (United States)".to_owned()),
+            region: Some("United States".to_owned()),
+            time_zone: Some("America/Los_Angeles".to_owned()),
+        },
+    }
+}
+
 /// Returns the sample that the imaginary Mac takes `seconds` after the start.
 pub fn snapshot(seconds: u64) -> Snapshot {
     let time = seconds as f32;
@@ -192,10 +281,7 @@ pub fn snapshot(seconds: u64) -> Snapshot {
             written_total: 1_736 * GIB,
             read_operations: read / 17_000.0,
             write_operations: write / 9_000.0,
-            volumes: vec![
-                volume("Macintosh HD", "/", 494, 186),
-                volume("Archive", "/Volumes/Archive", 2_000, 742),
-            ],
+            volumes: volumes(),
         },
         power: PowerSample {
             cpu: Some(1.2 + 24.0 * load),
@@ -205,17 +291,7 @@ pub fn snapshot(seconds: u64) -> Snapshot {
             system: Some(9.5 + 27.0 * load + 11.0 * gpu),
             chip_celsius: Some(46.0 + 30.0 * load),
             thermal_pressure: Some(ThermalPressure::Nominal),
-            battery: Some(Battery {
-                charge: 0.77,
-                is_charging: false,
-                is_plugged_in: false,
-                time_remaining: Some(Duration::from_secs(4 * 3_600 + 12 * 60)),
-                health: Some(0.91),
-                full_capacity_mah: Some(5_528),
-                design_capacity_mah: Some(6_075),
-                cycle_count: Some(128),
-                adapter_watts: None,
-            }),
+            battery: Some(battery()),
         },
         processes: processes(load, gpu, receive, send, seconds),
     }
@@ -379,6 +455,52 @@ fn interface(
         received_total: received_gib * GIB + 200 * MIB,
         sent_total: received_gib * GIB / 3 + 90 * MIB,
     }
+}
+
+fn interface_info(
+    name: &str,
+    display_name: &str,
+    kind: InterfaceKind,
+    is_active: bool,
+) -> InterfaceInfo {
+    InterfaceInfo {
+        name: name.into(),
+        display_name: display_name.into(),
+        kind,
+        is_active: Some(is_active),
+    }
+}
+
+fn battery() -> Battery {
+    Battery {
+        charge: 0.77,
+        is_charging: false,
+        is_plugged_in: false,
+        time_remaining: Some(Duration::from_secs(4 * 3_600 + 12 * 60)),
+        health: Some(0.91),
+        full_capacity_mah: Some(5_528),
+        design_capacity_mah: Some(6_075),
+        cycle_count: Some(128),
+        adapter_watts: None,
+    }
+}
+
+fn drive(name: &str, connection: &str, is_internal: bool, capacity_gb: Option<u64>) -> Drive {
+    Drive {
+        name: Some(name.to_owned()),
+        medium: Some("Solid State".to_owned()),
+        connection: Some(connection.to_owned()),
+        is_internal: Some(is_internal),
+        is_removable: Some(false),
+        capacity: capacity_gb.map(|capacity| capacity * 1_000_000_000),
+    }
+}
+
+fn volumes() -> Vec<Volume> {
+    vec![
+        volume("Macintosh HD", "/", 494, 186),
+        volume("Archive", "/Volumes/Archive", 2_000, 742),
+    ]
 }
 
 fn volume(name: &str, mount_point: &str, total_gb: u64, available_gb: u64) -> Volume {
