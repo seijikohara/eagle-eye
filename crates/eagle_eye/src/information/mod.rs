@@ -119,13 +119,15 @@ impl Information {
             title: configuration
                 .model_name
                 .clone()
-                .unwrap_or_else(|| host.model.clone()),
-            summary: format!(
-                "{}, {} memory, macOS {}",
-                host.chip,
-                format::memory_component(host.memory),
-                with_system_name(&host.os_version, &host.os_version)
-            ),
+                .or_else(|| known(&host.model))
+                .unwrap_or_else(|| "Mac".to_owned()),
+            summary: join([
+                known(&host.chip),
+                memory(host).map(|memory| format!("{memory} memory")),
+                known(&host.os_version)
+                    .map(|version| format!("macOS {}", with_system_name(&version, &version))),
+            ])
+            .unwrap_or_default(),
             columns: columns.map(|mut sections| {
                 sections
                     .retain(|section| section.groups.iter().any(|group| !group.facts.is_empty()));
@@ -197,24 +199,32 @@ fn join(parts: impl IntoIterator<Item = Option<String>>) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(", "))
 }
 
+/// Returns a text about the host if macOS provides it.
+fn known(text: &str) -> Option<String> {
+    (text != HostInfo::UNKNOWN).then(|| text.to_owned())
+}
+
+fn memory(host: &HostInfo) -> Option<String> {
+    (host.memory > 0).then(|| format::memory_component(host.memory))
+}
+
 fn mac(configuration: &SystemConfiguration) -> impl Iterator<Item = Fact> {
     let host = &configuration.host;
-    let memory = format::memory_component(host.memory);
-    let memory = match &configuration.memory_type {
+    let memory = memory(host).map(|memory| match &configuration.memory_type {
         Some(kind) => format!("{memory} {kind}"),
         None => memory,
-    };
+    });
+    let neural_engine = configuration
+        .neural_engine_cores
+        .map(|cores| format!("{cores} cores"));
     [
-        Fact::new("Model identifier", &host.model),
-        Fact::new("Chip", &host.chip),
-        Fact::new("Memory", memory),
+        ("Model identifier", known(&host.model)),
+        ("Chip", known(&host.chip)),
+        ("Memory", memory),
+        ("Neural Engine", neural_engine),
     ]
     .into_iter()
-    .chain(
-        configuration
-            .neural_engine_cores
-            .map(|cores| Fact::new("Neural Engine", format!("{cores} cores"))),
-    )
+    .filter_map(|(label, value)| Some(Fact::new(label, value?)))
 }
 
 fn core_group(group: &CoreGroup) -> Fact {
@@ -468,6 +478,8 @@ mod tests {
     fn section(title: &str, readings: &Readings) -> Vec<String> {
         let text = Information::new(readings).to_string();
         text.split("\n\n")
+            // The first part is the title of the window.
+            .skip(1)
             .map(|section| section.lines().map(str::to_owned))
             .find_map(|mut lines| (lines.next()? == title).then(|| lines.collect()))
             .unwrap_or_default()
@@ -581,10 +593,39 @@ Thunderbolt 3: Not connected, Ethernet
     }
 
     #[test]
+    fn an_unknown_fact_about_the_host_has_no_row() {
+        let mut readings = fixtures::readings();
+        readings.configuration.model_name = None;
+        let host = &mut readings.configuration.host;
+        HostInfo::UNKNOWN.clone_into(&mut host.model);
+        host.memory = 0;
+        let information = Information::new(&readings);
+        assert_eq!(information.title, "Mac");
+        assert_eq!(information.summary, "Apple M2 Pro, macOS Tahoe 26.7");
+        assert_eq!(
+            section("Mac", &readings),
+            ["Chip: Apple M2 Pro", "Neural Engine: 16 cores"]
+        );
+
+        let host = &mut readings.configuration.host;
+        HostInfo::UNKNOWN.clone_into(&mut host.chip);
+        HostInfo::UNKNOWN.clone_into(&mut host.os_version);
+        host.memory = 32 << 30;
+        assert_eq!(Information::new(&readings).summary, "32 GB memory");
+        assert_eq!(
+            section("Mac", &readings),
+            ["Memory: 32 GB LPDDR5", "Neural Engine: 16 cores"]
+        );
+        assert_eq!(
+            section("macOS", &readings)[0],
+            "Version: 26.7 (Build 25G77)"
+        );
+    }
+
+    #[test]
     fn only_a_known_version_of_macos_has_a_name() {
         assert_eq!(with_system_name("15.6.1", "15.6.1"), "Sequoia 15.6.1");
         assert_eq!(with_system_name("99.0", "99.0"), "99.0");
-        assert_eq!(with_system_name("Unknown", "Unknown"), "Unknown");
     }
 
     #[test]

@@ -15,6 +15,8 @@ use crate::{
 const NEURAL_ENGINE_CLASS: &std::ffi::CStr = c"H11ANEIn";
 
 /// Facts about the Mac that do not change while it runs.
+///
+/// A text that macOS does not provide is [`HostInfo::UNKNOWN`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HostInfo {
     /// The processor name, such as "Apple M2 Pro".
@@ -23,7 +25,7 @@ pub struct HostInfo {
     pub model: String,
     /// The macOS version, such as `26.7`.
     pub os_version: String,
-    /// Installed physical memory, in bytes.
+    /// Installed physical memory, in bytes. 0 if macOS does not provide it.
     pub memory: u64,
     /// Processor core groups, fastest first.
     pub clusters: Vec<CoreCluster>,
@@ -34,8 +36,11 @@ pub struct HostInfo {
 }
 
 impl HostInfo {
+    /// Stands for a text that macOS does not provide.
+    pub const UNKNOWN: &str = "Unknown";
+
     pub(crate) fn read(clusters: Vec<CoreCluster>) -> Self {
-        let text = |name| sysctl::read_string(name).unwrap_or_else(|| "Unknown".to_owned());
+        let text = |name| sysctl::read_string(name).unwrap_or_else(|| Self::UNKNOWN.to_owned());
         Self {
             chip: text(c"machdep.cpu.brand_string"),
             model: text(c"hw.model"),
