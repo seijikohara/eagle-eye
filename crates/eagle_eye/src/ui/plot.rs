@@ -56,6 +56,11 @@ const MAX_LANE_POINTS: usize = 240;
 /// changes are too small to see is therefore level.
 const POSITION_STEP: Pixels = px(0.125);
 
+/// The smallest distance between two labeled lines, which is 1.5 times the
+/// height of a label. The outer labels lie inside the chart, so two labels are
+/// closer to each other than their lines.
+const MIN_VALUE_LABEL_DISTANCE: Pixels = px(21.);
+
 /// The parts of a plot.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlotAreas {
@@ -226,13 +231,61 @@ struct LaneGroup {
     lanes: Vec<Vec<(Range<Millis>, u8)>>,
 }
 
+/// The values between the lower edge and the upper edge of a chart.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ValueRange {
+    top: f32,
+    bottom: f32,
+}
+
+impl ValueRange {
+    /// Returns the range that contains all values of `segments`.
+    fn new(style: ChartStyle, scale: Scale, segments: &[Segment]) -> Self {
+        let points = segments.iter().flatten();
+        match style {
+            ChartStyle::Stacked => {
+                let peak = points.map(ChartPoint::total).fold(0., f32::max);
+                Self {
+                    top: scale.upper_bound(peak),
+                    bottom: 0.,
+                }
+            }
+            ChartStyle::Mirrored => {
+                let peaks = points.fold([0_f32; 2], |[above, below], point| {
+                    [above.max(point.values[0]), below.max(point.values[1])]
+                });
+                let [above, below] = scale.mirrored_bounds(peaks);
+                Self {
+                    top: above,
+                    bottom: -below,
+                }
+            }
+        }
+    }
+
+    /// Returns the value between the outer labels.
+    fn middle(self, style: ChartStyle) -> f32 {
+        match style {
+            ChartStyle::Stacked => (self.top + self.bottom) / 2.,
+            ChartStyle::Mirrored => 0.,
+        }
+    }
+
+    /// Returns the place of `value` in `chart`. Equal differences have the same
+    /// length above and below zero.
+    fn y(self, value: f32, chart: Bounds<Pixels>) -> Pixels {
+        let share = (self.top - value) / (self.top - self.bottom);
+        chart.top() + chart.size.height * share.clamp(0., 1.)
+    }
+}
+
 /// Everything that a chart shows, detached from the model.
 struct Drawing {
     range: TimeRange,
     style: ChartStyle,
     line_shape: LineShape,
     scale: Scale,
-    upper_bound: f32,
+    values: ValueRange,
     segments: Vec<Segment>,
     colors: Vec<Hsla>,
     lane_groups: Vec<LaneGroup>,
@@ -254,14 +307,6 @@ impl Drawing {
             window,
             bucket(MAX_POINTS),
         );
-        let peak = segments
-            .iter()
-            .flatten()
-            .map(|point| match style {
-                ChartStyle::Stacked => point.total(),
-                ChartStyle::Mirrored => point.values.into_iter().fold(0., f32::max),
-            })
-            .fold(0., f32::max);
         let lane_groups = lane_clusters(resource, monitor)
             .iter()
             .map(|cluster| LaneGroup {
@@ -281,7 +326,7 @@ impl Drawing {
             style,
             line_shape: monitor.settings().lines,
             scale: resource.scale(),
-            upper_bound: resource.scale().upper_bound(peak),
+            values: ValueRange::new(style, resource.scale(), &segments),
             segments,
             colors: parts.iter().map(|part| theme.series(part.series)).collect(),
             lane_groups,
@@ -313,15 +358,18 @@ impl Drawing {
 
     fn paint_grid(&self, areas: &PlotAreas, window: &mut Window) {
         let chart = areas.chart;
-        let labels = match self.style {
-            ChartStyle::Stacked => [self.upper_bound, self.upper_bound / 2., 0.],
-            ChartStyle::Mirrored => [self.upper_bound, 0., self.upper_bound],
-        };
-        for (index, value) in labels.into_iter().enumerate() {
-            let y = chart.top() + chart.size.height * (index as f32 / 2.);
+        let middle = self.values.middle(self.style);
+        let middle_y = self.values.y(middle, chart);
+        let middle_distance = (middle_y - chart.top()).min(chart.bottom() - middle_y);
+        let has_middle_label = middle_distance >= MIN_VALUE_LABEL_DISTANCE;
+        for (index, value) in [self.values.top, middle, self.values.bottom]
+            .into_iter()
+            .enumerate()
+        {
+            let y = self.values.y(value, chart);
             let line = Bounds::new(point(chart.left(), y), size(chart.size.width, px(1.)));
             window.paint_quad(fill(line, self.theme.grid));
-            if !areas.has_values {
+            if !areas.has_values || (index == 1 && !has_middle_label) {
                 continue;
             }
             // The outer labels stay inside the chart to avoid the neighbors.
@@ -331,7 +379,8 @@ impl Drawing {
                 _ => y - LABEL_LINE_HEIGHT,
             };
             self.paint_label(
-                self.scale.label(value).into(),
+                // The direction shows the sign.
+                self.scale.label(value.abs()).into(),
                 point(chart.right() + px(8.), label_y),
                 TextAlign::Left,
                 window,
@@ -347,13 +396,10 @@ impl Drawing {
         window: &mut Window,
     ) {
         let chart = areas.chart;
-        let y = |value: f32| {
-            chart.bottom() - chart.size.height * (value / self.upper_bound).clamp(0., 1.)
-        };
         let boundary = |parts: usize| {
             outline(segment.iter().map(|sample| {
                 let sum: f32 = sample.values[..parts].iter().sum();
-                point(areas.x(time, sample.time), y(sum))
+                point(areas.x(time, sample.time), self.values.y(sum, chart))
             }))
         };
         // The lower parts come last. An upper part without a value lies on the
@@ -374,12 +420,10 @@ impl Drawing {
         window: &mut Window,
     ) {
         let chart = areas.chart;
-        let baseline = chart.center().y;
-        let half = chart.size.height / 2.;
-        let line = |offset: &dyn Fn(&ChartPoint) -> f32| {
+        let line = |value: &dyn Fn(&ChartPoint) -> f32| {
             outline(segment.iter().map(|sample| {
-                let share = (offset(sample) / self.upper_bound).clamp(-1., 1.);
-                point(areas.x(time, sample.time), baseline - half * share)
+                let y = self.values.y(value(sample), chart);
+                point(areas.x(time, sample.time), y)
             }))
         };
         let middle = line(&|_| 0.);
@@ -711,6 +755,20 @@ mod tests {
             sample(3, 1.),
         ];
         assert_eq!(runs(&segment), [(0..2, 12), (2..3, 24)]);
+    }
+
+    #[test]
+    fn a_unit_has_the_same_length_in_both_directions() {
+        let mut peak = sample(0, 9e6);
+        peak.values[1] = 2e6;
+        let values = ValueRange::new(ChartStyle::Mirrored, Scale::Rate, &[vec![peak]]);
+        let chart = Bounds::new(point(px(0.), px(50.)), size(px(100.), px(125.)));
+        let baseline = values.y(0., chart);
+        assert_eq!(baseline, px(150.));
+        assert_eq!(baseline - values.y(1e6, chart), px(10.));
+        assert_eq!(values.y(-1e6, chart) - baseline, px(10.));
+        assert_eq!(values.y(20e6, chart), chart.top());
+        assert_eq!(values.y(-20e6, chart), chart.bottom());
     }
 
     #[test]

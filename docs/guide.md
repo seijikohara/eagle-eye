@@ -17,8 +17,8 @@ Each resource has a panel with its current value, its history, and its most impo
 | GPU | Load | Renderer and tiler load, GPU memory, power |
 | Energy | Power of the CPU, GPU, and Neural Engine | Power of the whole Mac, chip temperature, battery |
 | Memory | App, wired, and compressed memory | Memory pressure, cached files, swap |
-| Network | Received and sent data | The busiest interfaces, totals since startup |
-| Disk | Read and written data | Free space of each volume, operations |
+| Network | Received data above the line, sent data below it | The busiest interfaces, totals since startup |
+| Disk | Read data above the line, written data below it | Free space of each volume, operations |
 
 The last line names the process that uses the resource most.
 A small panel shows fewer readings.
