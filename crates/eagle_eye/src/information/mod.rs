@@ -110,7 +110,19 @@ impl Information {
             ],
             vec![
                 Section::new("macOS", system(readings)),
-                Section::new("Storage", storage(configuration)),
+                Section {
+                    title: "Storage",
+                    groups: vec![
+                        Group {
+                            name: Some("Drives".to_owned()),
+                            facts: configuration.drives.iter().filter_map(drive).collect(),
+                        },
+                        Group {
+                            name: Some("Volumes".to_owned()),
+                            facts: configuration.volumes.iter().map(volume).collect(),
+                        },
+                    ],
+                },
                 Section::new("Battery", configuration.battery.iter().flat_map(battery)),
                 Section::new("Network", network(&configuration.interfaces)),
             ],
@@ -129,8 +141,10 @@ impl Information {
             ])
             .unwrap_or_default(),
             columns: columns.map(|mut sections| {
-                sections
-                    .retain(|section| section.groups.iter().any(|group| !group.facts.is_empty()));
+                for section in &mut sections {
+                    section.groups.retain(|group| !group.facts.is_empty());
+                }
+                sections.retain(|section| !section.groups.is_empty());
                 sections
             }),
         }
@@ -143,11 +157,16 @@ impl fmt::Display for Information {
         for section in self.columns.iter().flatten() {
             writeln!(formatter, "\n{}", section.title)?;
             for group in &section.groups {
-                if let Some(name) = &group.name {
-                    writeln!(formatter, "{name}")?;
-                }
+                // The indentation shows where the group ends.
+                let indentation = match &group.name {
+                    Some(name) => {
+                        writeln!(formatter, "{name}:")?;
+                        "  "
+                    }
+                    None => "",
+                };
                 for fact in &group.facts {
-                    writeln!(formatter, "{fact}")?;
+                    writeln!(formatter, "{indentation}{fact}")?;
                 }
             }
         }
@@ -235,9 +254,10 @@ fn core_group(group: &CoreGroup) -> Fact {
         (Some(cache), Some(count)) => Some(format!("{count} × {} L2 cache", size(cache))),
         _ => None,
     };
+    // Each core has a cache for instructions and another one for data.
     let first_level = match (group.l1_instruction_cache, group.l1_data_cache) {
         (Some(instructions), Some(data)) => Some(format!(
-            "L1 {} instructions + {} data per core",
+            "{} + {} L1 cache per core",
             size(instructions),
             size(data)
         )),
@@ -268,12 +288,15 @@ fn graphics(host: &HostInfo, graphics: Graphics) -> impl Iterator<Item = Fact> {
 
 fn display(display: &Display) -> Group {
     let dimensions = |(width, height)| format!("{width} × {height}");
-    let kind = if display.is_built_in {
-        "Built-in"
-    } else {
-        "External"
+    let size = match (display.diagonal, display.is_built_in) {
+        (Some(inches), is_built_in) => {
+            let place = if is_built_in { "built-in" } else { "external" };
+            Fact::new("Size", format!("{inches:.1} inches")).detail([Some(place.to_owned())])
+        }
+        (None, true) => Fact::new("Type", "Built-in"),
+        (None, false) => Fact::new("Type", "External"),
     };
-    let size = display.diagonal.map(|inches| format!("{inches:.1} inches"));
+    // This resolution is in points. System Settings also calls it "Looks like".
     let resolution = display.resolution.map(|resolution| {
         let resolution = dimensions(resolution);
         match display.refresh_rate {
@@ -284,11 +307,14 @@ fn display(display: &Display) -> Group {
     Group {
         name: Some(display.name.clone()),
         facts: [
-            resolution.map(|resolution| Fact::new("Resolution", resolution)),
-            display
-                .native_resolution
-                .map(|native| Fact::new("Native resolution", dimensions(native))),
-            join([Some(kind.to_owned()), size]).map(|kind| Fact::new("Type", kind)),
+            resolution.map(|resolution| Fact::new("Looks like", resolution)),
+            display.native_resolution.map(|native| {
+                Fact::new(
+                    "Native resolution",
+                    format!("{} pixels", dimensions(native)),
+                )
+            }),
+            Some(size),
         ]
         .into_iter()
         .flatten()
@@ -325,7 +351,7 @@ fn system(readings: &Readings) -> Vec<Fact> {
             "Page size",
             configuration.page_size.map(format::memory_component),
         ),
-        optional("Started", started.map(format::date_time)),
+        optional("Started", started.map(format::full_date_time)),
         optional("Uptime", uptime.map(format::duration)),
         Some(Fact::new(
             "Rosetta",
@@ -357,14 +383,6 @@ fn with_system_name(version: &str, text: &str) -> String {
     }
 }
 
-fn storage(configuration: &SystemConfiguration) -> impl Iterator<Item = Fact> {
-    configuration
-        .drives
-        .iter()
-        .filter_map(drive)
-        .chain(configuration.volumes.iter().map(volume))
-}
-
 /// Returns `None` for a drive without a medium, such as an empty card reader.
 fn drive(drive: &Drive) -> Option<Fact> {
     let place = match drive.is_internal {
@@ -372,10 +390,15 @@ fn drive(drive: &Drive) -> Option<Fact> {
         Some(false) => Some("external"),
         None => None,
     };
+    let medium = drive.medium.as_deref().map(|medium| match medium {
+        "Solid State" => "solid state",
+        "Rotational" => "rotational",
+        other => other,
+    });
     let removable = (drive.is_removable == Some(true)).then_some("removable");
     let name = drive.name.as_deref().unwrap_or("Drive");
     Some(Fact::new(name, format::storage(drive.capacity?)).detail([
-        drive.medium.clone(),
+        medium.map(str::to_owned),
         drive.connection.clone(),
         place.map(str::to_owned),
         removable.map(str::to_owned),
@@ -503,7 +526,7 @@ mod tests {
     #[test]
     fn the_text_contains_every_fact() {
         let readings = fixtures::readings();
-        let started = format::date_time(readings.configuration.host.started_at.unwrap());
+        let started = format::full_date_time(readings.configuration.host.started_at.unwrap());
         let expected = format!(
             "\
 MacBook Pro (14-inch, 2023)
@@ -516,8 +539,8 @@ Memory: 32 GB LPDDR5
 Neural Engine: 16 cores
 
 Processor
-Performance: 6 cores, 2 × 16 MB L2 cache, L1 192 KB instructions + 128 KB data per core
-Efficiency: 4 cores, 4 MB L2 cache, L1 128 KB instructions + 64 KB data per core
+Performance: 6 cores, 2 × 16 MB L2 cache, 192 KB + 128 KB L1 cache per core
+Efficiency: 4 cores, 4 MB L2 cache, 128 KB + 64 KB L1 cache per core
 
 Graphics
 GPU: 16 cores
@@ -525,14 +548,14 @@ Metal: Version 4
 GPU family: Apple 8
 
 Displays
-Built-in Retina Display
-Resolution: 1512 × 982 at 120 Hz
-Native resolution: 3024 × 1964
-Type: Built-in, 14.1 inches
-Studio Display
-Resolution: 2560 × 1440 at 60 Hz
-Native resolution: 5120 × 2880
-Type: External, 27.0 inches
+Built-in Retina Display:
+  Looks like: 1512 × 982 at 120 Hz
+  Native resolution: 3024 × 1964 pixels
+  Size: 14.1 inches, built-in
+Studio Display:
+  Looks like: 2560 × 1440 at 60 Hz
+  Native resolution: 5120 × 2880 pixels
+  Size: 27.0 inches, external
 
 macOS
 Version: Tahoe 26.7 (Build 25G77)
@@ -548,10 +571,12 @@ Region: United States
 Time zone: America/Los_Angeles
 
 Storage
-APPLE SSD AP0512Z: 500 GB, Solid State, Apple Fabric, internal
-Portable SSD: 2.00 TB, Solid State, USB, external
-Macintosh HD: 186 GB left of 494 GB, APFS
-Archive: 742 GB left of 2.00 TB, APFS
+Drives:
+  APPLE SSD AP0512Z: 500 GB, solid state, Apple Fabric, internal
+  Portable SSD: 2.00 TB, solid state, USB, external
+Volumes:
+  Macintosh HD: 186 GB left of 494 GB, APFS
+  Archive: 742 GB left of 2.00 TB, APFS
 
 Battery
 Full capacity: 5,528 mAh, designed for 6,075 mAh
@@ -583,6 +608,10 @@ Inactive Ethernet: Thunderbolt 1, Thunderbolt 2, Thunderbolt 3
         configuration.kernel_version = None;
         configuration.page_size = None;
         configuration.battery = None;
+        // A drive without a medium has no row.
+        configuration
+            .drives
+            .retain(|drive| drive.capacity.is_none());
         configuration.host.gpu_cores = None;
         configuration.host.started_at = None;
         configuration.core_groups[0].l1_data_cache = None;
@@ -600,8 +629,9 @@ Inactive Ethernet: Thunderbolt 1, Thunderbolt 2, Thunderbolt 3
         assert_eq!(section("Processor", &readings)[0], "Performance: 6 cores");
         assert_eq!(
             section("Displays", &readings)[1..],
-            ["Resolution: 1512 × 982", "Type: Built-in"]
+            ["  Looks like: 1512 × 982", "  Type: Built-in"]
         );
+        assert_eq!(section("Storage", &readings)[0], "Volumes:");
         assert_eq!(section("macOS", &readings).len(), 4);
     }
 
