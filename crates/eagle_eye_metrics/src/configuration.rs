@@ -1,7 +1,7 @@
 //! The hardware and the system software of the Mac.
 
 use crate::{
-    cpu::CpuCollector,
+    cpu::{self, CoreGroup, CpuCollector},
     host::{self, HostInfo},
     memory,
 };
@@ -18,6 +18,8 @@ pub struct SystemConfiguration {
     pub model_name: Option<String>,
     /// The type of the RAM, such as "LPDDR5".
     pub memory_type: Option<String>,
+    /// The types of processor cores, fastest first.
+    pub core_groups: Vec<CoreGroup>,
     /// Number of Neural Engine cores.
     pub neural_engine_cores: Option<u32>,
     /// The version of the kernel, such as `25.6.0`.
@@ -34,6 +36,7 @@ impl SystemConfiguration {
             host: HostInfo::read(clusters),
             model_name: host::model_name(),
             memory_type: memory::memory_type(),
+            core_groups: cpu::core_groups(),
             neural_engine_cores: host::neural_engine_cores(),
             kernel_version: host::kernel_version(),
             page_size: memory::page_size(),
@@ -57,6 +60,26 @@ mod tests {
                 .is_some_and(|version| version.starts_with(|first: char| first.is_ascii_digit()))
         );
         assert!(configuration.page_size.is_some_and(u64::is_power_of_two));
+        let sizes = 4_096..=1 << 30;
+        for group in &configuration.core_groups {
+            assert!(!group.name.is_empty());
+            assert!((1..=configuration.host.core_count()).contains(&group.cores));
+            assert!(
+                [
+                    group.l1_instruction_cache,
+                    group.l1_data_cache,
+                    group.l2_cache
+                ]
+                .iter()
+                .flatten()
+                .all(|size| sizes.contains(size))
+            );
+            assert!(
+                group
+                    .l2_cache_count
+                    .is_none_or(|count| (1..=group.cores).contains(&count))
+            );
+        }
         // A virtual machine does not provide these facts.
         assert!(configuration.model_name.is_none_or(|name| !name.is_empty()));
         assert!(
