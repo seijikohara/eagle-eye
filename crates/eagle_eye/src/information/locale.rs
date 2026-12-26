@@ -1,6 +1,6 @@
 //! The language settings of the user.
 
-use jiff::tz::TimeZone;
+use jiff::tz::{TimeZone, reset_system_time_zone_cache};
 use objc2_core_foundation::{
     CFArray, CFLocale, CFRetained, CFString, kCFLocaleCountryCode, kCFLocaleIdentifier,
 };
@@ -23,6 +23,9 @@ pub struct Locale {
 pub fn read() -> Locale {
     let names = CFLocale::new(None, Some(&CFString::from_static_str(APP_LOCALE)));
     let names = names.as_deref();
+    // Jiff keeps the time zone for some minutes, but the user can change it
+    // while the window is open.
+    reset_system_time_zone_cache();
     Locale {
         language: names.and_then(language),
         region: names.and_then(region),
