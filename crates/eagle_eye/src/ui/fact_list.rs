@@ -82,14 +82,18 @@ impl FactList {
             color,
         };
         let mut area = bounds;
-        for fact in self.facts {
-            area.size.height = fact_height(&fact);
-            painter.paint_fact(fact, area, window);
-            area.origin.y += area.size.height + GAP;
-        }
-        if let Some(leader) = self.leader {
-            painter.paint_leader(leader, area, window);
-        }
+        // Only the bars overlap, and GPUI draws the shapes of one kind in their
+        // order. The readings can therefore share one layer.
+        window.paint_layer(|window| {
+            for fact in self.facts {
+                area.size.height = fact_height(&fact);
+                painter.paint_fact(fact, area, window);
+                area.origin.y += area.size.height + GAP;
+            }
+            if let Some(leader) = self.leader {
+                painter.paint_leader(leader, area, window);
+            }
+        });
     }
 }
 
@@ -109,10 +113,10 @@ impl Painter {
         let center = top + LINE_HEIGHT / 2.;
         let value = self.values.shape(fact.value, window);
         let value_left = right - value.width();
-        value.paint(value_left, center, theme.text, window);
+        value.paint_in_layer(value_left, center, theme.text, window);
         let width = value_left - VALUE_GAP - left;
         let label = self.text.shape_within(width, fact.label, window);
-        label.paint(left, center, theme.text_muted, window);
+        label.paint_in_layer(left, center, theme.text_muted, window);
         top += LINE_HEIGHT;
 
         if let Some(level) = fact.level {
@@ -133,7 +137,7 @@ impl Painter {
         if let Some(detail) = fact.detail {
             let format = self.text.clone().size(DETAIL_SIZE);
             let detail = format.shape_within(area.size.width, detail, window);
-            detail.paint(left, top + DETAIL_HEIGHT / 2., theme.text_faint, window);
+            detail.paint_in_layer(left, top + DETAIL_HEIGHT / 2., theme.text_faint, window);
         }
     }
 
@@ -154,7 +158,7 @@ impl Painter {
                 let label = labels.shape(format!("{:.0}", load * 100.), window);
                 let left = left + (width - label.width()) / 2.;
                 let center = bottom + CORE_LABEL_HEIGHT / 2.;
-                label.paint(left, center, self.theme.text_faint, window);
+                label.paint_in_layer(left, center, self.theme.text_faint, window);
             }
         }
     }
@@ -163,14 +167,14 @@ impl Painter {
         let theme = &self.theme;
         let center = area.top() + LINE_HEIGHT / 2.;
         let title = self.values.shape("Top", window);
-        title.paint(area.left(), center, theme.text_faint, window);
+        title.paint_in_layer(area.left(), center, theme.text_faint, window);
         let value = self.values.shape(leader.value, window);
         let value_left = area.right() - value.width();
-        value.paint(value_left, center, theme.text, window);
+        value.paint_in_layer(value_left, center, theme.text, window);
         let left = area.left() + title.width() + LEADER_GAP;
         let width = value_left - LEADER_GAP - left;
         let name = self.values.shape_within(width, leader.name, window);
-        name.paint(left, center, theme.text_muted, window);
+        name.paint_in_layer(left, center, theme.text_muted, window);
     }
 }
 
