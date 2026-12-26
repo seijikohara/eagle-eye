@@ -42,6 +42,9 @@ const ALERT_MARK_WIDTH: Pixels = px(20.);
 
 /// A narrower panel shows its legend below the header.
 const MIN_WIDTH_FOR_HEADER_LEGEND: Pixels = px(512.);
+/// A lower chart is only a thick line. It needs the space more than the legend
+/// below the header.
+const MIN_CHART_HEIGHT: Pixels = px(16.);
 /// A narrower panel shows its readings below the chart.
 const MIN_WIDTH_FOR_COLUMNS: Pixels = px(480.);
 /// The smallest ratio of the width to the height of a chart beside the
@@ -124,6 +127,13 @@ fn fits_readings_beside_chart(size: Size<Pixels>, resource: Resource) -> bool {
 /// Returns the height below the header of a panel.
 fn body_height(size: Size<Pixels>) -> Pixels {
     size.height - VERTICAL_PADDING * 2. - HEADER_HEIGHT - HEADER_GAP
+}
+
+/// Returns the height for the chart below a legend row, or `None` if the row
+/// would take too much of `body_height`.
+fn chart_height_below_legend(body_height: Pixels, legend_height: Pixels) -> Option<Pixels> {
+    let height = body_height - legend_height - HEADER_GAP;
+    (height >= MIN_CHART_HEIGHT).then_some(height)
 }
 
 /// Returns the width of the name and the current value in the header, with the
@@ -341,8 +351,8 @@ impl Render for Readings {
         if let Some(legend) = self.legend(legend_width, window, cx) {
             if arrangement.has_header_legend {
                 header = header.child(legend.render(theme));
-            } else {
-                chart_height -= legend.height() + HEADER_GAP;
+            } else if let Some(height) = chart_height_below_legend(body_height, legend.height()) {
+                chart_height = height;
                 legend_row = Some(legend.render(theme));
             }
         }
@@ -473,6 +483,15 @@ mod tests {
     fn a_tiny_panel_shows_only_the_chart() {
         let arrangement = PanelArrangement::new(size(px(170.), px(150.)), Resource::Energy);
         assert_eq!(arrangement.readings, ReadingsPlace::Hidden);
+    }
+
+    #[test]
+    fn a_low_panel_prefers_the_chart_to_the_legend() {
+        assert_eq!(
+            chart_height_below_legend(px(55.), px(31.)),
+            Some(MIN_CHART_HEIGHT)
+        );
+        assert_eq!(chart_height_below_legend(px(54.), px(31.)), None);
     }
 
     #[test]
