@@ -182,7 +182,7 @@ impl RowContent {
                     }
                     let line = recent_values.get(cell.text, |text| values.shape(text, window));
                     let left = right - VALUE_PADDING - line.width();
-                    line.paint(left, center, cell.color, window);
+                    line.paint_in_layer(left, center, cell.color, window);
                     continue;
                 }
                 let (format, left) = if placement.column == Column::Name {
@@ -198,7 +198,7 @@ impl RowContent {
                 // The indentation of a deep process tree can fill the column.
                 if left < right {
                     let line = format.shape_within(right - left, cell.text, window);
-                    line.paint(left, center, cell.color, window);
+                    line.paint_in_layer(left, center, cell.color, window);
                 }
             }
         });
