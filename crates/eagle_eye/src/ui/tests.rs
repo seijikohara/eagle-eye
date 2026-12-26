@@ -3,17 +3,17 @@
 use std::time::Duration;
 
 use gpui::{
-    AppContext as _, Entity, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
-    MouseExitEvent, MouseUpEvent, Pixels, Point, TestAppContext, VisualTestContext, point, px,
+    AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
+    KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseExitEvent, MouseUpEvent,
+    Pixels, Point, Render, TestAppContext, VisualTestContext, Window, WindowHandle, point, px,
     size,
 };
 
 use super::{
     Workspace,
-    components::PANEL_PADDING,
+    components::{PANEL_PADDING, VERSION, window_root},
     layout::{Arrangement, Divider, Layout, TITLE_BAR_HEIGHT},
     title_bar::Popover,
-    workspace::VERSION,
 };
 use crate::{
     actions, fixtures,
@@ -22,7 +22,7 @@ use crate::{
     process_list::Column,
     resource::{Resource, TimeRange},
     settings::{ChartMotion, Settings, UpdateInterval},
-    theme::Theme,
+    theme::{ActiveTheme as _, Theme},
     window_frame::{MIN_SIZE, PREFERRED_SIZE},
 };
 
@@ -554,4 +554,46 @@ fn the_about_command_shows_the_version(cx: &mut TestAppContext) {
     cx.dispatch_action(actions::About);
     let (title, _) = cx.pending_prompt().unwrap();
     assert_eq!(title, format!("Eagle Eye {VERSION}"));
+}
+
+/// A window without the views of the main window.
+struct OtherWindow {
+    focus_handle: FocusHandle,
+}
+
+impl OtherWindow {
+    fn open(cx: &mut TestAppContext) -> WindowHandle<Self> {
+        let window = cx.add_window(|window, cx| {
+            let focus_handle = cx.focus_handle();
+            focus_handle.focus(window, cx);
+            Self { focus_handle }
+        });
+        cx.run_until_parked();
+        window
+    }
+}
+
+impl Render for OtherWindow {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        window_root(cx.theme()).track_focus(&self.focus_handle)
+    }
+}
+
+#[gpui::test]
+fn every_window_has_the_window_commands(cx: &mut TestAppContext) {
+    open(cx);
+    let other = OtherWindow::open(cx);
+    other
+        .update(cx, |_, window, cx| {
+            assert!(window.is_action_available(&actions::About, cx));
+            assert!(window.is_action_available(&actions::CloseWindow, cx));
+            assert!(window.is_action_available(&actions::Minimize, cx));
+            assert!(window.is_action_available(&actions::Zoom, cx));
+            assert!(!window.is_action_available(&actions::SortBy(Column::Cpu), cx));
+        })
+        .unwrap();
+
+    cx.simulate_keystrokes(other.into(), "cmd-w");
+    assert_eq!(cx.windows().len(), 1);
+    assert!(cx.windows()[0].downcast::<Workspace>().is_some());
 }

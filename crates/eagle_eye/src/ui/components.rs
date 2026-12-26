@@ -1,15 +1,28 @@
 //! Stateless building blocks that several views use.
 
 use gpui::{
-    AnyView, App, ClickEvent, Div, ElementId, Hsla, MouseButton, Pixels, Role, SharedString,
-    Stateful, Toggled, Window, canvas, div, prelude::*, px, svg,
+    AnyView, App, ClickEvent, Div, ElementId, Hsla, MouseButton, Pixels, PromptButton, PromptLevel,
+    Role, SharedString, Stateful, Toggled, Window, canvas, div, prelude::*, px, relative, svg,
 };
 
 use crate::{
+    actions::{
+        About, CloseWindow, FocusNextControl, FocusPreviousControl, Minimize, WINDOW_CONTEXT, Zoom,
+    },
     assets::Icon,
     theme::{ActiveTheme as _, NUMERAL_FONT, Theme, tabular_digits},
     ui::text::TextFormat,
 };
+
+/// The version of the app. `script/bundle` passes the version of a published
+/// build to the compiler.
+pub const VERSION: &str = match option_env!("EAGLE_EYE_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
+/// Identifies the build. `script/bundle` passes the value to the compiler.
+const BUILD: Option<&str> = option_env!("EAGLE_EYE_BUILD");
 
 /// The height of buttons and text fields.
 pub const CONTROL_HEIGHT: Pixels = px(24.);
@@ -22,6 +35,34 @@ pub const PANEL_PADDING: Pixels = px(16.);
 pub const BUTTON_CONTEXT: &str = "Button";
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// Creates the root element of a window, with the commands and the text style
+/// that every window has.
+///
+/// The commands work only if this element or an element inside it has the
+/// keyboard focus.
+pub fn window_root(theme: &Theme) -> Div {
+    div()
+        .key_context(WINDOW_CONTEXT)
+        .on_action(|_: &About, window, cx| show_version(window, cx))
+        .on_action(|_: &CloseWindow, window, _| window.remove_window())
+        .on_action(|_: &Minimize, window, _| window.minimize_window())
+        .on_action(|_: &Zoom, window, _| window.zoom_window())
+        .on_action(|_: &FocusNextControl, window, cx| window.focus_next(cx))
+        .on_action(|_: &FocusPreviousControl, window, cx| window.focus_prev(cx))
+        .size_full()
+        .bg(theme.panel)
+        .text_color(theme.text)
+        .text_size(px(12.5))
+        .line_height(relative(1.35))
+}
+
+fn show_version(window: &mut Window, cx: &mut App) {
+    let title = format!("Eagle Eye {VERSION}");
+    let answers = [PromptButton::ok("OK")];
+    // The dialog has a single button, so the answer carries no information.
+    drop(window.prompt(PromptLevel::Info, &title, BUILD, &answers, cx));
+}
 
 /// Draws an icon in one color.
 pub fn icon(icon: Icon, color: Hsla) -> impl IntoElement {

@@ -1,10 +1,10 @@
-//! The window layout and the commands of the window.
+//! The layout and the commands of the main window.
 
 use eagle_eye_metrics::Termination;
 use gpui::{
     App, ClickEvent, Context, CursorStyle, DragMoveEvent, Edges, EmptyView, Entity, FocusHandle,
-    Focusable, IntoElement, Pixels, PromptButton, PromptLevel, Render, StyleRefinement,
-    Subscription, Window, div, prelude::*, px, relative,
+    Focusable, IntoElement, Pixels, Render, StyleRefinement, Subscription, Window, div, prelude::*,
+    px,
 };
 
 use crate::{
@@ -14,6 +14,7 @@ use crate::{
     settings::Settings,
     theme::{ActiveTheme as _, Theme},
     ui::{
+        components::window_root,
         crosshair::Crosshair,
         layout::{Arrangement, COLUMN, Divider, Layout, TITLE_BAR_HEIGHT},
         panel::Panel,
@@ -24,20 +25,10 @@ use crate::{
     window_frame::WindowFrame,
 };
 
-/// The version of the app. `script/bundle` passes the version of a published
-/// build to the compiler.
-pub(super) const VERSION: &str = match option_env!("EAGLE_EYE_VERSION") {
-    Some(version) => version,
-    None => env!("CARGO_PKG_VERSION"),
-};
-
-/// Identifies the build. `script/bundle` passes the value to the compiler.
-const BUILD: Option<&str> = option_env!("EAGLE_EYE_BUILD");
-
 /// The distance from a border at which the pointer can grab it.
 const DIVIDER_MARGIN: Pixels = px(4.);
 
-/// The root view of the window.
+/// The root view of the main window.
 #[derive(Debug)]
 pub struct Workspace {
     pub(super) monitor: Entity<Monitor>,
@@ -221,13 +212,6 @@ fn reset_window(window: &Window, cx: &App) {
     }
 }
 
-fn show_version(window: &mut Window, cx: &mut App) {
-    let title = format!("Eagle Eye {VERSION}");
-    let answers = [PromptButton::ok("OK")];
-    // The dialog has a single button, so the answer carries no information.
-    drop(window.prompt(PromptLevel::Info, &title, BUILD, &answers, cx));
-}
-
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let settings = self.monitor.read(cx).settings();
@@ -250,8 +234,7 @@ impl Render for Workspace {
             .filter(|&divider| divider != Divider::Details || has_details)
             .map(|divider| self.render_divider(divider, layout, cx))
             .collect::<Vec<_>>();
-        div()
-            .key_context(WINDOW_CONTEXT)
+        window_root(theme)
             .on_action(cx.listener(|this, &SortBy(column): &SortBy, _, cx| {
                 this.process_table
                     .update(cx, |table, cx| table.sort_by(column, cx));
@@ -338,21 +321,10 @@ impl Render for Workspace {
                 this.end_process(Termination::Force, window, cx);
             }))
             .on_action(cx.listener(Self::cancel))
-            .on_action(|_: &About, window, cx| show_version(window, cx))
-            .on_action(|_: &CloseWindow, window, _| window.remove_window())
-            .on_action(|_: &Minimize, window, _| window.minimize_window())
-            .on_action(|_: &Zoom, window, _| window.zoom_window())
             .on_action(|_: &ResetWindow, window, cx| reset_window(window, cx))
-            .on_action(|_: &FocusNextControl, window, cx| window.focus_next(cx))
-            .on_action(|_: &FocusPreviousControl, window, cx| window.focus_prev(cx))
             .relative()
-            .size_full()
             .flex()
             .flex_col()
-            .bg(theme.panel)
-            .text_color(theme.text)
-            .text_size(px(12.5))
-            .line_height(relative(1.35))
             .child(
                 div()
                     .flex_none()
