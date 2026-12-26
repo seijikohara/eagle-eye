@@ -19,6 +19,7 @@ use eagle_eye::{
     assets::Assets,
     fixtures,
     monitor::Monitor,
+    process_list::Column,
     settings::{LineShape, Settings},
     theme::Theme,
     ui::Workspace,
@@ -74,7 +75,7 @@ fn main() -> Result<()> {
         },
         Scene {
             actions: vec![
-                Box::new(actions::SortByMemory),
+                Box::new(actions::SortBy(Column::Memory)),
                 Box::new(actions::ToggleTree),
                 Box::new(actions::SelectNext),
                 Box::new(actions::SelectNext),

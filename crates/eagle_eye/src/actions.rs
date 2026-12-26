@@ -35,18 +35,6 @@ actions!(
         ResetWindow,
         /// Opens the website of the project.
         OpenWebsite,
-        /// Sorts the processes by CPU use.
-        SortByCpu,
-        /// Sorts the processes by memory use.
-        SortByMemory,
-        /// Sorts the processes by GPU use.
-        SortByGpu,
-        /// Sorts the processes by network traffic.
-        SortByNetwork,
-        /// Sorts the processes by disk use.
-        SortByDisk,
-        /// Sorts the processes by power use.
-        SortByPower,
         /// Pauses the window, or returns to live data.
         TogglePause,
         /// Returns to live data.
@@ -92,6 +80,11 @@ actions!(
     ]
 );
 
+/// Sorts the processes by a column.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Action)]
+#[action(namespace = eagle_eye, no_json)]
+pub struct SortBy(pub Column);
+
 /// Registers the commands that work without a window.
 pub fn init(cx: &mut App) {
     text_input::init(cx);
@@ -114,12 +107,12 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-,", ToggleSettings, window),
         KeyBinding::new("cmd-w", CloseWindow, window),
         KeyBinding::new("cmd-m", Minimize, window),
-        KeyBinding::new("cmd-1", SortByCpu, window),
-        KeyBinding::new("cmd-2", SortByMemory, window),
-        KeyBinding::new("cmd-3", SortByGpu, window),
-        KeyBinding::new("cmd-4", SortByNetwork, window),
-        KeyBinding::new("cmd-5", SortByDisk, window),
-        KeyBinding::new("cmd-6", SortByPower, window),
+        KeyBinding::new("cmd-1", SortBy(Column::Cpu), window),
+        KeyBinding::new("cmd-2", SortBy(Column::Memory), window),
+        KeyBinding::new("cmd-3", SortBy(Column::Gpu), window),
+        KeyBinding::new("cmd-4", SortBy(Column::Network), window),
+        KeyBinding::new("cmd-5", SortBy(Column::Disk), window),
+        KeyBinding::new("cmd-6", SortBy(Column::Power), window),
         KeyBinding::new("space", TogglePause, outside_controls),
         KeyBinding::new("cmd-l", ReturnToLive, window),
         KeyBinding::new("left", StepBack, outside_text),
@@ -149,20 +142,6 @@ pub fn dispatch(
     action: impl Action + Clone,
 ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
     move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx)
-}
-
-/// Returns the command that sorts the processes by `column`, or `None` for a
-/// column that does not measure resource use.
-pub fn sort_by(column: Column) -> Option<Box<dyn Action>> {
-    match column {
-        Column::Cpu => Some(Box::new(SortByCpu)),
-        Column::Memory => Some(Box::new(SortByMemory)),
-        Column::Gpu => Some(Box::new(SortByGpu)),
-        Column::Network => Some(Box::new(SortByNetwork)),
-        Column::Disk => Some(Box::new(SortByDisk)),
-        Column::Power => Some(Box::new(SortByPower)),
-        Column::Name | Column::Pid | Column::User | Column::Path => None,
-    }
 }
 
 /// The state that determines the check marks in the menus.
@@ -195,15 +174,7 @@ impl MenuState {
                 Column::Gpu => "GPU",
                 _ => column.label(),
             };
-            let item = match column {
-                Column::Cpu => MenuItem::action(name, SortByCpu),
-                Column::Memory => MenuItem::action(name, SortByMemory),
-                Column::Gpu => MenuItem::action(name, SortByGpu),
-                Column::Network => MenuItem::action(name, SortByNetwork),
-                Column::Disk => MenuItem::action(name, SortByDisk),
-                _ => MenuItem::action(name, SortByPower),
-            };
-            item.checked(column == self.sort)
+            MenuItem::action(name, SortBy(column)).checked(column == self.sort)
         };
         let view = [
             MenuItem::action("Pause", TogglePause).checked(self.is_paused),

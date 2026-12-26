@@ -2,12 +2,12 @@
 
 use eagle_eye_metrics::Snapshot;
 use gpui::{
-    AnyElement, App, Bounds, Context, Entity, FontWeight, IntoElement, Pixels, Render, Role,
-    SharedString, StyleRefinement, Subscription, Window, canvas, div, prelude::*, px,
+    App, Bounds, Context, Entity, FontWeight, IntoElement, Pixels, Render, Role, SharedString,
+    StyleRefinement, Subscription, Window, canvas, div, prelude::*, px,
 };
 
 use crate::{
-    actions,
+    actions::{self, SortBy},
     alerts::Severity,
     assets::Icon,
     facts::facts,
@@ -110,25 +110,19 @@ impl Readings {
 
     /// Shows the name of the resource. A click sorts the processes by their
     /// use of the resource.
-    fn render_name(&self, severity: Option<Severity>, cx: &Context<Self>) -> AnyElement {
+    fn render_name(&self, severity: Option<Severity>, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let name = self.resource.label();
         let mark = severity.map(|severity| icon(Icon::Warning, theme.severity(severity)));
-        let base = |element: gpui::Div| {
-            element
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap_1p5()
-                .font_weight(FontWeight::SEMIBOLD)
-        };
         let column = Column::for_resource(self.resource);
-        let Some(action) = actions::sort_by(column) else {
-            return base(div()).child(name).children(mark).into_any_element();
-        };
         let hint: SharedString = format!("Sort the processes by {}", column.label()).into();
         let hover = theme.hover;
-        base(div())
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_1p5()
+            .font_weight(FontWeight::SEMIBOLD)
             .child(
                 control(name, Role::Button, hint.clone(), theme)
                     .ml(px(-5.))
@@ -139,13 +133,10 @@ impl Readings {
                         let hint = hint.clone();
                         cx.new(|_| Tooltip(hint)).into()
                     })
-                    .on_click(move |_, window, cx| {
-                        window.dispatch_action(action.boxed_clone(), cx);
-                    })
+                    .on_click(actions::dispatch(SortBy(column)))
                     .child(name),
             )
             .children(mark)
-            .into_any_element()
     }
 
     /// Returns the value and the color of each part of the chart.
