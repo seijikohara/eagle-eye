@@ -145,7 +145,7 @@ impl EnergyReport {
             let subscription = owned((functions.create_subscription)(
                 ptr::null(),
                 &requested,
-                &mut subscribed,
+                &raw mut subscribed,
                 0,
                 ptr::null(),
             ))?;

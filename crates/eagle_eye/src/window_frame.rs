@@ -35,6 +35,7 @@ pub fn default_size(display: Size<Pixels>) -> Size<Pixels> {
 /// [`Self::restore`], [`Self::show`], and [`Self::reset`] make AppKit call GPUI
 /// immediately. Use them only while GPUI does not update the app, for example
 /// in a spawned task.
+#[derive(Debug)]
 pub struct WindowFrame {
     window: Retained<NSWindow>,
     main_thread: MainThreadMarker,

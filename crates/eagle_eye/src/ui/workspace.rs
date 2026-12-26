@@ -39,6 +39,7 @@ const BUILD: Option<&str> = option_env!("EAGLE_EYE_BUILD");
 const DIVIDER_MARGIN: Pixels = px(4.);
 
 /// The root view of the window.
+#[derive(Debug)]
 pub struct Workspace {
     pub(super) monitor: Entity<Monitor>,
     pub(super) title_bar: Entity<TitleBar>,

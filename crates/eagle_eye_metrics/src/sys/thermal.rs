@@ -21,7 +21,7 @@ impl ThermalMonitor {
     pub(crate) fn new() -> Option<Self> {
         let mut token = 0;
         // SAFETY: The name is NUL-terminated, and `token` is writable.
-        let status = unsafe { notify_register_check(PRESSURE_LEVEL_NAME.as_ptr(), &mut token) };
+        let status = unsafe { notify_register_check(PRESSURE_LEVEL_NAME.as_ptr(), &raw mut token) };
         (status == 0).then_some(Self { token })
     }
 
@@ -29,7 +29,7 @@ impl ThermalMonitor {
     pub(crate) fn level(&self) -> Option<u64> {
         let mut level = 0;
         // SAFETY: The token is registered, and `level` is writable.
-        let status = unsafe { notify_get_state(self.token, &mut level) };
+        let status = unsafe { notify_get_state(self.token, &raw mut level) };
         (status == 0).then_some(level)
     }
 }

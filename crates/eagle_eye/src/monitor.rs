@@ -31,6 +31,7 @@ struct Pin {
 }
 
 /// Collects samples and holds the choices that affect the whole window.
+#[derive(Debug)]
 pub struct Monitor {
     host: Option<HostInfo>,
     history: History,

@@ -45,6 +45,7 @@ icons! {
 }
 
 /// Supplies the embedded files to GPUI.
+#[derive(Clone, Copy, Debug)]
 pub struct Assets;
 
 impl AssetSource for Assets {

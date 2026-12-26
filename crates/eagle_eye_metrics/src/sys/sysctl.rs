@@ -76,7 +76,7 @@ pub(crate) fn read<T: PlainData>(name: &CStr) -> Option<T> {
         libc::sysctlbyname(
             name.as_ptr(),
             value.as_mut_ptr().cast::<c_void>(),
-            &mut length,
+            &raw mut length,
             ptr::null_mut(),
             0,
         )
@@ -96,7 +96,7 @@ pub(crate) fn read_string(name: &CStr) -> Option<String> {
         libc::sysctlbyname(
             name.as_ptr(),
             ptr::null_mut(),
-            &mut length,
+            &raw mut length,
             ptr::null_mut(),
             0,
         )
@@ -111,7 +111,7 @@ pub(crate) fn read_string(name: &CStr) -> Option<String> {
         libc::sysctlbyname(
             name.as_ptr(),
             bytes.as_mut_ptr().cast::<c_void>(),
-            &mut length,
+            &raw mut length,
             ptr::null_mut(),
             0,
         )
@@ -137,7 +137,7 @@ pub(crate) fn read_list<'a>(mib: &mut [c_int], buffer: &'a mut Vec<u8>) -> io::R
                 mib.as_mut_ptr(),
                 mib.len() as u32,
                 ptr::null_mut(),
-                &mut required,
+                &raw mut required,
                 ptr::null_mut(),
                 0,
             )
