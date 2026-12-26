@@ -1,6 +1,6 @@
 //! Drawing of time-based charts.
 
-use std::{ops::Range, rc::Rc};
+use std::{ops::Range, rc::Rc, time::SystemTime};
 
 use eagle_eye_metrics::CoreCluster;
 use gpui::{
@@ -23,8 +23,6 @@ const LINE_WIDTH: Pixels = px(1.5);
 const LABEL_SIZE: Pixels = px(10.5);
 pub const LABEL_LINE_HEIGHT: Pixels = px(14.);
 
-/// The space for value labels on the right side of a chart.
-const VALUE_AXIS_WIDTH: Pixels = px(68.);
 /// A smaller plot has no value labels, because the chart needs the space.
 const MIN_WIDTH_WITH_VALUES: Pixels = px(220.);
 const MIN_HEIGHT_WITH_VALUES: Pixels = px(44.);
@@ -34,6 +32,8 @@ const TIME_AXIS_HEIGHT: Pixels = px(20.);
 const MIN_HEIGHT_WITH_TIMES: Pixels = px(100.);
 /// The smallest distance between two time labels.
 const MIN_TIME_LABEL_DISTANCE: Pixels = px(48.);
+/// The same distance for labels that contain seconds.
+const MIN_LONG_TIME_LABEL_DISTANCE: Pixels = px(64.);
 
 /// The share of the height that the core lanes take, if their height stays
 /// within the limits.
@@ -67,13 +67,14 @@ pub struct PlotAreas {
 }
 
 impl PlotAreas {
-    /// Divides `bounds` into a chart and the given lanes below it.
-    pub fn new(bounds: Bounds<Pixels>, lanes: LaneCount) -> Self {
+    /// Divides `bounds` into the chart of `resource` and the given lanes below
+    /// it.
+    pub fn new(bounds: Bounds<Pixels>, resource: Resource, lanes: LaneCount) -> Self {
         let has_values = bounds.size.width >= MIN_WIDTH_WITH_VALUES
             && bounds.size.height >= MIN_HEIGHT_WITH_VALUES;
         let has_times = bounds.size.height >= MIN_HEIGHT_WITH_TIMES;
         let space = |is_needed, space| if is_needed { space } else { px(0.) };
-        let width = (bounds.size.width - space(has_values, VALUE_AXIS_WIDTH)).max(px(1.));
+        let width = (bounds.size.width - space(has_values, value_axis_width(resource))).max(px(1.));
         let height = (bounds.size.height - space(has_times, TIME_AXIS_HEIGHT)).max(px(1.));
         let lanes_height = lanes.height(height);
         let chart = Bounds::new(bounds.origin, size(width, height - lanes_height));
@@ -122,6 +123,19 @@ impl LaneCount {
         let cores = self.cores as f32;
         let pitch = (plot_height * LANES_SHARE - gaps) / cores;
         (pitch.clamp(MIN_LANE_PITCH, MAX_LANE_PITCH) * cores + gaps).min(plot_height / 2.)
+    }
+}
+
+/// Returns the space for the value labels on the right side of a chart.
+///
+/// Charts below each other have the same width. The crosshair then marks a
+/// moment at the same place in each of them.
+pub fn value_axis_width(resource: Resource) -> Pixels {
+    match resource {
+        // The names of the core types are longer than the values.
+        Resource::Cpu => px(72.),
+        Resource::Gpu | Resource::Energy => px(48.),
+        Resource::Memory | Resource::Network | Resource::Disk => px(60.),
     }
 }
 
@@ -176,7 +190,11 @@ impl Plot {
 
     fn prepare(&mut self, bounds: Bounds<Pixels>, cx: &App) -> (PlotAreas, Rc<Drawing>) {
         let monitor = self.monitor.read(cx);
-        let areas = PlotAreas::new(bounds, LaneCount::new(self.resource, monitor));
+        let areas = PlotAreas::new(
+            bounds,
+            self.resource,
+            LaneCount::new(self.resource, monitor),
+        );
         let width = areas.chart.size.width;
         if self.width != width {
             self.width = width;
@@ -450,11 +468,11 @@ impl Drawing {
         let tick = self.range.tick().as_millis() as Millis;
         let distance =
             content.size.width * (tick as f32 / self.range.duration().as_millis() as f32);
-        let tick = tick * (MIN_TIME_LABEL_DISTANCE / distance).ceil().max(1.) as Millis;
-        let label: fn(std::time::SystemTime) -> String = match self.range {
-            TimeRange::OneMinute => format::clock,
-            _ => format::short_clock,
+        let (label, min_distance): (fn(SystemTime) -> String, _) = match self.range {
+            TimeRange::OneMinute => (format::clock, MIN_LONG_TIME_LABEL_DISTANCE),
+            _ => (format::short_clock, MIN_TIME_LABEL_DISTANCE),
         };
+        let tick = tick * (min_distance / distance).ceil().max(1.) as Millis;
         let first = visible.start.div_euclid(tick) + 1;
         for time in (first..).map(|index| index * tick) {
             if time > visible.end {
@@ -717,14 +735,14 @@ mod tests {
     #[test]
     fn reserves_space_for_core_lanes() {
         let bounds = Bounds::new(point(px(10.), px(20.)), size(px(600.), px(270.)));
-        let without = PlotAreas::new(bounds, LaneCount::default());
+        let without = PlotAreas::new(bounds, Resource::Cpu, LaneCount::default());
         assert_eq!(without.lanes.size.height, px(0.));
 
         let lanes = LaneCount {
             groups: 2,
             cores: 10,
         };
-        let with = PlotAreas::new(bounds, lanes);
+        let with = PlotAreas::new(bounds, Resource::Cpu, lanes);
         assert_eq!(with.lanes.size.height, px(10. * 10. + 2. * 7.));
         assert_eq!(with.content(), without.content());
     }
@@ -736,21 +754,21 @@ mod tests {
             groups: 2,
             cores: 32,
         };
-        let areas = PlotAreas::new(bounds, lanes);
+        let areas = PlotAreas::new(bounds, Resource::Cpu, lanes);
         assert!(areas.lanes.size.height <= areas.chart.size.height);
     }
 
     #[test]
     fn a_small_chart_uses_the_space_of_the_labels() {
         let bounds = Bounds::new(point(px(0.), px(0.)), size(px(150.), px(80.)));
-        let areas = PlotAreas::new(bounds, LaneCount::default());
+        let areas = PlotAreas::new(bounds, Resource::Cpu, LaneCount::default());
         assert_eq!(areas.content(), bounds);
     }
 
     #[test]
     fn places_times_inside_the_chart() {
-        let bounds = Bounds::new(point(px(100.), px(0.)), size(px(1_068.), px(200.)));
-        let areas = PlotAreas::new(bounds, LaneCount::default());
+        let bounds = Bounds::new(point(px(100.), px(0.)), size(px(1_072.), px(200.)));
+        let areas = PlotAreas::new(bounds, Resource::Cpu, LaneCount::default());
         let window = TimeWindow {
             start: 0,
             end: 10_000,
