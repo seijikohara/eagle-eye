@@ -96,6 +96,11 @@ impl Entry {
         Some(self.property(key)?.downcast_ref::<CFData>()?.to_vec())
     }
 
+    /// Returns a text of the device tree, which stores it as bytes.
+    pub(crate) fn device_tree_text(&self, key: &'static str) -> Option<String> {
+        parse_device_tree_text(&self.data(key)?)
+    }
+
     pub(crate) fn dictionary(&self, key: &'static str) -> Option<CFRetained<Properties>> {
         into_properties(self.property(key)?)
     }
@@ -214,6 +219,13 @@ fn into_properties(value: CFRetained<CFType>) -> Option<CFRetained<Properties>> 
     Some(unsafe { CFRetained::cast_unchecked::<Properties>(dictionary) })
 }
 
+/// Returns the text in front of the terminator, or `None` if it is empty or not
+/// a text.
+fn parse_device_tree_text(bytes: &[u8]) -> Option<String> {
+    let text = CStr::from_bytes_until_nul(bytes).ok()?.to_str().ok()?;
+    (!text.is_empty()).then(|| text.to_owned())
+}
+
 /// Copies `text` and its terminator into a fixed-size C buffer.
 fn copy_name(text: &CStr, buffer: &mut [u8]) -> Option<()> {
     let bytes = text.to_bytes_with_nul();
@@ -233,5 +245,14 @@ mod tests {
         assert_eq!(integer::<i64>(&properties, "value"), Some(-1));
         assert_eq!(integer::<u32>(&properties, "value"), None);
         assert_eq!(integer::<i64>(&properties, "missing"), None);
+    }
+
+    #[test]
+    fn reads_only_a_terminated_text_from_the_device_tree() {
+        let text = parse_device_tree_text;
+        assert_eq!(text(b"LPDDR5\0\0\0").as_deref(), Some("LPDDR5"));
+        assert_eq!(text(b"LPDDR5"), None);
+        assert_eq!(text(b"\0"), None);
+        assert_eq!(text(b"\xff\0"), None);
     }
 }

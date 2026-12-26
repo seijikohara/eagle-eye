@@ -8,6 +8,9 @@
 //! are averages since the previous call. A reading that the current Mac does
 //! not provide is `None`, so callers can tell "zero" from "unavailable".
 //!
+//! [`SystemConfiguration::read`] describes the hardware and the system software
+//! on demand.
+//!
 //! ```no_run
 //! use std::{thread, time::Duration};
 //!
@@ -22,6 +25,7 @@
 #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
 compile_error!("eagle_eye_metrics supports only Macs with Apple silicon");
 
+mod configuration;
 mod cpu;
 mod disk;
 mod gpu;
@@ -34,6 +38,7 @@ mod rate;
 mod sampler;
 mod sys;
 
+pub use configuration::SystemConfiguration;
 pub use cpu::{CoreCluster, CpuLoad, CpuSample};
 pub use disk::{DiskSample, Volume};
 pub use gpu::GpuSample;

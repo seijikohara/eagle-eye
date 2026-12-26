@@ -4,7 +4,7 @@ use std::mem::{self, MaybeUninit};
 
 use mach2::{kern_return::KERN_SUCCESS, mach_host::host_statistics64};
 
-use crate::sys::{self, sysctl};
+use crate::sys::{self, registry::Entry, sysctl};
 
 /// How much the kernel struggles to satisfy memory requests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -62,11 +62,9 @@ pub(crate) struct MemoryCollector {
 
 impl MemoryCollector {
     pub(crate) fn new() -> Self {
-        // SAFETY: `sysconf` has no preconditions.
-        let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
         Self {
             total: sysctl::read(c"hw.memsize").unwrap_or(0),
-            page_size: u64::try_from(page_size).unwrap_or(0),
+            page_size: page_size().unwrap_or(0),
         }
     }
 
@@ -91,6 +89,19 @@ impl MemoryCollector {
         }
         sample
     }
+}
+
+/// Returns the size of a memory page, in bytes.
+pub(crate) fn page_size() -> Option<u64> {
+    // SAFETY: `sysconf` has no preconditions.
+    u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).ok()
+}
+
+/// Returns the type of the RAM, such as "LPDDR5".
+///
+/// The entry also holds a hardware address. Never read all of its properties.
+pub(crate) fn memory_type() -> Option<String> {
+    Entry::at_path(c"IODeviceTree:/chosen")?.device_tree_text("dram-type")
 }
 
 fn pressure(level: i32) -> Option<MemoryPressure> {
