@@ -806,6 +806,35 @@ fn the_filter_stays_inside_a_narrow_table(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn every_chart_stays_readable_in_the_smallest_panels(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    let monitor = workspace.read_with(cx, |workspace, _| workspace.monitor.clone());
+    let smallest = Divider::ALL
+        .into_iter()
+        .fold(Arrangement::default(), |panels, divider| {
+            panels.with(divider, Some(0.))
+        });
+    monitor.update(cx, |monitor, cx| {
+        let settings = Settings {
+            panels: smallest,
+            ..Settings::default()
+        };
+        monitor.change_settings(settings, cx);
+    });
+    for size in [MIN_SIZE, PREFERRED_SIZE] {
+        cx.simulate_resize(size);
+        cx.run_until_parked();
+        for (index, resource) in Resource::ALL.into_iter().enumerate() {
+            let height = workspace.read_with(cx, |workspace, cx| {
+                let readings = &workspace.panels[index].read(cx).readings;
+                readings.read(cx).chart_space.size.height
+            });
+            assert!(height >= px(16.), "{resource:?} at {size:?}: {height}");
+        }
+    }
+}
+
+#[gpui::test]
 fn every_chart_is_wider_than_high(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx);
     for size in [
