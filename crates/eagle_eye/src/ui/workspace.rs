@@ -38,7 +38,7 @@ pub struct Workspace {
     pub(super) process_table: Entity<ProcessTable>,
     /// The charts only observe the scroller, so the window owns it.
     _scroller: Entity<Scroller>,
-    menu_state: Option<MenuState>,
+    pub(super) menu_state: Option<MenuState>,
     _subscriptions: [Subscription; 3],
 }
 

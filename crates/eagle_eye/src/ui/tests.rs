@@ -16,7 +16,8 @@ use super::{
     title_bar::Popover,
 };
 use crate::{
-    actions, fixtures,
+    actions::{self, MenuState},
+    fixtures,
     history::Millis,
     monitor::Monitor,
     process_list::Column,
@@ -88,6 +89,29 @@ fn number_keys_sort_the_processes(cx: &mut TestAppContext) {
     }
     cx.simulate_keystrokes("cmd-2");
     assert_eq!(names(&workspace, cx)[0], "Photos");
+}
+
+#[gpui::test]
+fn the_check_marks_of_the_menus_follow_the_window(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    let menu_state = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, _| workspace.menu_state)
+    };
+    let expected = |column, cx: &VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            Some(MenuState::new(workspace.monitor.read(cx), column))
+        })
+    };
+    let live = menu_state(cx);
+    assert_eq!(live, expected(Column::Cpu, cx));
+    cx.simulate_keystrokes("cmd-2");
+    let sorted = menu_state(cx);
+    assert_eq!(sorted, expected(Column::Memory, cx));
+    cx.simulate_keystrokes("space");
+    let paused = menu_state(cx);
+    assert_eq!(paused, expected(Column::Memory, cx));
+    assert!(live != sorted && sorted != paused);
 }
 
 #[gpui::test]
@@ -376,6 +400,18 @@ fn a_second_click_removes_the_selection(cx: &mut TestAppContext) {
     assert!(selected_pid(&workspace, cx).is_some());
     cx.simulate_click(row, Modifiers::default());
     assert_eq!(selected_pid(&workspace, cx), None);
+}
+
+#[gpui::test]
+fn the_details_have_a_chart_for_each_measurement(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    cx.simulate_keystrokes("down");
+    let columns: Vec<Column> = workspace.read_with(cx, |workspace, cx| {
+        let table = workspace.process_table.read(cx);
+        let recent_use = &table.inspector.read(cx).recent_use;
+        recent_use.iter().map(|&(column, _)| column).collect()
+    });
+    assert_eq!(columns, Column::MEASUREMENTS);
 }
 
 #[gpui::test]
