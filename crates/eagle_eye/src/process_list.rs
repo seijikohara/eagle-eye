@@ -367,6 +367,7 @@ impl<'a> Tree<'a> {
                 (Some(total), Some(child)) => Some(ProcessUsage {
                     cpu_percent: total.cpu_percent + child.cpu_percent,
                     memory: total.memory + child.memory,
+                    neural_engine_memory: total.neural_engine_memory + child.neural_engine_memory,
                     disk_read_rate: total.disk_read_rate + child.disk_read_rate,
                     disk_write_rate: total.disk_write_rate + child.disk_write_rate,
                     watts: total.watts + child.watts,

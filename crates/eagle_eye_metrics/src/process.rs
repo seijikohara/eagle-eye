@@ -119,6 +119,12 @@ pub struct ProcessUsage {
     pub cpu_percent: f32,
     /// Physical memory footprint in bytes, as Activity Monitor shows it.
     pub memory: u64,
+    /// Memory in bytes that the process holds for the Neural Engine. Zero if
+    /// it holds none, and on versions before macOS 15, which do not report it.
+    ///
+    /// The value does not show activity, because the memory can stay allocated
+    /// while the process is idle. [`Self::memory`] can include it or not.
+    pub neural_engine_memory: u64,
     /// Bytes read from storage per second.
     pub disk_read_rate: f64,
     /// Bytes written to storage per second.
@@ -209,16 +215,17 @@ impl Counters {
         }
     }
 
-    /// Returns the use since `previous`. `memory` is the current footprint.
-    fn usage_since(self, previous: Self, memory: u64, elapsed: Duration) -> ProcessUsage {
+    /// Returns the use since `previous`. The memory stays zero, because no
+    /// counter contains it.
+    fn usage_since(self, previous: Self, elapsed: Duration) -> ProcessUsage {
         let rate =
             |counter: fn(&Self) -> u64| per_second(counter(&self), counter(&previous), elapsed);
         ProcessUsage {
             cpu_percent: (rate(|counters| counters.cpu_nanoseconds) / 1e9 * 100.0) as f32,
-            memory,
             disk_read_rate: rate(|counters| counters.bytes_read),
             disk_write_rate: rate(|counters| counters.bytes_written),
             watts: (rate(|counters| counters.energy_nanojoules) / 1e9) as f32,
+            ..ProcessUsage::default()
         }
     }
 }
@@ -310,7 +317,11 @@ impl ProcessCollector {
             let usage = usage.map(|usage| {
                 let current = Counters::new(&usage, self.timebase);
                 let previous = mem::replace(&mut tracked.counters, current);
-                current.usage_since(previous, usage.base.ri_phys_footprint, elapsed)
+                ProcessUsage {
+                    memory: usage.base.ri_phys_footprint,
+                    neural_engine_memory: usage.neural_engine_footprint,
+                    ..current.usage_since(previous, elapsed)
+                }
             });
 
             samples.push(ProcessSample {
@@ -481,7 +492,9 @@ mod tests {
         let uid = unsafe { libc::getuid() };
         assert_eq!(&*current.identity.user, user_name(uid));
         assert!(current.identity.id.started_at() <= SystemTime::now());
-        assert!(current.usage.unwrap().memory > 0);
+        let usage = current.usage.unwrap();
+        assert!(usage.memory > 0);
+        assert_eq!(usage.neural_engine_memory, 0);
         assert!(current.network.is_some());
     }
 
@@ -519,27 +532,20 @@ mod tests {
             bytes_written: 13_000,
             energy_nanojoules: 5_000_000_000,
         };
-        let usage = current.usage_since(previous, 4_096, Duration::from_secs(2));
+        let usage = current.usage_since(previous, Duration::from_secs(2));
         assert_eq!(
             usage,
             ProcessUsage {
                 cpu_percent: 150.0,
-                memory: 4_096,
                 disk_read_rate: 1_000.0,
                 disk_write_rate: 2_000.0,
                 watts: 1.5,
+                ..ProcessUsage::default()
             }
         );
-        // The memory is a current value, not a rate.
-        let idle = ProcessUsage {
-            memory: 4_096,
-            ..ProcessUsage::default()
-        };
-        assert_eq!(current.usage_since(previous, 4_096, Duration::ZERO), idle);
-        assert_eq!(
-            previous.usage_since(current, 4_096, Duration::from_secs(2)),
-            idle
-        );
+        let idle = ProcessUsage::default();
+        assert_eq!(current.usage_since(previous, Duration::ZERO), idle);
+        assert_eq!(previous.usage_since(current, Duration::from_secs(2)), idle);
     }
 
     #[test]
