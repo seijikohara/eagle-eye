@@ -277,8 +277,14 @@ fn levels(shares: &RecentUse, area: Bounds<Pixels>, pixel: Pixels) -> Vec<Level>
 
 /// Returns the vertical line between two neighbors. It is above the area of the
 /// higher one.
-fn step(before: Level, after: Level, baseline: Pixels) -> Bounds<Pixels> {
+///
+/// It is `None` if a sample is missing between them, or if their lines touch
+/// each other without it.
+fn step(before: Level, after: Level, baseline: Pixels) -> Option<Bounds<Pixels>> {
     let edge = after.left;
+    if before.right != edge || (before.height - after.height).abs() < LINE_THICKNESS {
+        return None;
+    }
     let left = if before.height > after.height {
         edge - LINE_THICKNESS
     } else {
@@ -288,7 +294,8 @@ fn step(before: Level, after: Level, baseline: Pixels) -> Bounds<Pixels> {
     // The step ends at the lower edge of the other line. A neighbor without any
     // use has only the baseline.
     let bottom = (baseline - before.height.min(after.height) + LINE_THICKNESS).min(baseline);
-    Bounds::from_corners(point(left, top), point(left + LINE_THICKNESS, bottom))
+    let bottom_right = point(left + LINE_THICKNESS, bottom);
+    Some(Bounds::from_corners(point(left, top), bottom_right))
 }
 
 /// Draws a line above a translucent area, as the charts of the panels do. A
@@ -326,8 +333,8 @@ fn paint_chart(
             window.paint_quad(fill(line, color));
         }
         for pair in levels.windows(2) {
-            if pair[0].right == pair[1].left {
-                window.paint_quad(fill(step(pair[0], pair[1], baseline), color));
+            if let Some(step) = step(pair[0], pair[1], baseline) {
+                window.paint_quad(fill(step, color));
             }
         }
     });
@@ -639,16 +646,20 @@ mod tests {
         let baseline = px(100.);
         assert_eq!(
             step(level(0., low), level(4., high), baseline),
-            bounds(4., 88., 98.)
+            Some(bounds(4., 88., 98.))
         );
         assert_eq!(
             step(level(0., high), level(4., low), baseline),
-            bounds(3., 88., 98.)
+            Some(bounds(3., 88., 98.))
         );
         assert_eq!(
             step(level(0., high), level(4., 0.), baseline),
-            bounds(3., 88., 100.)
+            Some(bounds(3., 88., 100.))
         );
+        // The lines of these levels already touch each other.
+        assert_eq!(step(level(0., low), level(4., low + 0.5), baseline), None);
+        // A sample is missing between these levels.
+        assert_eq!(step(level(0., low), level(8., high), baseline), None);
     }
 
     #[test]
