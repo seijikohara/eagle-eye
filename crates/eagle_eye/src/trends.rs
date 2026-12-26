@@ -1,4 +1,5 @@
-//! The latest use of each process, for the small charts in the process table.
+//! The latest use of each process, for the small charts in the process table and
+//! for the charts in the process details.
 
 use std::collections::HashMap;
 
@@ -14,6 +15,10 @@ pub const SAMPLES: usize = BARS * SAMPLES_PER_BAR;
 
 /// The height of each bar as a share of the chart height, oldest first.
 pub type Trend = [f32; BARS];
+
+/// The use of one process in each of the latest samples as a share of the chart
+/// height, oldest first.
+pub type RecentUse = [f32; SAMPLES];
 
 /// The latest samples of one process. Sample `n` is at index `n % SAMPLES`.
 #[derive(Clone, Debug)]
@@ -110,14 +115,32 @@ impl Trends {
             let bar = BARS - 1 - (end - 1 - sample) / SAMPLES_PER_BAR;
             trend[bar] = trend[bar].max(totals[sample % SAMPLES]);
         }
-        let highest = trend.iter().copied().fold(0., f32::max);
+        self.scale(&mut trend, column);
+        Some(trend)
+    }
+
+    /// Returns the use of the process `id` in each of the latest samples. The
+    /// result is `None` if no sample contains the process, and for a column
+    /// that does not measure resource use.
+    pub fn recent_use(&self, id: ProcessId, column: Column) -> Option<RecentUse> {
+        let values = &self.tracks.get(&id)?.values[position(column)?];
+        let mut recent = [0.; SAMPLES];
+        for sample in self.count.saturating_sub(SAMPLES)..self.count {
+            recent[sample + SAMPLES - self.count] = values[sample % SAMPLES];
+        }
+        self.scale(&mut recent, column);
+        Some(recent)
+    }
+
+    /// Converts the values of `column` into shares of the chart height.
+    fn scale(&self, values: &mut [f32], column: Column) {
+        let highest = values.iter().copied().fold(0., f32::max);
         let full_height = highest.max(self.smallest_full_height(column));
         if full_height > 0. {
-            for share in &mut trend {
-                *share /= full_height;
+            for value in values {
+                *value /= full_height;
             }
         }
-        Some(trend)
     }
 
     /// Returns the smallest value that fills the height of a chart.
@@ -282,6 +305,30 @@ mod tests {
             .flat_map(|sample| [sample; SAMPLES_PER_BAR]);
         let trends = Trends::from_samples(samples);
         assert_eq!(cpu(&trends, id)[BARS - 3..], [1., 0., 1.]);
+    }
+
+    #[test]
+    fn the_recent_use_ends_with_the_newest_sample() {
+        let mut trends = Trends::default();
+        let id = record(&mut trends, [20., 40., 80.]);
+        let recent = trends.recent_use(id, Column::Cpu).unwrap();
+        assert_eq!(recent[SAMPLES - 3..], [0.25, 0.5, 1.]);
+        assert_eq!(recent[..SAMPLES - 3], [0.; SAMPLES - 3]);
+
+        record(&mut trends, [80.; SAMPLES - 1]);
+        record(&mut trends, [40.]);
+        let recent = trends.recent_use(id, Column::Cpu).unwrap();
+        assert_eq!(recent[SAMPLES - 1], 0.5);
+        assert_eq!(recent[..SAMPLES - 1], [1.; SAMPLES - 1]);
+    }
+
+    #[test]
+    fn the_recent_use_needs_a_known_process_and_a_measurement() {
+        let mut trends = Trends::default();
+        let id = record(&mut trends, [20.]);
+        let unknown = fixtures::process(501, 1, "other", Some(0.)).identity.id;
+        assert_eq!(trends.recent_use(id, Column::Path), None);
+        assert_eq!(trends.recent_use(unknown, Column::Cpu), None);
     }
 
     #[test]

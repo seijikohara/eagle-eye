@@ -51,12 +51,22 @@ impl Column {
         Self::Power,
     ];
 
+    /// Returns the header of the column. Its cells contain no percent sign.
     pub fn label(self) -> &'static str {
         match self {
-            Self::Name => "Name",
             Self::Cpu => "CPU %",
-            Self::Memory => "Memory",
             Self::Gpu => "GPU %",
+            _ => self.name(),
+        }
+    }
+
+    /// Returns what the column contains.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Name => "Name",
+            Self::Cpu => "CPU",
+            Self::Memory => "Memory",
+            Self::Gpu => "GPU",
             Self::Network => "Network",
             Self::Disk => "Disk",
             Self::Power => "Power",
