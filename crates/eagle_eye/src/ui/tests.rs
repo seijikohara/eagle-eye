@@ -764,3 +764,29 @@ fn the_filter_stays_inside_a_narrow_table(cx: &mut TestAppContext) {
     let difference = rows.right() - PANEL_PADDING - filter.right();
     assert!(difference.abs() < px(1.), "{filter:?}");
 }
+
+#[gpui::test]
+fn every_chart_is_wider_than_high(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    for size in [
+        MIN_SIZE,
+        PREFERRED_SIZE,
+        size(px(1_920.), px(1_050.)),
+        size(px(2_560.), px(1_410.)),
+        size(px(3_840.), px(2_130.)),
+    ] {
+        cx.simulate_resize(size);
+        cx.run_until_parked();
+        for index in 0..Resource::ALL.len() {
+            let chart = workspace.read_with(cx, |workspace, cx| {
+                let readings = &workspace.panels[index].read(cx).readings;
+                readings.read(cx).chart_space.size
+            });
+            let resource = Resource::ALL[index];
+            assert!(
+                chart.width > chart.height * 1.25,
+                "{resource:?} at {size:?}: {chart:?}"
+            );
+        }
+    }
+}

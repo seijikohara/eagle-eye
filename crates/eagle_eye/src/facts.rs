@@ -2,7 +2,9 @@
 
 use std::time::SystemTime;
 
-use eagle_eye_metrics::{CpuLoad, HostInfo, MemoryPressure, Snapshot, ThermalPressure};
+use eagle_eye_metrics::{
+    CpuLoad, HostInfo, MemoryPressure, ProcessSample, Snapshot, ThermalPressure,
+};
 
 use crate::{format, process_list::Column, resource::Resource};
 
@@ -47,7 +49,7 @@ impl Fact {
     }
 }
 
-/// The process that uses a resource most.
+/// One of the processes that use a resource most.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Leader {
     pub name: String,
@@ -58,17 +60,38 @@ pub struct Leader {
 /// Returns the process with the highest use of `resource`, or `None` if no
 /// process uses it.
 pub fn leader(resource: Resource, snapshot: &Snapshot) -> Option<Leader> {
+    leaders(resource, snapshot, 1).pop()
+}
+
+/// Returns up to `count` processes that use `resource`, highest use first.
+pub fn leaders(resource: Resource, snapshot: &Snapshot, count: usize) -> Vec<Leader> {
     let column = Column::for_resource(resource);
-    snapshot
+    let mut users: Vec<_> = snapshot
         .processes
         .iter()
         .filter_map(|process| Some((process, column.value(process)?)))
         .filter(|&(_, value)| value > 0.)
-        .max_by(|(_, a), (_, b)| a.total_cmp(b))
+        .collect();
+    // Without the process ID, processes with equal values could change their
+    // places with each sample.
+    let order = |&(a, a_value): &(&ProcessSample, f64), &(b, b_value): &(&ProcessSample, f64)| {
+        let ids = a.identity.id.pid().cmp(&b.identity.id.pid());
+        b_value.total_cmp(&a_value).then(ids)
+    };
+    // Most of the many processes do not appear, so only the first ones need an
+    // order.
+    if users.len() > count {
+        users.select_nth_unstable_by(count, order);
+        users.truncate(count);
+    }
+    users.sort_unstable_by(order);
+    users
+        .into_iter()
         .map(|(process, _)| Leader {
             name: process.identity.name.clone(),
             value: column.text_with_unit(process),
         })
+        .collect()
 }
 
 /// Describes the hardware and the system in one line.
@@ -314,6 +337,37 @@ mod tests {
         assert_eq!(leader_of(&processes), Some(expected));
         assert_eq!(leader_of(&[("idle", Some(0.0)), ("hidden", None)]), None);
         assert_eq!(leader_of(&[]), None);
+    }
+
+    #[test]
+    fn the_leaders_are_in_a_stable_order() {
+        let mut snapshot = fixtures::snapshot(0);
+        let mut names = |processes: &[(i32, &str, f32)], count| {
+            snapshot.processes = processes
+                .iter()
+                .map(|&(pid, name, cpu)| fixtures::process(pid, 0, name, Some(cpu)))
+                .collect();
+            let leaders = leaders(Resource::Cpu, &snapshot, count);
+            assert_eq!(leader(Resource::Cpu, &snapshot), leaders.first().cloned());
+            leaders
+                .into_iter()
+                .map(|leader| leader.name)
+                .collect::<Vec<_>>()
+        };
+        let mut processes = [
+            (4, "equal 4", 20.0),
+            (1, "idle", 0.0),
+            (3, "equal 3", 20.0),
+            (2, "busy", 40.0),
+            (5, "quiet", 2.5),
+        ];
+        assert_eq!(names(&processes, 2), ["busy", "equal 3"]);
+        processes.reverse();
+        assert_eq!(names(&processes, 2), ["busy", "equal 3"]);
+        assert_eq!(
+            names(&processes, 10),
+            ["busy", "equal 3", "equal 4", "quiet"]
+        );
     }
 
     #[test]
