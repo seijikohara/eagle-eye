@@ -720,6 +720,15 @@ fn a_value_that_looks_like_zero_is_faint(cx: &mut TestAppContext) {
         assert_eq!(color(0.04), cx.theme().text_faint);
         assert_eq!(color(0.06), cx.theme().text);
     });
+
+    cx.simulate_keystrokes("down");
+    workspace.read_with(cx, |workspace, cx| {
+        let table = workspace.process_table.read(cx);
+        let mut row = table.rows[0].clone();
+        row.process.usage = None;
+        let cell = table.cell(Column::Cpu, &row, cx);
+        assert_eq!(cell.color, cx.theme().text_muted, "the row is selected");
+    });
 }
 
 #[gpui::test]
