@@ -1,7 +1,7 @@
 //! Collection of all metrics into one snapshot.
 
 use std::{
-    mem,
+    fmt, mem,
     time::{Instant, SystemTime},
 };
 
@@ -17,7 +17,7 @@ use crate::{
 };
 
 /// The state of the Mac at one moment.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Snapshot {
     /// When the sample was taken.
     pub taken_at: SystemTime,
@@ -111,6 +111,16 @@ impl Sampler {
         self.processes_listed_at = now;
         self.gpu.measure_processes(elapsed, &mut processes);
         processes
+    }
+}
+
+impl fmt::Debug for Sampler {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // The collectors hold only handles of the system and old counters.
+        formatter
+            .debug_struct("Sampler")
+            .field("host", &self.host)
+            .finish_non_exhaustive()
     }
 }
 
