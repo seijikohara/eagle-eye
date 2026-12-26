@@ -220,6 +220,21 @@ impl Resource {
         }
     }
 
+    /// Returns a text that is as wide as the widest usual value of a chart part.
+    /// Every digit has the same width.
+    pub fn widest_part_value(self) -> PartValue {
+        let (text, common_unit) = match self {
+            Self::Cpu | Self::Gpu => ("100%", None),
+            Self::Memory => ("88.8 MB", None),
+            Self::Network | Self::Disk => ("88.8 MB/s", None),
+            Self::Energy => ("88.8", Some(format::WATT)),
+        };
+        PartValue {
+            text: text.to_owned(),
+            common_unit,
+        }
+    }
+
     /// Formats the value of one chart part.
     pub fn part_value(self, part: Part, snapshot: &Snapshot) -> PartValue {
         let value = part.series.value(snapshot);
@@ -358,6 +373,22 @@ mod tests {
             common_unit: Some("W"),
         };
         assert_eq!(value.to_string(), "6.4 W");
+    }
+
+    #[test]
+    fn the_widest_value_has_the_form_of_the_usual_values() {
+        let mut snapshot = fixtures::snapshot(0);
+        snapshot.memory.app = 88_800 << 10;
+        snapshot.network.receive_rate = 88.8e6;
+        snapshot.disk.read_rate = 88.8e6;
+        snapshot.power.cpu = Some(88.8);
+        snapshot.cpu.total.user = 1.0;
+        for resource in Resource::ALL {
+            let widest = resource.widest_part_value();
+            let value = resource.part_value(resource.parts()[0], &snapshot);
+            assert_eq!(value.common_unit, widest.common_unit, "{resource:?}");
+            assert!(value.text.len() <= widest.text.len(), "{resource:?}");
+        }
     }
 
     #[test]
