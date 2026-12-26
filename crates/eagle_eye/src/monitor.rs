@@ -49,9 +49,10 @@ pub struct Monitor {
 impl Monitor {
     /// Creates a monitor that samples this Mac until it is dropped.
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let mut monitor = Self::idle();
-        monitor._sampling = Self::sample_repeatedly(cx);
-        monitor
+        Self {
+            _sampling: Self::sample_repeatedly(cx),
+            ..Self::idle()
+        }
     }
 
     /// Creates a monitor that shows recorded data and collects nothing.
