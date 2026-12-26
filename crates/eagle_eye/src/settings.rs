@@ -221,4 +221,32 @@ mod tests {
         assert_labels_identify_the_choices::<ChartMotion>();
         assert_labels_identify_the_choices::<LineShape>();
     }
+
+    fn labels<T: Choice>() -> Vec<&'static str> {
+        T::ALL.iter().map(|choice| choice.label()).collect()
+    }
+
+    /// The user defaults of earlier versions contain these texts. After a
+    /// change, the app would silently return to the default values.
+    #[test]
+    fn the_stored_texts_stay_the_same() {
+        assert_eq!(UpdateInterval::KEY, "UpdateInterval");
+        assert_eq!(labels::<UpdateInterval>(), ["0.5 s", "1 s", "2 s", "5 s"]);
+        assert_eq!(ChartMotion::KEY, "ChartMotion");
+        assert_eq!(labels::<ChartMotion>(), ["Off", "30 fps", "60 fps"]);
+        assert_eq!(LineShape::KEY, "ChartLines");
+        assert_eq!(labels::<LineShape>(), ["Straight", "Curved"]);
+        assert_eq!(
+            Divider::ALL.map(|divider| divider_key(divider).to_string()),
+            [
+                "DividerBelowTopRow",
+                "DividerCpuGpu",
+                "DividerGpuEnergy",
+                "DividerMemoryNetwork",
+                "DividerNetworkDisk",
+                "DividerProcessTable",
+                "DividerProcessDetails",
+            ]
+        );
+    }
 }
