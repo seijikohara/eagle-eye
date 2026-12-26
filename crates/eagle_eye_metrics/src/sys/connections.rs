@@ -130,8 +130,9 @@ struct ConnectionState {
     /// The latest counters. `None` before the first counters of a connection
     /// that is older than the monitor.
     previous: Cell<Option<Counters>>,
-    /// Whether the connection used an interface other than loopback.
-    is_external: Cell<bool>,
+    /// Whether the connection used an interface other than loopback. `None`
+    /// before the framework reported the interface.
+    is_external: Cell<Option<bool>>,
 }
 
 #[derive(Default)]
@@ -155,6 +156,18 @@ impl Shared {
         // SAFETY: The framework uses string keys and `CFType` values.
         let values = unsafe { values.cast_unchecked::<CFString, CFType>() };
         let number = |key: &CFString| values.get(key)?.downcast::<CFNumber>().ok()?.as_i64();
+        let bytes = |key: &CFString| number(key).and_then(|bytes| u64::try_from(bytes).ok());
+        let (Some(inbound), Some(outbound)) = (bytes(&self.keys.received), bytes(&self.keys.sent))
+        else {
+            return;
+        };
+        let current = Counters { inbound, outbound };
+        if connection.is_external.get().is_some() && connection.previous.get() == Some(current) {
+            // Many connections transfer nothing between two queries. The code
+            // then misses a change of the interface, but the next counters with
+            // new bytes report it, unless they are the final ones.
+            return;
+        }
         // The first counters of a connection can arrive before its owner. The
         // next counters then contain the complete increase.
         let Some(pid) = number(&self.keys.pid)
@@ -163,17 +176,13 @@ impl Shared {
         else {
             return;
         };
-        let bytes = |key: &CFString| number(key).and_then(|bytes| u64::try_from(bytes).ok());
-        let (Some(inbound), Some(outbound)) = (bytes(&self.keys.received), bytes(&self.keys.sent))
-        else {
-            return;
-        };
-        let current = Counters { inbound, outbound };
         // The totals of the network adapters do not contain the traffic inside
         // the Mac either.
         match number(&self.keys.interface) {
             Some(index) if index != NO_INTERFACE => {
-                connection.is_external.set(index != self.loopback_index);
+                connection
+                    .is_external
+                    .set(Some(index != self.loopback_index));
             }
             // The final counters of a connection do not contain the interface.
             _ => {
@@ -183,11 +192,11 @@ impl Shared {
                     .iter()
                     .any(|key| bytes(key).is_some_and(|bytes| bytes > 0))
                 {
-                    connection.is_external.set(true);
+                    connection.is_external.set(Some(true));
                 }
             }
         }
-        if !connection.is_external.get() && !self.includes_loopback {
+        if connection.is_external.get() != Some(true) && !self.includes_loopback {
             return;
         }
         let Some(previous) = connection.previous.replace(Some(current)) else {
@@ -235,7 +244,7 @@ impl ConnectionMonitor {
                 let has_baseline = shared.collected().has_baseline;
                 let state = ConnectionState {
                     previous: Cell::new(has_baseline.then(Counters::default)),
-                    is_external: Cell::new(false),
+                    is_external: Cell::new(None),
                 };
                 let record = RcBlock::new(move |values: NonNull<CFDictionary>| {
                     // SAFETY: The dictionary is valid during the call.
@@ -343,6 +352,72 @@ mod tests {
             .take_traffic()
             .remove(&(std::process::id() as i32))
             .unwrap_or_default()
+    }
+
+    /// Reports `reports` for one new connection and returns the traffic. The
+    /// interface with the index 1 is loopback.
+    fn record(reports: &[&[(&'static str, i64)]]) -> HashMap<i32, Counters> {
+        let shared = Shared {
+            keys: Keys::new(),
+            includes_loopback: false,
+            loopback_index: 1,
+            collected: Mutex::default(),
+        };
+        let connection = ConnectionState {
+            previous: Cell::new(Some(Counters::default())),
+            is_external: Cell::new(None),
+        };
+        for values in reports {
+            let values: Vec<_> = values
+                .iter()
+                .map(|&(key, value)| (CFString::from_static_str(key), CFNumber::new_i64(value)))
+                .collect();
+            let (keys, numbers): (Vec<_>, Vec<_>) =
+                values.iter().map(|(key, value)| (&**key, &**value)).unzip();
+            shared.record(
+                CFDictionary::from_slices(&keys, &numbers).as_opaque(),
+                &connection,
+            );
+        }
+        mem::take(&mut shared.collected().traffic)
+    }
+
+    #[test]
+    fn adds_only_new_bytes() {
+        let report = |received, sent| {
+            [
+                ("processID", 7),
+                ("interface", 5),
+                ("rxBytes", received),
+                ("txBytes", sent),
+            ]
+        };
+        let traffic = record(&[&report(300, 20), &report(300, 20), &report(310, 20)]);
+        let expected = Counters {
+            inbound: 310,
+            outbound: 20,
+        };
+        assert_eq!(traffic, HashMap::from([(7, expected)]));
+    }
+
+    #[test]
+    fn remembers_the_interface_from_before_the_first_byte() {
+        // The final counters of a connection do not contain the interface.
+        let last = [("processID", 7), ("rxBytes", 300), ("txBytes", 20)];
+        let first = |interface| {
+            [
+                ("processID", 7),
+                ("interface", interface),
+                ("rxBytes", 0),
+                ("txBytes", 0),
+            ]
+        };
+        let expected = Counters {
+            inbound: 300,
+            outbound: 20,
+        };
+        assert_eq!(record(&[&first(5), &last]), HashMap::from([(7, expected)]));
+        assert_eq!(record(&[&first(1), &last]), HashMap::new());
     }
 
     #[test]
