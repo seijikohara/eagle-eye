@@ -45,6 +45,36 @@ impl AddAssign for Counters {
     }
 }
 
+/// Measures the time that the increase of cumulative counters covers.
+///
+/// The counters are not always available. Their next increase then also covers
+/// the time of the failed reading.
+#[derive(Debug, Default)]
+pub(crate) struct Interval {
+    /// The time since the last successful reading. `None` before the first one.
+    since_reading: Option<Duration>,
+}
+
+impl Interval {
+    /// Calls `read` with the time since the last successful reading. `elapsed`
+    /// is the time since the last call of this function.
+    ///
+    /// The first successful reading is the baseline. It receives a time of
+    /// zero, so its rates are zero.
+    pub(crate) fn measure<T>(
+        &mut self,
+        elapsed: Duration,
+        read: impl FnOnce(Duration) -> Option<T>,
+    ) -> Option<T> {
+        if let Some(time) = &mut self.since_reading {
+            *time += elapsed;
+        }
+        let result = read(self.since_reading.unwrap_or_default())?;
+        self.since_reading = Some(Duration::ZERO);
+        Some(result)
+    }
+}
+
 /// Returns the average increase per second.
 ///
 /// A counter that moved backward was reset, for example because a device was
@@ -74,6 +104,22 @@ mod tests {
     #[test]
     fn reports_zero_without_elapsed_time() {
         assert_eq!(per_second(10, 0, Duration::ZERO), 0.0);
+    }
+
+    #[test]
+    fn an_interval_also_covers_a_failed_reading() {
+        let mut interval = Interval::default();
+        let second = Duration::from_secs(1);
+        let mut read = |is_available: bool| {
+            interval.measure(second, |elapsed| is_available.then_some(elapsed))
+        };
+        assert_eq!(read(false), None);
+        assert_eq!(read(true), Some(Duration::ZERO));
+        assert_eq!(read(true), Some(second));
+        assert_eq!(read(false), None);
+        assert_eq!(read(false), None);
+        assert_eq!(read(true), Some(3 * second));
+        assert_eq!(read(true), Some(second));
     }
 
     #[test]

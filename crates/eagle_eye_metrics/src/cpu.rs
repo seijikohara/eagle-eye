@@ -245,11 +245,10 @@ fn cache_count(cores: usize, sharing: usize) -> Option<usize> {
 
 /// Returns the type letter of each logical processor, such as `b'P'`.
 fn core_types() -> Vec<Option<u8>> {
-    let Some(processors) = Entry::at_path(c"IODeviceTree:/cpus") else {
-        return Vec::new();
-    };
+    let processors = Entry::at_path(c"IODeviceTree:/cpus")
+        .and_then(|processors| processors.children(c"IODeviceTree"));
     let mut types = Vec::new();
-    for processor in processors.children(c"IODeviceTree") {
+    for processor in processors.into_iter().flatten() {
         let Some(index) = processor.integer::<usize>("logical-cpu-id") else {
             continue;
         };

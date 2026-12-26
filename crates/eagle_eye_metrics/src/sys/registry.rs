@@ -30,8 +30,9 @@ impl Drop for Entry {
 }
 
 impl Entry {
-    /// Returns every service that matches `class`.
-    pub(crate) fn matching(class: &CStr) -> Entries {
+    /// Returns every service that matches `class`, or `None` if the kernel does
+    /// not list them.
+    pub(crate) fn matching(class: &CStr) -> Option<Entries> {
         let mut iterator: io_iterator_t = 0;
         // SAFETY: `class` is NUL-terminated, and `iterator` is writable. The
         // matching dictionary passes straight to the call that consumes it.
@@ -40,7 +41,7 @@ impl Entry {
                 .map(|matching| CFRetained::cast_unchecked::<CFDictionary>(matching));
             IOServiceGetMatchingServices(kIOMainPortDefault, matching, &raw mut iterator)
         };
-        Entries(if status == 0 { iterator } else { 0 })
+        (status == 0).then_some(Entries(iterator))
     }
 
     /// Returns the entry at `path`, such as `IODeviceTree:/cpus`.
@@ -53,19 +54,18 @@ impl Entry {
         (entry != 0).then_some(Self(entry))
     }
 
-    /// Returns the direct children of this entry in `plane`.
-    pub(crate) fn children(&self, plane: &CStr) -> Entries {
+    /// Returns the direct children of this entry in `plane`, or `None` if the
+    /// kernel does not list them.
+    pub(crate) fn children(&self, plane: &CStr) -> Option<Entries> {
         let mut iterator: io_iterator_t = 0;
         let mut name = [0; 128];
-        if copy_name(plane, &mut name).is_none() {
-            return Entries(0);
-        }
+        copy_name(plane, &mut name)?;
         // SAFETY: `name` is a NUL-terminated `io_name_t`, and `iterator` is
         // writable.
         let status = unsafe {
             IORegistryEntryGetChildIterator(self.0, name.as_mut_ptr().cast(), &raw mut iterator)
         };
-        Entries(if status == 0 { iterator } else { 0 })
+        (status == 0).then_some(Entries(iterator))
     }
 
     /// Returns an identifier that is unique until the next restart.
@@ -141,7 +141,7 @@ impl Entry {
     }
 }
 
-/// An owned iterator over registry entries.
+/// An owned iterator over registry entries. It is zero if there are none.
 #[derive(Debug)]
 pub(crate) struct Entries(io_iterator_t);
 
