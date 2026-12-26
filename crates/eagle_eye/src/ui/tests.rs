@@ -597,3 +597,62 @@ fn every_window_has_the_window_commands(cx: &mut TestAppContext) {
     assert_eq!(cx.windows().len(), 1);
     assert!(cx.windows()[0].downcast::<Workspace>().is_some());
 }
+
+/// Returns whether the menu item of a command is available. macOS dims an item
+/// without a handler.
+fn is_available(action: &dyn gpui::Action, cx: &mut VisualTestContext) -> bool {
+    cx.run_until_parked();
+    cx.update(|window, cx| window.is_action_available(action, cx))
+}
+
+#[gpui::test]
+fn only_a_paused_window_can_return_to_live_data(cx: &mut TestAppContext) {
+    let (_, cx) = open(cx);
+    assert!(!is_available(&actions::ReturnToLive, cx));
+    cx.simulate_keystrokes("space");
+    assert!(is_available(&actions::ReturnToLive, cx));
+    cx.simulate_keystrokes("cmd-l");
+    assert!(!is_available(&actions::ReturnToLive, cx));
+}
+
+#[gpui::test]
+fn the_time_range_changes_only_up_to_its_limits(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    for (range, can_be_shorter, can_be_longer) in [
+        (TimeRange::ALL[0], false, true),
+        (TimeRange::ALL[1], true, true),
+        (TimeRange::ALL[TimeRange::ALL.len() - 1], true, false),
+    ] {
+        workspace.update(cx, |workspace, cx| {
+            let monitor = &workspace.monitor;
+            monitor.update(cx, |monitor, cx| monitor.set_range(range, cx));
+        });
+        let can_change = (
+            is_available(&actions::ShorterRange, cx),
+            is_available(&actions::LongerRange, cx),
+        );
+        assert_eq!(can_change, (can_be_shorter, can_be_longer), "{range:?}");
+    }
+}
+
+#[gpui::test]
+fn a_window_that_fills_the_screen_cannot_be_reset(cx: &mut TestAppContext) {
+    let (_, cx) = open(cx);
+    assert!(is_available(&actions::ResetWindow, cx));
+    cx.update(|window, _| window.toggle_fullscreen());
+    assert!(!is_available(&actions::ResetWindow, cx));
+    cx.update(|window, _| window.toggle_fullscreen());
+    assert!(is_available(&actions::ResetWindow, cx));
+}
+
+/// macOS plays the alert sound if a key belongs to a dimmed menu item.
+#[gpui::test]
+fn keys_without_a_modifier_always_have_a_handler(cx: &mut TestAppContext) {
+    let (_, cx) = open(cx);
+    for is_paused in [false, true] {
+        assert!(is_available(&actions::TogglePause, cx), "{is_paused}");
+        assert!(is_available(&actions::StepBack, cx), "{is_paused}");
+        assert!(is_available(&actions::StepForward, cx), "{is_paused}");
+        cx.simulate_keystrokes("space");
+    }
+}
