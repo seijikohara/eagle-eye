@@ -3,12 +3,12 @@
 use std::{cell::RefCell, ops::Range, rc::Rc};
 
 use eagle_eye_metrics::{
-    ProcessDetails, ProcessId, ProcessSample, ProcessState, Termination, process_details, terminate,
+    ProcessDetails, ProcessId, ProcessSample, ProcessState, Termination, process_details,
 };
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, FontWeight, Hsla,
-    IntoElement, Pixels, PromptButton, PromptLevel, Render, Role, ScrollStrategy, SharedString,
-    Stateful, Subscription, Task, UniformListScrollHandle, Window, canvas, div, img,
+    IntoElement, Pixels, Render, Role, ScrollStrategy, SharedString, Stateful, Subscription, Task,
+    UniformListScrollHandle, Window, canvas, div, img,
     prelude::{FluentBuilder, *},
     px, uniform_list,
 };
@@ -29,6 +29,7 @@ use crate::{
             Cell, Placement, ROW_HEIGHT, RowContent, VALUE_PADDING, is_right_aligned, place,
             total_width,
         },
+        termination::confirm_termination,
         text::RecentTexts,
         text_input::{TextChanged, TextInput},
     },
@@ -254,58 +255,9 @@ impl ProcessTable {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(process) = self.selected_process.clone() else {
-            return;
-        };
-        let id = process.identity.id;
-        if id.is_kernel() {
-            return;
+        if let Some(process) = &self.selected_process {
+            confirm_termination(process, termination, window, cx);
         }
-        let name = &process.identity.name;
-        let (title, detail, answer) = match termination {
-            Termination::Quit => (
-                format!("Quit “{name}”?"),
-                "The process can save its state before it quits.",
-                "Quit",
-            ),
-            Termination::Force => (
-                format!("Force quit “{name}”?"),
-                "The process stops immediately. You lose unsaved changes.",
-                "Force Quit",
-            ),
-        };
-        let answers = [PromptButton::ok(answer), PromptButton::cancel("Cancel")];
-        let confirmation = window.prompt(PromptLevel::Warning, &title, Some(detail), &answers, cx);
-        let failure_title = format!("“{name}” did not quit");
-        cx.spawn_in(window, async move |_, cx| {
-            if confirmation.await != Ok(0) {
-                return;
-            }
-            let Err(error) = terminate(id, termination) else {
-                return;
-            };
-            let reason = match error.kind() {
-                std::io::ErrorKind::PermissionDenied => {
-                    "The process belongs to another user. Only an administrator can end it."
-                        .to_owned()
-                }
-                _ => error.to_string(),
-            };
-            let answers = [PromptButton::ok("OK")];
-            let message = cx.update(|window, cx| {
-                window.prompt(
-                    PromptLevel::Critical,
-                    &failure_title,
-                    Some(&reason),
-                    &answers,
-                    cx,
-                )
-            });
-            if let Ok(message) = message {
-                message.await.ok();
-            }
-        })
-        .detach();
     }
 
     /// Returns the columns that fit into `width` together with their charts. The
