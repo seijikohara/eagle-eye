@@ -258,7 +258,8 @@ impl Readings {
             label: part.label,
             value: resource.part_value(part, snapshot),
         });
-        (parts.len() > 1).then(|| Legend::new(entries, width, window))
+        let widest = resource.widest_part_value();
+        (parts.len() > 1).then(|| Legend::new(entries, &widest, width, window))
     }
 
     /// Selects the readings and the busiest processes that fit into `height`.
