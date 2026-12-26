@@ -2,7 +2,7 @@
 
 use std::{
     fmt, mem,
-    time::{Instant, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 use crate::{
@@ -14,6 +14,7 @@ use crate::{
     network::{NetworkCollector, NetworkSample},
     power::{PowerCollector, PowerSample},
     process::{ProcessCollector, ProcessSample},
+    rate::Interval,
 };
 
 /// The state of the Mac at one moment.
@@ -51,9 +52,8 @@ pub struct Sampler {
     power: PowerCollector,
     processes: ProcessCollector,
     sampled_at: Instant,
-    /// The time of the last process list. It is older than `sampled_at` if the
-    /// kernel did not return the latest list.
-    processes_listed_at: Instant,
+    /// The time between two process lists.
+    process_interval: Interval,
 }
 
 impl Sampler {
@@ -70,7 +70,7 @@ impl Sampler {
             power: PowerCollector::new(),
             processes: ProcessCollector::new(),
             sampled_at: Instant::now(),
-            processes_listed_at: Instant::now(),
+            process_interval: Interval::default(),
         };
         // Opening the sources takes about 200 ms, so the baseline comes last.
         // Otherwise, the first rates would divide by more time than they cover.
@@ -87,7 +87,7 @@ impl Sampler {
     pub fn sample(&mut self) -> Snapshot {
         let now = Instant::now();
         let elapsed = now.duration_since(mem::replace(&mut self.sampled_at, now));
-        let processes = self.sample_processes(now);
+        let processes = self.sample_processes(elapsed);
         Snapshot {
             taken_at: SystemTime::now(),
             cpu: self.cpu.sample(),
@@ -101,16 +101,14 @@ impl Sampler {
     }
 
     /// Returns no processes if the kernel does not list them.
-    fn sample_processes(&mut self, now: Instant) -> Vec<ProcessSample> {
-        let elapsed = now.duration_since(self.processes_listed_at);
-        let Some(mut processes) = self.processes.sample(elapsed) else {
-            // The collectors keep their old counters, so the next rates also
-            // cover the time until now.
-            return Vec::new();
-        };
-        self.processes_listed_at = now;
-        self.gpu.measure_processes(elapsed, &mut processes);
-        processes
+    fn sample_processes(&mut self, elapsed: Duration) -> Vec<ProcessSample> {
+        self.process_interval
+            .measure(elapsed, |elapsed| {
+                let mut processes = self.processes.sample(elapsed)?;
+                self.gpu.measure_processes(elapsed, &mut processes);
+                Some(processes)
+            })
+            .unwrap_or_default()
     }
 }
 
@@ -132,7 +130,7 @@ impl Default for Sampler {
 
 #[cfg(test)]
 mod tests {
-    use std::{thread, time::Duration};
+    use std::thread;
 
     use super::*;
     use crate::sys::process_info::{Timebase, read_usage};

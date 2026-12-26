@@ -97,9 +97,7 @@ impl PowerCollector {
         Self {
             energy: sys::optional("energy counters", EnergyReport::new()),
             sensors: sys::optional("temperature sensors", TemperatureSensors::new()),
-            battery: Entry::matching(BATTERY_CLASS)
-                .next()
-                .map(BatteryReader::new),
+            battery: battery_entry().map(BatteryReader::new),
             thermal: sys::optional("thermal pressure", ThermalMonitor::new()),
         }
     }
@@ -200,7 +198,11 @@ fn system_watts(battery: &Entry) -> Option<f32> {
 
 /// Returns the internal battery, if the Mac has one.
 pub(crate) fn battery() -> Option<Battery> {
-    read_battery(&Entry::matching(BATTERY_CLASS).next()?)
+    read_battery(&battery_entry()?)
+}
+
+fn battery_entry() -> Option<Entry> {
+    Entry::matching(BATTERY_CLASS)?.next()
 }
 
 /// The entry also holds the serial number. Never read all of its properties.
@@ -268,7 +270,7 @@ mod tests {
 
     #[test]
     fn reads_the_battery_again_until_its_values_settle() {
-        let Some(entry) = Entry::matching(BATTERY_CLASS).next() else {
+        let Some(entry) = battery_entry() else {
             return;
         };
         let mut reader = BatteryReader::new(entry);

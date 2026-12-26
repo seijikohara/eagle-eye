@@ -1,11 +1,11 @@
 //! Storage throughput and volume capacity.
 
-use std::{borrow::Cow, ffi::CStr, fs, path::Path, sync::Arc, time::Duration};
+use std::{borrow::Cow, ffi::CStr, fs, mem, ops::AddAssign, path::Path, sync::Arc, time::Duration};
 
 use crate::{
-    rate::Counters,
+    rate::{Counters, Interval},
     sys::{
-        registry::{self, Entry, KnownEntries, SERVICE_PLANE},
+        registry::{self, Entries, Entry, KnownEntries, Properties, SERVICE_PLANE},
         sysctl,
     },
 };
@@ -90,7 +90,9 @@ impl Drive {
         let protocol = driver.inherited_dictionary(PROTOCOL_KEY);
         let device = |key| non_empty(registry::string(device.as_deref()?, key)?);
         let protocol = |key| non_empty(registry::string(protocol.as_deref()?, key)?);
-        let medium = driver.children(SERVICE_PLANE).next();
+        let medium = driver
+            .children(SERVICE_PLANE)
+            .and_then(|mut media| media.next());
         Self {
             name: device("Product Name"),
             medium: device("Medium Type"),
@@ -106,17 +108,48 @@ impl Drive {
 }
 
 /// Counters of the storage drivers. Reads are inbound, and writes are outbound.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct DriverCounters {
     bytes: Counters,
     operations: Counters,
 }
 
+impl DriverCounters {
+    fn read(statistics: &Properties) -> Self {
+        let value = |key| registry::integer(statistics, key).unwrap_or(0);
+        Self {
+            bytes: Counters {
+                inbound: value("Bytes (Read)"),
+                outbound: value("Bytes (Write)"),
+            },
+            operations: Counters {
+                inbound: value("Operations (Read)"),
+                outbound: value("Operations (Write)"),
+            },
+        }
+    }
+
+    fn increase_since(self, previous: Self) -> Self {
+        Self {
+            bytes: self.bytes.increase_since(previous.bytes),
+            operations: self.operations.increase_since(previous.operations),
+        }
+    }
+}
+
+impl AddAssign for DriverCounters {
+    fn add_assign(&mut self, other: Self) {
+        self.bytes += other.bytes;
+        self.operations += other.operations;
+    }
+}
+
 pub(crate) struct DiskCollector {
-    /// The storage drivers. The value is whether the driver serves a disk
-    /// image.
-    drivers: KnownEntries<bool>,
-    previous: DriverCounters,
+    /// The storage drivers with their latest counters. A driver that serves a
+    /// disk image has none.
+    drivers: KnownEntries<Option<DriverCounters>>,
+    /// The time between two readings of the drivers.
+    interval: Interval,
     volumes: VolumeReader,
 }
 
@@ -124,67 +157,93 @@ impl DiskCollector {
     pub(crate) fn new() -> Self {
         Self {
             drivers: KnownEntries::new(),
-            previous: DriverCounters::default(),
+            interval: Interval::default(),
             volumes: VolumeReader::new(),
         }
     }
 
     /// Returns the storage activity.
     ///
-    /// The first call sets the baseline, so its rates are not meaningful.
+    /// The first call sets the baseline, so its rates are zero. They are also
+    /// zero if the kernel does not list the drivers.
     pub(crate) fn sample(&mut self, elapsed: Duration) -> DiskSample {
-        let current = read_counters(&mut self.drivers);
-        let previous = std::mem::replace(&mut self.previous, current);
-        let bytes = current.bytes.rates_since(previous.bytes, elapsed);
-        let operations = current.operations.rates_since(previous.operations, elapsed);
         DiskSample {
-            read_rate: bytes.inbound,
-            write_rate: bytes.outbound,
-            read_total: current.bytes.inbound,
-            written_total: current.bytes.outbound,
-            read_operations: operations.inbound,
-            write_operations: operations.outbound,
             volumes: self.volumes.read(),
+            ..self.measure(Entry::matching(DRIVER_CLASS), elapsed)
         }
+    }
+
+    /// Returns the activity of the drivers without the volumes.
+    fn measure(&mut self, drivers: Option<Entries>, elapsed: Duration) -> DiskSample {
+        let known = &mut self.drivers;
+        let (increase, elapsed) = self
+            .interval
+            .measure(elapsed, |elapsed| {
+                known.update(drivers?, |driver| {
+                    initial_counters(driver.inherited_dictionary(PROTOCOL_KEY).as_deref())
+                });
+                Some((read_increase(known), elapsed))
+            })
+            .unwrap_or_default();
+        let mut total = DriverCounters::default();
+        for (_, counters) in known.iter_mut() {
+            total += counters.unwrap_or_default();
+        }
+        activity(total, increase, elapsed)
     }
 }
 
-fn read_counters(drivers: &mut KnownEntries<bool>) -> DriverCounters {
-    drivers.update(Entry::matching(DRIVER_CLASS), is_disk_image);
-    let mut counters = DriverCounters::default();
-    for (driver, is_disk_image) in drivers.iter_mut() {
-        // The physical drive that stores the image already counts its traffic.
-        if *is_disk_image {
+/// Reads the counters of all drivers. Returns their increase since the last
+/// reading.
+fn read_increase(drivers: &mut KnownEntries<Option<DriverCounters>>) -> DriverCounters {
+    let mut increase = DriverCounters::default();
+    for (driver, counters) in drivers.iter_mut() {
+        let Some(counters) = counters else {
             continue;
+        };
+        if let Some(statistics) = driver.dictionary("Statistics") {
+            let current = DriverCounters::read(&statistics);
+            increase += current.increase_since(mem::replace(counters, current));
         }
-        let Some(statistics) = driver.dictionary("Statistics") else {
-            continue;
-        };
-        let value = |key| registry::integer(&statistics, key).unwrap_or(0);
-        counters.bytes += Counters {
-            inbound: value("Bytes (Read)"),
-            outbound: value("Bytes (Write)"),
-        };
-        counters.operations += Counters {
-            inbound: value("Operations (Read)"),
-            outbound: value("Operations (Write)"),
-        };
     }
-    counters
+    increase
 }
 
-/// Returns whether a driver serves a disk image.
-fn is_disk_image(driver: &Entry) -> bool {
-    driver
-        .inherited_dictionary(PROTOCOL_KEY)
-        .and_then(|protocol| registry::string(&protocol, "Physical Interconnect"))
+/// Returns the sample for an increase that took the time `elapsed`.
+fn activity(total: DriverCounters, increase: DriverCounters, elapsed: Duration) -> DiskSample {
+    let bytes = increase.bytes.averaged_over(elapsed);
+    let operations = increase.operations.averaged_over(elapsed);
+    DiskSample {
+        read_rate: bytes.inbound,
+        write_rate: bytes.outbound,
+        read_total: total.bytes.inbound,
+        written_total: total.bytes.outbound,
+        read_operations: operations.inbound,
+        write_operations: operations.outbound,
+        volumes: Vec::new(),
+    }
+}
+
+/// Returns the counters of a new driver, or `None` if it serves a disk image.
+/// The physical drive that stores the image already counts its traffic.
+fn initial_counters(protocol: Option<&Properties>) -> Option<DriverCounters> {
+    (!is_disk_image(protocol)).then(DriverCounters::default)
+}
+
+/// Returns whether a driver with these protocol characteristics serves a disk
+/// image.
+fn is_disk_image(protocol: Option<&Properties>) -> bool {
+    protocol
+        .and_then(|protocol| registry::string(protocol, "Physical Interconnect"))
         .is_some_and(|interconnect| interconnect == "Virtual Interface")
 }
 
 /// Returns the physical drives. A disk image is a file on one of them.
 pub(crate) fn drives() -> Vec<Drive> {
     Entry::matching(DRIVER_CLASS)
-        .filter(|driver| !is_disk_image(driver))
+        .into_iter()
+        .flatten()
+        .filter(|driver| !is_disk_image(driver.inherited_dictionary(PROTOCOL_KEY).as_deref()))
         .map(|driver| Drive::read(&driver))
         .collect()
 }
@@ -324,6 +383,8 @@ fn is_visible(flags: u32) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CFString, CFType};
+
     use super::*;
 
     #[test]
@@ -339,6 +400,66 @@ mod tests {
         assert!(!startup.is_read_only);
         assert_eq!(startup.file_system, "APFS");
         assert!(sample.read_total > 0);
+    }
+
+    #[test]
+    fn a_failed_reading_does_not_become_a_burst() {
+        let second = Duration::from_secs(1);
+        let mut collector = DiskCollector::new();
+        let mut measure = |drivers| collector.measure(drivers, second);
+        let baseline = measure(Entry::matching(DRIVER_CLASS));
+        assert!(baseline.read_total > 0);
+        assert_eq!(baseline.read_rate, 0.0);
+
+        assert_eq!(measure(None), baseline);
+        let next = measure(Entry::matching(DRIVER_CLASS));
+        let increase = next.read_total - baseline.read_total;
+        assert_eq!(next.read_rate, increase as f64 / 2.0);
+    }
+
+    fn properties(values: &[(&'static str, CFRetained<CFType>)]) -> CFRetained<Properties> {
+        let keys: Vec<_> = values
+            .iter()
+            .map(|(key, _)| CFString::from_static_str(key))
+            .collect();
+        let keys: Vec<&CFString> = keys.iter().map(|key| &**key).collect();
+        let values: Vec<&CFType> = values.iter().map(|(_, value)| &**value).collect();
+        CFDictionary::from_slices(&keys, &values)
+    }
+
+    #[test]
+    fn reads_bytes_and_operations_in_both_directions() {
+        let statistics = [
+            ("Bytes (Read)", 1_000),
+            ("Bytes (Write)", 200),
+            ("Operations (Read)", 30),
+            ("Operations (Write)", 4),
+        ]
+        .map(|(key, value)| (key, CFNumber::new_i64(value).into()));
+        let total = DriverCounters::read(&properties(&statistics));
+        let sample = activity(total, total, Duration::from_secs(2));
+        let expected = DiskSample {
+            read_rate: 500.0,
+            write_rate: 100.0,
+            read_total: 1_000,
+            written_total: 200,
+            read_operations: 15.0,
+            write_operations: 2.0,
+            volumes: Vec::new(),
+        };
+        assert_eq!(sample, expected);
+    }
+
+    #[test]
+    fn a_disk_image_has_no_counters() {
+        let protocol = |interconnect| {
+            let value = CFString::from_static_str(interconnect).into();
+            properties(&[("Physical Interconnect", value)])
+        };
+        let counters = |interconnect| initial_counters(Some(&protocol(interconnect)));
+        assert_eq!(counters("Virtual Interface"), None);
+        assert_eq!(counters("USB"), Some(DriverCounters::default()));
+        assert_eq!(initial_counters(None), Some(DriverCounters::default()));
     }
 
     #[test]

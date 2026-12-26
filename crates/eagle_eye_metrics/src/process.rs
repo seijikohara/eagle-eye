@@ -269,8 +269,8 @@ impl ProcessCollector {
     /// Returns every running process, or `None` if the kernel does not list
     /// them. `elapsed` is the time since the last call that returned a list.
     ///
-    /// The first call sets the baseline, so its rates are not meaningful. The
-    /// GPU load is zero until the GPU collector sets it.
+    /// The first call sets the baseline. Its rates are zero only if `elapsed` is
+    /// zero. The GPU load is zero until the GPU collector sets it.
     pub(crate) fn sample(&mut self, elapsed: Duration) -> Option<Vec<ProcessSample>> {
         self.generation += 1;
         let processes = match process_info::list(&mut self.buffer) {

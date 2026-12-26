@@ -78,7 +78,7 @@ pub(crate) fn kernel_version() -> Option<String> {
 /// A chip that consists of two dies can have two drivers. It is not documented
 /// whether each of them counts all cores, so the number is then unknown.
 pub(crate) fn neural_engine_cores() -> Option<u32> {
-    let mut drivers = Entry::matching(NEURAL_ENGINE_CLASS);
+    let mut drivers = Entry::matching(NEURAL_ENGINE_CLASS)?;
     let driver = drivers.next()?;
     if drivers.next().is_some() {
         return None;
