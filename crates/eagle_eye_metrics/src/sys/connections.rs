@@ -272,7 +272,6 @@ impl ConnectionMonitor {
             (functions.add_udp)(manager);
         }
         monitor.query();
-        monitor.shared.collected().has_baseline = true;
         Some(monitor)
     }
 
@@ -285,7 +284,12 @@ impl ConnectionMonitor {
     /// Requests the counters of all connections and waits for them.
     fn query(&self) {
         let (sender, receiver) = mpsc::sync_channel(1);
+        let shared = Arc::clone(&self.shared);
         let done = RcBlock::new(move || {
+            // The framework calls this block after the blocks of all counters,
+            // so every connection that existed at the start has a baseline. The
+            // counters can arrive after the timeout.
+            shared.collected().has_baseline = true;
             // The receiver is gone after a timeout.
             let _ = sender.try_send(());
         });
