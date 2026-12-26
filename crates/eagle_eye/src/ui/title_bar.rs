@@ -28,8 +28,6 @@ use crate::{
 
 /// The space for the buttons that macOS draws.
 const WINDOW_BUTTONS_WIDTH: Pixels = px(86.);
-/// A narrower window shows only the name of the chip.
-const MIN_WIDTH_FOR_HOST_DETAILS: Pixels = px(1_080.);
 /// The number of alerts that the list shows.
 const LISTED_ALERTS: usize = 8;
 
@@ -111,7 +109,7 @@ impl TitleBar {
             }))
     }
 
-    fn render_host(host: &HostInfo, has_details: bool, cx: &Context<Self>) -> impl IntoElement {
+    fn render_host(host: &HostInfo, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         div()
             .flex()
@@ -124,15 +122,13 @@ impl TitleBar {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(host.chip.clone()),
             )
-            .when(has_details, |this| {
-                this.child(
-                    div()
-                        .truncate()
-                        .text_size(px(11.5))
-                        .text_color(theme.text_muted)
-                        .child(host_summary(host)),
-                )
-            })
+            .child(
+                div()
+                    .truncate()
+                    .text_size(px(11.5))
+                    .text_color(theme.text_muted)
+                    .child(host_summary(host)),
+            )
     }
 
     fn render_ranges(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -313,7 +309,7 @@ impl TitleBar {
 }
 
 impl Render for TitleBar {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let monitor = self.monitor.read(cx);
         let theme = cx.theme();
         let pinned = monitor.pinned_time();
@@ -329,10 +325,7 @@ impl Render for TitleBar {
             }
             None => Button::icon_only("alerts", "Show alerts", Icon::Bell),
         };
-        let has_details = window.viewport_size().width >= MIN_WIDTH_FOR_HOST_DETAILS;
-        let host = monitor
-            .host()
-            .map(|host| Self::render_host(host, has_details, cx));
+        let host = monitor.host().map(|host| Self::render_host(host, cx));
         div()
             .id("title-bar")
             .flex()
