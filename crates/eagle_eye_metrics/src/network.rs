@@ -150,9 +150,19 @@ impl NetworkCollector {
     /// Returns the traffic. The first call sets the baseline, so its rates are
     /// zero.
     pub(crate) fn sample(&mut self, elapsed: Duration) -> NetworkSample {
+        let counters = read_counters(&mut self.buffer);
+        self.measure(counters, elapsed)
+    }
+
+    /// Returns the traffic since the previous counters of each interface.
+    fn measure(
+        &mut self,
+        counters: Vec<(InterfaceName, Counters)>,
+        elapsed: Duration,
+    ) -> NetworkSample {
         let mut sample = NetworkSample::default();
         let mut known = mem::take(&mut self.interfaces);
-        for (name, counters) in read_counters(&mut self.buffer) {
+        for (name, counters) in counters {
             let name = sysctl::text(&name);
             // The kernel keeps the order of the interfaces, so the search ends
             // at the first element in most cases.
@@ -342,6 +352,64 @@ mod tests {
     fn ignores_an_incomplete_record() {
         assert!(parse_interfaces(&[1; 8]).is_empty());
         assert!(parse_interfaces(&[]).is_empty());
+    }
+
+    /// Returns the record of the kernel for an interface.
+    fn record(name: &str, received: u64, sent: u64) -> Vec<u8> {
+        // SAFETY: Zero is a valid value for every field.
+        let mut data: libc::ifmibdata = unsafe { mem::zeroed() };
+        data.ifmd_name = interface_name(name).unwrap();
+        data.ifmd_data.ifi_ibytes = received;
+        data.ifmd_data.ifi_obytes = sent;
+        // SAFETY: The structure is readable for its full size, and a zeroed
+        // structure has no uninitialized bytes.
+        unsafe {
+            std::slice::from_raw_parts((&raw const data).cast::<u8>(), size_of_val(&data)).to_vec()
+        }
+    }
+
+    #[test]
+    fn measures_each_adapter_since_the_previous_sample() {
+        let mut collector = NetworkCollector {
+            buffer: Vec::new(),
+            interfaces: Vec::new(),
+            display_names: HashMap::from([("en0".to_owned(), "Wi-Fi".into())]),
+            socket: None,
+        };
+        let mut measure = |records: [Vec<u8>; 3]| {
+            let counters = parse_interfaces(&records.concat());
+            collector.measure(counters, Duration::from_secs(2))
+        };
+        let first = measure([
+            record("en0", 9_000, 700),
+            record("en1", 0, 0),
+            record("utun0", 8_000, 600),
+        ]);
+        assert_eq!((first.receive_rate, first.send_rate), (0.0, 0.0));
+        assert_eq!((first.received_total, first.sent_total), (9_000, 700));
+
+        let second = measure([
+            record("en0", 10_000, 720),
+            record("en1", 0, 0),
+            record("utun0", 8_900, 610),
+        ]);
+        assert_eq!((second.receive_rate, second.send_rate), (500.0, 10.0));
+        assert_eq!((second.received_total, second.sent_total), (10_000, 720));
+        let interfaces: Vec<_> = second
+            .interfaces
+            .iter()
+            .map(|interface| {
+                let rates = (interface.receive_rate, interface.send_rate);
+                (&*interface.name, interface.display_name.as_deref(), rates)
+            })
+            .collect();
+        assert_eq!(
+            interfaces,
+            [
+                ("en0", Some("Wi-Fi"), (500.0, 10.0)),
+                ("utun0", None, (450.0, 5.0)),
+            ]
+        );
     }
 
     #[test]

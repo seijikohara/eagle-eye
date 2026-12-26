@@ -88,8 +88,8 @@ const _: () = {
 /// Converts Mach time units.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Timebase {
-    numerator: u64,
-    denominator: u64,
+    pub(crate) numerator: u64,
+    pub(crate) denominator: u64,
 }
 
 impl Timebase {
