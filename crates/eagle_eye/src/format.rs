@@ -96,6 +96,11 @@ pub fn date_time(time: SystemTime) -> String {
     local(time, "%b %-d, %H:%M")
 }
 
+/// Formats a local date and time with the year.
+pub fn full_date_time(time: SystemTime) -> String {
+    local(time, "%b %-d, %Y, %H:%M")
+}
+
 fn local(time: SystemTime, format: &str) -> String {
     Timestamp::try_from(time).map_or_else(
         |_| UNAVAILABLE.to_owned(),
@@ -181,6 +186,14 @@ mod tests {
         assert_eq!(duration(Duration::from_secs(125)), "2 min 5 s");
         assert_eq!(duration(Duration::from_secs(3_700)), "1 h 1 min");
         assert_eq!(duration(Duration::from_secs(293_000)), "3 d 9 h");
+    }
+
+    #[test]
+    fn a_full_date_contains_the_year() {
+        // The middle of a year has the same year in every time zone.
+        let time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_782_907_200);
+        assert!(full_date_time(time).contains(", 2026, "));
+        assert!(!date_time(time).contains("2026"));
     }
 
     #[test]
