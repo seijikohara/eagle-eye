@@ -31,7 +31,7 @@ use gpui::{
 };
 
 use crate::{
-    actions::SystemInformation,
+    actions::{SystemInformation, ToggleSettings},
     assets::Assets,
     monitor::Monitor,
     settings::Settings,
@@ -52,7 +52,7 @@ pub fn run() {
         .run(|cx: &mut App| {
             cx.set_global(Theme::for_appearance(cx.window_appearance()));
             actions::init(cx);
-            cx.on_action(|_: &SystemInformation, cx| ui::information::show(information::read, cx));
+            handle_commands_of_every_window(cx);
             on_main_window_closed(cx, App::quit);
             let window = cx.open_window(window_options(cx), |window, cx| {
                 let monitor = cx.new(Monitor::new);
@@ -74,6 +74,13 @@ pub fn run() {
             .detach_and_log_err(cx);
             cx.activate(true);
         });
+}
+
+/// Handles the commands of the app menu that open a window or a part of one.
+fn handle_commands_of_every_window(cx: &mut App) {
+    cx.on_action(|_: &SystemInformation, cx| ui::information::show(information::read, cx));
+    // The main window handles this command itself while it is active.
+    cx.on_action(|_: &ToggleSettings, cx| ui::show_settings(cx));
 }
 
 /// Calls `quit` when the main window closes. No command opens the main window

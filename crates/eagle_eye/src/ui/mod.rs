@@ -20,7 +20,7 @@ mod timeline;
 mod title_bar;
 mod workspace;
 
-pub use workspace::Workspace;
+pub use workspace::{Workspace, show_settings};
 
 #[cfg(test)]
 mod tests;

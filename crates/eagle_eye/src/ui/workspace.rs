@@ -192,6 +192,28 @@ impl Workspace {
     }
 }
 
+/// Moves the main window to the front and shows its settings.
+pub fn show_settings(cx: &mut App) {
+    let window = cx
+        .windows()
+        .into_iter()
+        .find_map(|window| window.downcast::<Workspace>());
+    let Some(window) = window else {
+        return;
+    };
+    // GPUI cannot update a window before the command that it handles ends.
+    cx.defer(move |cx| {
+        window
+            .update(cx, |workspace, window, cx| {
+                window.activate_window();
+                workspace
+                    .title_bar
+                    .update(cx, |title_bar, cx| title_bar.show(Popover::Settings, cx));
+            })
+            .ok();
+    });
+}
+
 /// Moves the window after the current update, because AppKit reports the change
 /// to GPUI immediately.
 fn reset_window(window: &Window, cx: &App) {

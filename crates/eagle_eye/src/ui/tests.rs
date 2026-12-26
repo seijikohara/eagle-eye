@@ -624,6 +624,28 @@ fn every_window_has_the_window_commands(cx: &mut TestAppContext) {
     assert!(cx.windows()[0].downcast::<Workspace>().is_some());
 }
 
+#[gpui::test]
+fn another_window_shows_the_settings_in_the_main_window(cx: &mut TestAppContext) {
+    cx.update(crate::handle_commands_of_every_window);
+    let (workspace, cx) = open(cx);
+    let main = cx.windows()[0];
+    let other = OtherWindow::open(cx);
+    // The second command must not hide the settings.
+    for _ in 0..2 {
+        cx.update_window(other.into(), |_, window, _| window.activate_window())
+            .unwrap();
+        cx.run_until_parked();
+        cx.cx.simulate_keystrokes(other.into(), "cmd-,");
+        assert_eq!(cx.cx.update(|cx| cx.active_window()), Some(main));
+        workspace.read_with(cx, |workspace, cx| {
+            assert_eq!(
+                workspace.title_bar.read(cx).popover,
+                Some(Popover::Settings)
+            );
+        });
+    }
+}
+
 /// Returns whether the menu item of a command is available. macOS dims an item
 /// without a handler.
 fn is_available(action: &dyn gpui::Action, cx: &mut VisualTestContext) -> bool {
