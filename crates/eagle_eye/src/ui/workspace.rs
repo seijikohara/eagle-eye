@@ -63,8 +63,8 @@ impl Workspace {
             }),
             cx.observe_window_appearance(window, |_, window, cx| {
                 cx.set_global(Theme::for_appearance(window.appearance()));
-                // Cached views do not observe the theme.
-                window.refresh();
+                // Every window uses the theme, and cached views do not observe it.
+                cx.refresh_windows();
             }),
         ];
         let mut workspace = Self {
