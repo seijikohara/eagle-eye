@@ -732,7 +732,7 @@ fn a_value_that_looks_like_zero_is_faint(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_table_and_the_details_share_the_title_line(cx: &mut TestAppContext) {
+fn the_areas_below_the_top_row_share_the_title_line(cx: &mut TestAppContext) {
     let (_, cx) = open(cx);
     cx.simulate_keystrokes("down");
     for (width, height) in [
@@ -747,7 +747,11 @@ fn the_table_and_the_details_share_the_title_line(cx: &mut TestAppContext) {
         cx.run_until_parked();
         let top_height = Layout::new(window, Arrangement::default()).top_height();
         let title_line = TITLE_BAR_HEIGHT + top_height + TITLE_BAND_HEIGHT / 2.;
-        for title in ["process-table-title", "process-details-title"] {
+        for title in [
+            "Memory-title",
+            "process-table-title",
+            "process-details-title",
+        ] {
             let center = cx.debug_bounds(title).unwrap().center().y;
             assert!((center - title_line).abs() < px(1.), "{title}: {center}");
         }
