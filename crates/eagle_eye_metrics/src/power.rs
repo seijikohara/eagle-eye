@@ -6,6 +6,7 @@ use std::{
 };
 
 use crate::sys::{
+    self,
     energy_report::{ChipPower, EnergyReport},
     registry::{self, Entry},
     temperature::TemperatureSensors,
@@ -19,10 +20,9 @@ const UNKNOWN_MINUTES: i64 = 65_535;
 const BATTERY_SETTLING_TIME: Duration = Duration::from_secs(10);
 
 /// How much macOS limits performance to control heat.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ThermalPressure {
     /// Heat does not affect performance.
-    #[default]
     Nominal,
     /// Heat is slightly elevated.
     Moderate,
@@ -51,7 +51,7 @@ pub struct PowerSample {
     /// The hottest sensor on the chip, in degrees Celsius.
     pub chip_celsius: Option<f32>,
     /// How much macOS limits performance to control heat.
-    pub thermal_pressure: ThermalPressure,
+    pub thermal_pressure: Option<ThermalPressure>,
     /// The internal battery, if the Mac has one.
     pub battery: Option<Battery>,
 }
@@ -91,18 +91,18 @@ pub(crate) struct PowerCollector {
 
 impl PowerCollector {
     pub(crate) fn new() -> Self {
-        let mut energy = EnergyReport::new();
+        let mut energy = sys::optional("energy counters", EnergyReport::new());
         if let Some(energy) = &mut energy {
             // The first reading only sets the baseline.
             energy.sample();
         }
         Self {
             energy,
-            sensors: TemperatureSensors::new(),
+            sensors: sys::optional("temperature sensors", TemperatureSensors::new()),
             battery: Entry::matching(BATTERY_CLASS)
                 .next()
                 .map(BatteryReader::new),
-            thermal: ThermalMonitor::new(),
+            thermal: sys::optional("thermal pressure", ThermalMonitor::new()),
         }
     }
 
@@ -119,10 +119,7 @@ impl PowerCollector {
             memory: chip.map(|chip| chip.memory),
             system: supply.and_then(|supply| supply.system_watts),
             chip_celsius: self.sensors.as_mut().and_then(TemperatureSensors::hottest),
-            thermal_pressure: self
-                .thermal
-                .as_ref()
-                .map_or_else(ThermalPressure::default, ThermalMonitor::pressure),
+            thermal_pressure: self.thermal.as_ref().and_then(ThermalMonitor::pressure),
             battery: supply.and_then(|supply| supply.battery),
         }
     }
@@ -254,15 +251,11 @@ impl ThermalMonitor {
         (status == 0).then_some(Self { token })
     }
 
-    fn pressure(&self) -> ThermalPressure {
+    fn pressure(&self) -> Option<ThermalPressure> {
         let mut level = 0;
         // SAFETY: The token is registered, and `level` is writable.
         let status = unsafe { notify_get_state(self.token, &mut level) };
-        if status == 0 {
-            thermal_pressure(level)
-        } else {
-            ThermalPressure::default()
-        }
+        (status == 0).then(|| thermal_pressure(level))
     }
 }
 

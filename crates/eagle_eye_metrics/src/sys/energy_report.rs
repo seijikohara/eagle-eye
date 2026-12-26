@@ -183,15 +183,12 @@ impl EnergyReport {
                 ptr::null(),
             ))?
         };
-        Some(self.power(&delta, seconds))
+        self.power(&delta, seconds)
     }
 
-    fn power(&self, delta: &CFDictionary, seconds: f64) -> ChipPower {
+    fn power(&self, delta: &CFDictionary, seconds: f64) -> Option<ChipPower> {
         let mut power = ChipPower::default();
-        let Some(channels) = channels(delta) else {
-            return power;
-        };
-        for channel in channels.iter() {
+        for channel in channels(delta)?.iter() {
             // SAFETY: `channel` comes from the library's own report.
             let (name, unit, value) = unsafe {
                 (
@@ -212,7 +209,7 @@ impl EnergyReport {
                 None => {}
             }
         }
-        power
+        Some(power)
     }
 }
 

@@ -23,7 +23,7 @@ pub struct HostInfo {
     /// Number of GPU cores.
     pub gpu_cores: Option<u32>,
     /// When the Mac started.
-    pub started_at: SystemTime,
+    pub started_at: Option<SystemTime>,
 }
 
 impl HostInfo {
@@ -39,7 +39,7 @@ impl HostInfo {
                 .next()
                 .and_then(|accelerator| accelerator.integer("gpu-core-count"))
                 .and_then(|cores| u32::try_from(cores).ok()),
-            started_at: sysctl::read(c"kern.boottime").map_or(UNIX_EPOCH, system_time),
+            started_at: sysctl::read(c"kern.boottime").map(system_time),
         }
     }
 

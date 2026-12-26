@@ -16,7 +16,10 @@ use crate::{
     rate::ByteCounters,
     rate::per_second,
     sys::connections::ConnectionMonitor,
-    sys::sysctl::{self, PlainData},
+    sys::{
+        self,
+        sysctl::{self, PlainData},
+    },
 };
 
 /// `RUSAGE_INFO_V6` from `sys/resource.h`.
@@ -288,7 +291,7 @@ impl ProcessCollector {
             tracked: HashMap::new(),
             users: HashMap::new(),
             timebase: Timebase::read(),
-            connections: ConnectionMonitor::start(),
+            connections: sys::optional("connection counters", ConnectionMonitor::start()),
             generation: 0,
         }
     }
