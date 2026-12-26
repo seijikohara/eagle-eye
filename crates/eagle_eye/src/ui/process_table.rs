@@ -65,7 +65,7 @@ pub struct ProcessTable {
     /// The number of processes before filtering.
     total: usize,
     pub(super) selected: Option<ProcessId>,
-    inspector: Entity<Inspector>,
+    pub(super) inspector: Entity<Inspector>,
     /// The visible columns.
     pub(super) columns: Rc<[Placement]>,
     pub(super) shows_charts: bool,

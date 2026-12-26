@@ -38,7 +38,7 @@ pub struct Inspector {
     /// `None` if the sample does not contain the process.
     process: Option<ProcessSample>,
     /// The use of each resource up to the displayed sample.
-    recent_use: Vec<(Column, RecentUse)>,
+    pub(super) recent_use: Vec<(Column, RecentUse)>,
     /// The name and the PID of the parent process.
     parent: String,
     details: Option<ProcessDetails>,
@@ -490,6 +490,8 @@ impl Render for Inspector {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use gpui::{TestAppContext, size};
 
     use super::*;
@@ -497,6 +499,41 @@ mod tests {
         fixtures,
         trends::{SAMPLES, Trends},
     };
+
+    #[gpui::test]
+    fn another_process_replaces_all_facts(cx: &mut TestAppContext) {
+        let icons = cx.new(|_| AppIcons::default());
+        let inspector = cx.new(|cx| Inspector::new(icons, cx));
+        // This test runs in the first process. The second one does not exist.
+        let running = ProcessId::of_running(std::process::id() as i32).unwrap();
+        let mut first = fixtures::process(running.pid(), 7, "first", Some(1.0));
+        Arc::make_mut(&mut first.identity).id = running;
+        let second = fixtures::process(i32::MAX, 0, "second", Some(1.0));
+        let shell = fixtures::process(7, 1, "zsh", Some(0.0));
+        let processes = [shell, first, second];
+        let mut show = |index: usize, recent_use| {
+            let id = processes[index].identity.id;
+            inspector.update(cx, |inspector, cx| {
+                inspector.show(Some(id), &processes, recent_use, cx);
+                assert_eq!(inspector.process().unwrap().identity.id, id);
+                // The arguments can contain private data, so they must never
+                // appear below the name of another process.
+                assert_eq!(inspector.details, None);
+            });
+            cx.run_until_parked();
+            inspector.read_with(cx, |inspector, _| {
+                let has_details = inspector.details.is_some();
+                (
+                    inspector.parent.clone(),
+                    inspector.recent_use.len(),
+                    has_details,
+                )
+            })
+        };
+        let recent_use = vec![(Column::Cpu, [Some(1.); SAMPLES])];
+        assert_eq!(show(1, recent_use), ("zsh (7)".to_owned(), 1, true));
+        assert_eq!(show(2, Vec::new()), ("0".to_owned(), 0, false));
+    }
 
     #[gpui::test]
     fn only_a_process_that_uses_the_neural_engine_has_its_memory(cx: &mut TestAppContext) {
