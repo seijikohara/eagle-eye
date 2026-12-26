@@ -181,9 +181,14 @@ pub(crate) fn read_arguments(pid: i32) -> Option<Vec<String>> {
 /// Parses the `KERN_PROCARGS2` layout: the argument count, the executable
 /// path, padding, and then the arguments.
 ///
-/// The environment follows the arguments. It can contain secrets, so the
-/// function never returns a part of it. An argument can be empty, so only the
-/// alignment shows where the padding ends.
+/// The environment follows the arguments. It can contain secrets, and the count
+/// alone does not separate it: a process that writes a long title over its
+/// arguments, as Node.js does, joins several of them. Nothing shows where the
+/// environment then starts, so the result ends before the first text that looks
+/// like a variable. The result can therefore lack arguments such as `CC=clang`
+/// and everything after them.
+///
+/// An argument can be empty, so only the alignment shows where the padding ends.
 fn parse_arguments(bytes: &[u8]) -> Option<Vec<String>> {
     let (count, rest) = bytes.split_first_chunk::<4>()?;
     let count = usize::try_from(i32::from_ne_bytes(*count)).ok()?;
@@ -193,13 +198,25 @@ fn parse_arguments(bytes: &[u8]) -> Option<Vec<String>> {
         // Without the expected padding, the count could include the environment.
         return None;
     }
+    // The first text is the name of the program or its title.
     Some(
         rest[start..]
             .split(|&byte| byte == 0)
             .take(count)
-            .map(|argument| String::from_utf8_lossy(argument).into_owned())
+            .enumerate()
+            .take_while(|&(index, argument)| index == 0 || !is_like_variable(argument))
+            .map(|(_, argument)| String::from_utf8_lossy(argument).into_owned())
             .collect(),
     )
+}
+
+/// Returns whether `argument` has the form `NAME=value`. An option such as
+/// `--name=value` does not count.
+///
+/// A name can contain almost any character. For example, npm uses the address
+/// of a server in the name of the variable that holds its access token.
+fn is_like_variable(argument: &[u8]) -> bool {
+    argument.first() != Some(&b'-') && argument.contains(&b'=')
 }
 
 #[cfg(test)]
@@ -212,6 +229,23 @@ mod tests {
         bytes.extend(b"/bin/echo\0\0\0\0\0\0\0echo\0hello world\0SECRET=1\0");
         assert_eq!(parse_arguments(&bytes).unwrap(), ["echo", "hello world"]);
         assert_eq!(parse_arguments(&[1, 0]), None);
+    }
+
+    #[test]
+    fn a_long_title_does_not_reveal_the_environment() {
+        // The title replaces the arguments "node" and "server.js".
+        let mut bytes = 2_i32.to_ne_bytes().to_vec();
+        bytes.extend(b"/bin/node\0\0\0\0\0\0\0next-server (v\0SECRET=1\0");
+        assert_eq!(parse_arguments(&bytes).unwrap(), ["next-server (v"]);
+    }
+
+    #[test]
+    fn tells_options_from_variables() {
+        assert!(is_like_variable(b"SECRET=1"));
+        assert!(is_like_variable(b"npm_config_//example.com/:_authToken=1"));
+        assert!(!is_like_variable(b"--port=80"));
+        assert!(!is_like_variable(b"server.js"));
+        assert!(!is_like_variable(b""));
     }
 
     #[test]

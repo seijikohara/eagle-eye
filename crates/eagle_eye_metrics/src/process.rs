@@ -178,7 +178,9 @@ pub struct ProcessSample {
 /// Extra facts about one process, read on demand.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProcessDetails {
-    /// The command line, including the executable.
+    /// The command line, including the executable. It ends before the first
+    /// argument that can be an environment variable, such as `CC=clang`,
+    /// because macOS does not always separate them.
     pub arguments: Vec<String>,
     /// Number of threads.
     pub threads: Option<u32>,
@@ -598,7 +600,7 @@ mod tests {
     }
 
     #[test]
-    fn never_returns_the_environment_of_a_process() {
+    fn does_not_return_the_environment_of_a_process() {
         let mut child = Command::new("/bin/sleep")
             .arg0("")
             .arg("60")
