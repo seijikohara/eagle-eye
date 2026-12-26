@@ -2,12 +2,9 @@
 
 use std::mem::{self, MaybeUninit};
 
-use mach2::{
-    kern_return::KERN_SUCCESS, mach_init::mach_host_self, mach_port::mach_port_deallocate,
-    traps::mach_task_self,
-};
+use mach2::{kern_return::KERN_SUCCESS, mach_host::host_statistics64};
 
-use crate::sys::sysctl;
+use crate::sys::{self, sysctl};
 
 /// How much the kernel struggles to satisfy memory requests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -108,19 +105,18 @@ fn pressure(level: i32) -> Option<MemoryPressure> {
 fn read_pages() -> Option<libc::vm_statistics64> {
     let mut pages = MaybeUninit::<libc::vm_statistics64>::zeroed();
     let mut count = (mem::size_of::<libc::vm_statistics64>() / mem::size_of::<i32>()) as u32;
-    // SAFETY: `pages` is writable for `count` integers. The host port is
-    // released right after the call.
-    let status = unsafe {
-        let host = mach_host_self();
-        let status = mach2::mach_host::host_statistics64(
-            host,
-            libc::HOST_VM_INFO64,
-            pages.as_mut_ptr().cast(),
-            &mut count,
-        );
-        mach_port_deallocate(mach_task_self(), host);
-        status
-    };
+    let status = sys::with_host_port(|host| {
+        // SAFETY: The port is valid, and `pages` is writable for `count`
+        // integers.
+        unsafe {
+            host_statistics64(
+                host,
+                libc::HOST_VM_INFO64,
+                pages.as_mut_ptr().cast(),
+                &mut count,
+            )
+        }
+    });
     if status != KERN_SUCCESS {
         log::warn!("Cannot read the memory statistics: Mach error {status}");
         return None;

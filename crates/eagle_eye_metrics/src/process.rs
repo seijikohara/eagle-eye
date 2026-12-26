@@ -2,9 +2,9 @@
 
 use std::{
     collections::HashMap,
-    ffi::{CStr, c_void},
+    ffi::CStr,
     io,
-    mem::{self, MaybeUninit, offset_of},
+    mem::{self, MaybeUninit},
     path::Path,
     ptr,
     sync::Arc,
@@ -12,27 +12,14 @@ use std::{
 };
 
 use crate::{
-    host::system_time,
-    rate::ByteCounters,
-    rate::per_second,
-    sys::connections::ConnectionMonitor,
+    rate::{ByteCounters, per_second},
     sys::{
         self,
-        sysctl::{self, PlainData},
+        connections::ConnectionMonitor,
+        process_info::{self, KernelProcess, Timebase},
+        sysctl,
     },
 };
-
-/// `RUSAGE_INFO_V6` from `sys/resource.h`.
-const RUSAGE_INFO_V6: i32 = 6;
-/// The largest path that `proc_pidpath` returns.
-const MAX_PATH_BYTES: usize = 4 * libc::MAXPATHLEN as usize;
-/// The kernel fills the space between the executable path and the arguments up
-/// to a multiple of the pointer size.
-const ARGUMENT_ALIGNMENT: usize = size_of::<u64>();
-/// `SSTOP` from `sys/proc.h`.
-const STATE_STOPPED: u8 = 4;
-/// `SZOMB` from `sys/proc.h`.
-const STATE_ZOMBIE: u8 = 5;
 
 /// Identifies one process for the life of the Mac.
 ///
@@ -58,12 +45,11 @@ impl ProcessId {
 
     /// Returns the ID of the process that uses `pid` now.
     pub fn of_running(pid: i32) -> Option<Self> {
-        let mut buffer = vec![0; size_of::<KernelProcess>()];
-        let mut mib = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PID, pid];
-        let bytes = sysctl::read_list(&mut mib, &mut buffer).ok()?;
-        sysctl::records::<KernelProcess>(bytes)
-            .map(|kernel| kernel.id())
-            .find(|id| id.pid == pid)
+        process_info::find(pid).map(|kernel| Self::of(&kernel))
+    }
+
+    fn of(kernel: &KernelProcess) -> Self {
+        Self::new(kernel.pid, sysctl::system_time(kernel.start_time))
     }
 
     /// Returns whether the process started before `other`. The process IDs
@@ -103,6 +89,16 @@ pub enum ProcessState {
     Stopped,
     /// The process ended, but its parent has not collected the exit status.
     Zombie,
+}
+
+impl ProcessState {
+    fn of(kernel: &KernelProcess) -> Self {
+        match kernel.state {
+            process_info::STATE_STOPPED => Self::Stopped,
+            process_info::STATE_ZOMBIE => Self::Zombie,
+            _ => Self::Active,
+        }
+    }
 }
 
 /// Resource use since the previous sample.
@@ -183,76 +179,6 @@ pub enum Termination {
     Force,
 }
 
-/// The leading fields of `struct kinfo_proc` from `sys/sysctl.h`.
-#[derive(Clone, Copy)]
-#[repr(C)]
-struct KernelProcess {
-    start_time: libc::timeval,
-    _addresses: [u64; 2],
-    _flags: i32,
-    state: u8,
-    pid: i32,
-    _scheduling: [u8; 199],
-    command: [u8; 17],
-    _credentials: [u8; 160],
-    uid: u32,
-    _groups_and_memory: [u8; 136],
-    parent_pid: i32,
-    _session: [u8; 84],
-}
-
-// SAFETY: The structure consists only of integers.
-unsafe impl PlainData for KernelProcess {}
-
-const _: () = {
-    assert!(size_of::<KernelProcess>() == 648);
-    assert!(offset_of!(KernelProcess, state) == 36);
-    assert!(offset_of!(KernelProcess, pid) == 40);
-    assert!(offset_of!(KernelProcess, command) == 243);
-    assert!(offset_of!(KernelProcess, uid) == 420);
-    assert!(offset_of!(KernelProcess, parent_pid) == 560);
-};
-
-impl KernelProcess {
-    fn id(&self) -> ProcessId {
-        ProcessId::new(self.pid, system_time(self.start_time))
-    }
-
-    fn state(&self) -> ProcessState {
-        match self.state {
-            STATE_STOPPED => ProcessState::Stopped,
-            STATE_ZOMBIE => ProcessState::Zombie,
-            _ => ProcessState::Active,
-        }
-    }
-
-    fn command_name(&self) -> String {
-        let end = self
-            .command
-            .iter()
-            .position(|&byte| byte == 0)
-            .unwrap_or(self.command.len());
-        String::from_utf8_lossy(&self.command[..end]).into_owned()
-    }
-}
-
-/// `struct rusage_info_v6` from `sys/resource.h`.
-#[derive(Clone, Copy)]
-#[repr(C)]
-pub(crate) struct ResourceUsage {
-    pub(crate) base: libc::rusage_info_v4,
-    _flags: u64,
-    _performance_core_counters: [u64; 4],
-    energy_nanojoules: u64,
-    _reserved: [u64; 15],
-}
-
-const _: () = {
-    // 16 identifier bytes followed by 56 counters.
-    assert!(size_of::<ResourceUsage>() == 16 + 56 * 8);
-    assert!(offset_of!(ResourceUsage, energy_nanojoules) == 16 + 40 * 8);
-};
-
 /// Cumulative counters of one process.
 #[derive(Clone, Copy, Debug, Default)]
 struct Counters {
@@ -303,9 +229,8 @@ impl ProcessCollector {
     /// GPU load is zero until the GPU collector sets it.
     pub(crate) fn sample(&mut self, elapsed: Duration) -> Option<Vec<ProcessSample>> {
         self.generation += 1;
-        let mut mib = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_ALL, 0];
-        let bytes = match sysctl::read_list(&mut mib, &mut self.buffer) {
-            Ok(bytes) => bytes,
+        let processes = match process_info::list(&mut self.buffer) {
+            Ok(processes) => processes,
             Err(error) => {
                 log::warn!("Cannot list processes: {error}");
                 return None;
@@ -317,9 +242,9 @@ impl ProcessCollector {
             .as_ref()
             .map(ConnectionMonitor::take_traffic);
         let elapsed_nanoseconds = elapsed.as_nanos().max(1) as f64;
-        let mut samples = Vec::with_capacity(bytes.len() / size_of::<KernelProcess>());
-        for kernel in sysctl::records::<KernelProcess>(bytes) {
-            let id = kernel.id();
+        let mut samples = Vec::with_capacity(processes.len());
+        for kernel in processes {
+            let id = ProcessId::of(&kernel);
             let users = &mut self.users;
             let tracked = self.tracked.entry(id).or_insert_with(|| TrackedProcess {
                 identity: Arc::new(identify(&kernel, users)),
@@ -342,7 +267,7 @@ impl ProcessCollector {
             let usage = if tracked.is_denied {
                 None
             } else {
-                read_usage(id.pid)
+                process_info::read_usage(id.pid)
                     .inspect_err(|error| {
                         tracked.is_denied = error.raw_os_error() == Some(libc::EPERM);
                     })
@@ -382,7 +307,7 @@ impl ProcessCollector {
             samples.push(ProcessSample {
                 identity: Arc::clone(&tracked.identity),
                 parent_pid: kernel.parent_pid,
-                state: kernel.state(),
+                state: ProcessState::of(&kernel),
                 gpu: 0.0,
                 network: usage.and(traffic.as_ref()).map(|traffic| {
                     let bytes = traffic.get(&id.pid).copied().unwrap_or_default();
@@ -404,7 +329,7 @@ impl ProcessCollector {
 }
 
 fn identify(kernel: &KernelProcess, users: &mut HashMap<u32, Arc<str>>) -> ProcessIdentity {
-    let path = read_path(kernel.pid);
+    let path = process_info::read_path(kernel.pid);
     let name = path
         .as_deref()
         .and_then(|path| Path::new(path).file_name())
@@ -416,38 +341,12 @@ fn identify(kernel: &KernelProcess, users: &mut HashMap<u32, Arc<str>>) -> Proce
         .entry(kernel.uid)
         .or_insert_with(|| user_name(kernel.uid).into());
     ProcessIdentity {
-        id: kernel.id(),
+        id: ProcessId::of(kernel),
         name,
         path,
         user: Arc::clone(user),
-        started_at: system_time(kernel.start_time),
+        started_at: sysctl::system_time(kernel.start_time),
     }
-}
-
-fn read_path(pid: i32) -> Option<String> {
-    let mut buffer = [0_u8; MAX_PATH_BYTES];
-    // SAFETY: `buffer` is writable for its full length.
-    let length = unsafe {
-        libc::proc_pidpath(
-            pid,
-            buffer.as_mut_ptr().cast::<c_void>(),
-            buffer.len() as u32,
-        )
-    };
-    let path = buffer.get(..usize::try_from(length).ok()?)?;
-    (!path.is_empty()).then(|| String::from_utf8_lossy(path).into_owned())
-}
-
-/// Fails with `EPERM` if another user owns the process.
-pub(crate) fn read_usage(pid: i32) -> io::Result<ResourceUsage> {
-    let mut usage = MaybeUninit::<ResourceUsage>::zeroed();
-    // SAFETY: `usage` has the size that this flavor requires.
-    let status = unsafe { libc::proc_pid_rusage(pid, RUSAGE_INFO_V6, usage.as_mut_ptr().cast()) };
-    if status != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: The buffer started zeroed, and every field is an integer.
-    Ok(unsafe { usage.assume_init() })
 }
 
 fn user_name(uid: u32) -> String {
@@ -475,29 +374,6 @@ fn user_name(uid: u32) -> String {
     }
 }
 
-/// Converts Mach time units.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Timebase {
-    numerator: u64,
-    denominator: u64,
-}
-
-impl Timebase {
-    pub(crate) fn read() -> Self {
-        let mut info = mach2::mach_time::mach_timebase_info_data_t { numer: 0, denom: 0 };
-        // SAFETY: `info` is writable.
-        unsafe { mach2::mach_time::mach_timebase_info(&mut info) };
-        Self {
-            numerator: u64::from(info.numer.max(1)),
-            denominator: u64::from(info.denom.max(1)),
-        }
-    }
-
-    pub(crate) fn to_nanoseconds(self, units: u64) -> u64 {
-        (u128::from(units) * u128::from(self.numerator) / u128::from(self.denominator)) as u64
-    }
-}
-
 /// Reads extra facts about one process.
 ///
 /// Returns `None` if the process has ended. For a process that another user
@@ -506,9 +382,9 @@ pub fn process_details(id: ProcessId) -> Option<ProcessDetails> {
     if !is_running(id) {
         return None;
     }
-    let task = read_task(id.pid);
+    let task = process_info::read_task(id.pid);
     Some(ProcessDetails {
-        arguments: read_arguments(id.pid).unwrap_or_default(),
+        arguments: process_info::read_arguments(id.pid).unwrap_or_default(),
         threads: task.and_then(|task| u32::try_from(task.pti_threadnum).ok()),
         cpu_time: task.map(|task| {
             Duration::from_nanos(
@@ -545,54 +421,6 @@ pub fn terminate(id: ProcessId, termination: Termination) -> io::Result<()> {
 
 fn is_running(id: ProcessId) -> bool {
     ProcessId::of_running(id.pid) == Some(id)
-}
-
-fn read_task(pid: i32) -> Option<libc::proc_taskinfo> {
-    let mut task = MaybeUninit::<libc::proc_taskinfo>::zeroed();
-    let size = size_of::<libc::proc_taskinfo>() as i32;
-    // SAFETY: `task` is writable for `size` bytes.
-    let filled = unsafe {
-        libc::proc_pidinfo(
-            pid,
-            libc::PROC_PIDTASKINFO,
-            0,
-            task.as_mut_ptr().cast::<c_void>(),
-            size,
-        )
-    };
-    // SAFETY: The buffer started zeroed, and every field is an integer.
-    (filled == size).then(|| unsafe { task.assume_init() })
-}
-
-fn read_arguments(pid: i32) -> Option<Vec<String>> {
-    let limit = usize::try_from(sysctl::read::<i32>(c"kern.argmax")?).ok()?;
-    let mut buffer = vec![0; limit];
-    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
-    parse_arguments(sysctl::read_list(&mut mib, &mut buffer).ok()?)
-}
-
-/// Parses the `KERN_PROCARGS2` layout: the argument count, the executable
-/// path, padding, and then the arguments.
-///
-/// The environment follows the arguments. It can contain secrets, so the
-/// function never returns a part of it. An argument can be empty, so only the
-/// alignment shows where the padding ends.
-fn parse_arguments(bytes: &[u8]) -> Option<Vec<String>> {
-    let (count, rest) = bytes.split_first_chunk::<4>()?;
-    let count = usize::try_from(i32::from_ne_bytes(*count)).ok()?;
-    let path_length = rest.iter().position(|&byte| byte == 0)?;
-    let start = (path_length + 1).next_multiple_of(ARGUMENT_ALIGNMENT);
-    if rest.get(path_length..start)?.iter().any(|&byte| byte != 0) {
-        // Without the expected padding, the count could include the environment.
-        return None;
-    }
-    Some(
-        rest[start..]
-            .split(|&byte| byte == 0)
-            .take(count)
-            .map(|argument| String::from_utf8_lossy(argument).into_owned())
-            .collect(),
-    )
 }
 
 #[cfg(test)]
@@ -697,28 +525,6 @@ mod tests {
         assert!(kernel.is_kernel());
         let error = terminate(kernel, Termination::Quit).unwrap_err();
         assert_eq!(error.raw_os_error(), Some(libc::EPERM));
-    }
-
-    #[test]
-    fn parses_arguments_without_the_environment() {
-        let mut bytes = 2_i32.to_ne_bytes().to_vec();
-        bytes.extend(b"/bin/echo\0\0\0\0\0\0\0echo\0hello world\0SECRET=1\0");
-        assert_eq!(parse_arguments(&bytes).unwrap(), ["echo", "hello world"]);
-        assert_eq!(parse_arguments(&[1, 0]), None);
-    }
-
-    #[test]
-    fn keeps_an_empty_first_argument() {
-        let mut bytes = 2_i32.to_ne_bytes().to_vec();
-        bytes.extend(b"/bin/sleep\0\0\0\0\0\0\x005\0SECRET=1\0");
-        assert_eq!(parse_arguments(&bytes).unwrap(), ["", "5"]);
-    }
-
-    #[test]
-    fn rejects_an_unexpected_position_of_the_arguments() {
-        let mut bytes = 2_i32.to_ne_bytes().to_vec();
-        bytes.extend(b"/bin/sleep\0sleep\x005\0SECRET=1\0");
-        assert_eq!(parse_arguments(&bytes), None);
     }
 
     #[test]
