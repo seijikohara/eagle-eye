@@ -49,8 +49,6 @@ pub enum Series {
     MemoryWired,
     MemoryCompressed,
     Gpu,
-    GpuRenderer,
-    GpuTiler,
     NetworkReceive,
     NetworkSend,
     DiskRead,
@@ -58,11 +56,10 @@ pub enum Series {
     PowerCpu,
     PowerGpu,
     PowerNeuralEngine,
-    ChipTemperature,
 }
 
 impl Series {
-    const COUNT: usize = Self::ChipTemperature as usize + 1;
+    const COUNT: usize = Self::PowerNeuralEngine as usize + 1;
 
     const ALL: [Self; Self::COUNT] = [
         Self::CpuUser,
@@ -71,8 +68,6 @@ impl Series {
         Self::MemoryWired,
         Self::MemoryCompressed,
         Self::Gpu,
-        Self::GpuRenderer,
-        Self::GpuTiler,
         Self::NetworkReceive,
         Self::NetworkSend,
         Self::DiskRead,
@@ -80,7 +75,6 @@ impl Series {
         Self::PowerCpu,
         Self::PowerGpu,
         Self::PowerNeuralEngine,
-        Self::ChipTemperature,
     ];
 
     /// Reads the plotted value. An unavailable reading plots as zero.
@@ -96,8 +90,6 @@ impl Series {
             Self::MemoryWired => memory_share(memory.wired),
             Self::MemoryCompressed => memory_share(memory.compressed),
             Self::Gpu => gpu.device,
-            Self::GpuRenderer => gpu.renderer,
-            Self::GpuTiler => gpu.tiler,
             Self::NetworkReceive => snapshot.network.receive_rate as f32,
             Self::NetworkSend => snapshot.network.send_rate as f32,
             Self::DiskRead => snapshot.disk.read_rate as f32,
@@ -105,7 +97,6 @@ impl Series {
             Self::PowerCpu => power.cpu.unwrap_or(0.0),
             Self::PowerGpu => power.gpu.unwrap_or(0.0),
             Self::PowerNeuralEngine => power.neural_engine.unwrap_or(0.0),
-            Self::ChipTemperature => power.chip_celsius.unwrap_or(0.0),
         }
     }
 }
@@ -278,10 +269,6 @@ impl History {
         self.segments(columns, window, bucket)
     }
 
-    pub fn core_count(&self) -> usize {
-        self.cores.len()
-    }
-
     /// Returns the busy share of one processor core inside `window`.
     pub fn core_points(&self, core: usize, window: TimeWindow, bucket: Millis) -> Vec<Segment> {
         let mut columns = [None; MAX_SERIES];
@@ -390,7 +377,7 @@ fn busiest(processes: &[ProcessSample]) -> Vec<ProcessSample> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixtures;
+    use crate::{fixtures, resource::Resource};
 
     fn history(times: &[Millis], user: impl Fn(usize) -> f32) -> History {
         let mut history = History::default();
@@ -402,6 +389,14 @@ mod tests {
             history.push(Arc::new(snapshot));
         }
         history
+    }
+
+    #[test]
+    fn a_chart_shows_each_recorded_series() {
+        for series in Series::ALL {
+            let mut parts = Resource::ALL.into_iter().flat_map(Resource::parts);
+            assert!(parts.any(|part| part.series == series), "{series:?}");
+        }
     }
 
     #[test]
