@@ -101,7 +101,7 @@ impl Column {
 
     /// Returns the function that reads the column's value. The value is `None`
     /// if macOS does not report it.
-    fn measure(self) -> Option<fn(&ProcessSample) -> Option<f64>> {
+    pub fn measure(self) -> Option<fn(&ProcessSample) -> Option<f64>> {
         fn usage(process: &ProcessSample, read: fn(ProcessUsage) -> f64) -> Option<f64> {
             process.usage.map(read)
         }
