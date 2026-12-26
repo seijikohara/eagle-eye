@@ -4,6 +4,7 @@ mod app_icons;
 mod components;
 mod crosshair;
 mod fact_list;
+mod inspector;
 pub mod layout;
 mod legend;
 mod panel;

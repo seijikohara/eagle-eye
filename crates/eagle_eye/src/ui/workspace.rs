@@ -50,7 +50,7 @@ impl Focusable for Workspace {
 
 impl Workspace {
     pub fn new(monitor: Entity<Monitor>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let process_table = cx.new(|cx| ProcessTable::new(monitor.clone(), cx));
+        let process_table = cx.new(|cx| ProcessTable::new(monitor.clone(), window, cx));
         let crosshair = cx.new(|_| Crosshair::default());
         let scroller = cx.new(|cx| Scroller::new(monitor.clone(), window, cx));
         let subscriptions = [
