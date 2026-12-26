@@ -4,6 +4,7 @@ This guide is for people who installed Eagle Eye.
 For the installation, read the [README](../README.md#install).
 
 - [Read the window](#read-the-window)
+- [See the configuration of the Mac](#see-the-configuration-of-the-mac)
 - [Adjust the window](#adjust-the-window)
 - [Keyboard shortcuts](#keyboard-shortcuts)
 
@@ -21,7 +22,14 @@ Each resource has a panel with its current value, its history, and its most impo
 | Disk | Read data above the line, written data below it | Free space of each volume, operations |
 
 Each panel also lists the processes that use the resource most.
-A small panel shows fewer readings and names only the busiest process.
+A large panel lists up to ten processes, and a small panel names only the busiest one.
+A very low panel also hides its legend or the load of each core, so that the chart stays readable.
+
+The network and disk charts have a separate scale for each direction.
+A low rate therefore stays visible next to a high one.
+
+The CPU use of a process relates to one core, so it can be higher than 100%.
+The CPU use in the panel relates to all cores.
 
 ### Compare all resources at one moment
 
@@ -54,11 +62,24 @@ The small charts show how the use of each process changed during the latest 60 s
 With the default update interval, a chart covers one minute.
 Each chart has its own scale, so compare the numbers to find the busiest process.
 The memory charts share one scale, because the memory use of a process changes slowly.
+A process with a very low use has no chart.
 
-The details contain the path and the parent of the process, and buttons that quit it.
+The details contain a larger chart for each resource, the parent, the user, and the path of the process, and buttons that quit it.
+A chart has a gap where Eagle Eye has no reading for the process.
+The command ends before the first argument of the form `NAME=value`, because Eagle Eye never shows environment variables.
+
 A process has the icon of its app. Processes without an app share one symbol.
 
 ![The process tree and the details of the selected process](images/process-dark.png)
+
+### Neural Engine
+
+The energy panel shows the power of the Neural Engine, which runs machine learning models.
+A value above zero means that an app uses the Neural Engine.
+macOS does not report how busy the Neural Engine is, so Eagle Eye shows no percentage.
+
+The details of a process show its **Neural Engine memory** if it has any.
+A process can keep this memory while the Neural Engine is idle.
 
 ### Alerts
 
@@ -73,10 +94,36 @@ The bell in the title bar becomes a colored warning sign while one of these cond
 Click the button to see the last alerts.
 Click an alert to see the window as it was when the condition began.
 
+## See the configuration of the Mac
+
+To open the system information, press <kbd>⌘I</kbd> or select **Eagle Eye** > **System Information**.
+
+| Section | Content |
+| --- | --- |
+| Mac | Model, chip, memory, Neural Engine |
+| Processor | Cores and caches of each core type |
+| Graphics | GPU cores, Metal version |
+| Displays | Resolution, refresh rate, and size of each display |
+| macOS | Version and build, kernel, uptime, language, region |
+| Storage | Drives, and the volumes with their file systems |
+| Battery | Capacity, health, charge cycles |
+| Network | Network interfaces and their state |
+
+A row is missing if macOS does not report the value.
+The window reads the values when it opens, and again when it becomes the active window.
+
+The keys <kbd>↑</kbd>, <kbd>↓</kbd>, and <kbd>Space</kbd> scroll the window.
+To copy all values as text, press <kbd>⌘C</kbd> or click **Copy**.
+The text contains no serial number, no network address, and no user name, so you can add it to a bug report.
+It contains the names of your volumes. Remove them if they are private.
+
+![The system information](images/information-dark.png)
+
 ## Adjust the window
 
 Eagle Eye keeps your settings, the size of each panel, and the size and position of the window.
 Only one instance of the app runs at a time. A second start shows the window of the first one.
+The app quits when you close its main window.
 
 To open the settings, press <kbd>⌘,</kbd> or click the last button in the title bar:
 
@@ -114,5 +161,6 @@ Drag a border to change the size of the panels next to it.
 | <kbd>⌘⌫</kbd> | Quit the process |
 | <kbd>⌥⌘⌫</kbd> | Force the process to quit |
 | <kbd>⇧⌘A</kbd> | Show the alerts |
+| <kbd>⌘I</kbd> | Show the system information |
 | <kbd>⌘,</kbd> | Show the settings |
 | <kbd>Esc</kbd> | Close the alerts or the settings, then clear the filter, the selection, and the pause |
