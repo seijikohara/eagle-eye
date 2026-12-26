@@ -11,7 +11,7 @@ use gpui::{
 
 use super::{
     Workspace,
-    components::{PANEL_PADDING, VERSION, window_root},
+    components::{PANEL_PADDING, TITLE_BAND_HEIGHT, VERSION, window_root},
     layout::{Arrangement, Divider, Layout, TITLE_BAR_HEIGHT},
     title_bar::Popover,
 };
@@ -370,7 +370,7 @@ fn a_second_click_removes_the_selection(cx: &mut TestAppContext) {
     let layout = Layout::new(PREFERRED_SIZE, Arrangement::default());
     let row = point(
         layout.column_width() + px(60.),
-        TITLE_BAR_HEIGHT + layout.top_height() + px(40. + 24. + 12.),
+        TITLE_BAR_HEIGHT + layout.top_height() + TITLE_BAND_HEIGHT + px(24. + 12.),
     );
     cx.simulate_click(row, Modifiers::default());
     assert!(selected_pid(&workspace, cx).is_some());
@@ -385,7 +385,7 @@ fn the_details_have_a_close_button(cx: &mut TestAppContext) {
     assert!(selected_pid(&workspace, cx).is_some());
     // The button is in the upper right corner of the details.
     let top = TITLE_BAR_HEIGHT + Layout::new(PREFERRED_SIZE, Arrangement::default()).top_height();
-    let button = point(PREFERRED_SIZE.width - px(28.), top + px(32.));
+    let button = point(PREFERRED_SIZE.width - px(28.), top + TITLE_BAND_HEIGHT / 2.);
     cx.simulate_click(button, Modifiers::default());
     assert_eq!(selected_pid(&workspace, cx), None);
     cx.update(|window, cx| assert!(workspace.focus_handle(cx).is_focused(window)));
@@ -720,4 +720,27 @@ fn a_value_that_looks_like_zero_is_faint(cx: &mut TestAppContext) {
         assert_eq!(color(0.04), cx.theme().text_faint);
         assert_eq!(color(0.06), cx.theme().text);
     });
+}
+
+#[gpui::test]
+fn the_table_and_the_details_share_the_title_line(cx: &mut TestAppContext) {
+    let (_, cx) = open(cx);
+    cx.simulate_keystrokes("down");
+    for (width, height) in [
+        (960., 640.),
+        (1_440., 900.),
+        (1_920., 1_050.),
+        (2_560., 1_410.),
+        (3_840., 2_130.),
+    ] {
+        let window = size(px(width), px(height));
+        cx.simulate_resize(window);
+        cx.run_until_parked();
+        let top_height = Layout::new(window, Arrangement::default()).top_height();
+        let title_line = TITLE_BAR_HEIGHT + top_height + TITLE_BAND_HEIGHT / 2.;
+        for title in ["process-table-title", "process-details-title"] {
+            let center = cx.debug_bounds(title).unwrap().center().y;
+            assert!((center - title_line).abs() < px(1.), "{title}: {center}");
+        }
+    }
 }
