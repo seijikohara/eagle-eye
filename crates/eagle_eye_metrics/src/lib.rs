@@ -39,7 +39,7 @@ mod sampler;
 mod sys;
 
 pub use configuration::SystemConfiguration;
-pub use cpu::{CoreCluster, CpuLoad, CpuSample};
+pub use cpu::{CoreCluster, CoreGroup, CpuLoad, CpuSample};
 pub use disk::{DiskSample, Volume};
 pub use gpu::GpuSample;
 pub use host::HostInfo;

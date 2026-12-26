@@ -1,6 +1,6 @@
 //! Processor load per core and per core cluster.
 
-use std::{ops::Range, ptr};
+use std::{ffi::CString, ops::Range, ptr};
 
 use mach2::{
     kern_return::KERN_SUCCESS, mach_host::host_processor_info, traps::mach_task_self,
@@ -40,6 +40,23 @@ pub struct CoreCluster {
     pub name: String,
     /// The positions of the cluster's cores in [`CpuSample::cores`].
     pub cores: Range<usize>,
+}
+
+/// A type of processor core, and the caches that its cores use.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CoreGroup {
+    /// The name that macOS gives to the core type, such as "Performance".
+    pub name: String,
+    /// Number of logical cores.
+    pub cores: usize,
+    /// Size of the instruction cache of each core, in bytes.
+    pub l1_instruction_cache: Option<u64>,
+    /// Size of the data cache of each core, in bytes.
+    pub l1_data_cache: Option<u64>,
+    /// Size of each L2 cache, in bytes. Several cores share one L2 cache.
+    pub l2_cache: Option<u64>,
+    /// Number of L2 caches.
+    pub l2_cache_count: Option<usize>,
 }
 
 /// Processor load since the previous sample.
@@ -89,7 +106,7 @@ pub(crate) struct CpuCollector {
 impl CpuCollector {
     pub(crate) fn new() -> (Self, Vec<CoreCluster>) {
         let previous = read_ticks();
-        let (order, clusters) = arrange_cores(previous.len(), &core_types(), &performance_levels());
+        let (order, clusters) = arrange_cores(previous.len(), &core_types(), &core_groups());
         (Self { order, previous }, clusters)
     }
 
@@ -193,25 +210,37 @@ fn load_average() -> [f64; 3] {
     averages
 }
 
-/// A core type and its number of logical cores, fastest first.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct PerformanceLevel {
-    name: String,
-    cores: usize,
+/// Returns the core types of this Mac, fastest first.
+pub(crate) fn core_groups() -> Vec<CoreGroup> {
+    let count = sysctl::read::<i32>(c"hw.nperflevels").unwrap_or(0);
+    (0..count).filter_map(read_core_group).collect()
 }
 
-fn performance_levels() -> Vec<PerformanceLevel> {
-    let count = sysctl::read::<i32>(c"hw.nperflevels").unwrap_or(0);
-    (0..count)
-        .filter_map(|level| {
-            let name = std::ffi::CString::new(format!("hw.perflevel{level}.name")).ok()?;
-            let cores = std::ffi::CString::new(format!("hw.perflevel{level}.logicalcpu")).ok()?;
-            Some(PerformanceLevel {
-                name: sysctl::read_string(&name)?,
-                cores: usize::try_from(sysctl::read::<i32>(&cores)?).ok()?,
-            })
-        })
-        .collect()
+/// Reads a core type. macOS calls it a performance level.
+fn read_core_group(level: i32) -> Option<CoreGroup> {
+    let cores = level_value(level, "logicalcpu")?;
+    Some(CoreGroup {
+        name: sysctl::read_string(&level_key(level, "name")?)?,
+        cores,
+        l1_instruction_cache: level_value(level, "l1icachesize"),
+        l1_data_cache: level_value(level, "l1dcachesize"),
+        l2_cache: level_value(level, "l2cachesize"),
+        l2_cache_count: level_value(level, "cpusperl2")
+            .and_then(|sharing| cache_count(cores, sharing)),
+    })
+}
+
+fn level_key(level: i32, name: &str) -> Option<CString> {
+    CString::new(format!("hw.perflevel{level}.{name}")).ok()
+}
+
+fn level_value<T: TryFrom<i32>>(level: i32, name: &str) -> Option<T> {
+    T::try_from(sysctl::read(&level_key(level, name)?)?).ok()
+}
+
+/// Returns the number of caches if at most `sharing` cores share one cache.
+fn cache_count(cores: usize, sharing: usize) -> Option<usize> {
+    (sharing > 0).then(|| cores.div_ceil(sharing))
 }
 
 /// Returns the type letter of each logical processor, such as `b'P'`.
@@ -242,25 +271,25 @@ fn core_types() -> Vec<Option<u8>> {
 fn arrange_cores(
     core_count: usize,
     core_types: &[Option<u8>],
-    levels: &[PerformanceLevel],
+    groups: &[CoreGroup],
 ) -> (Vec<usize>, Vec<CoreCluster>) {
     let mut order = Vec::with_capacity(core_count);
-    let mut clusters = Vec::with_capacity(levels.len());
-    for level in levels {
+    let mut clusters = Vec::with_capacity(groups.len());
+    for group in groups {
         let start = order.len();
         order.extend((0..core_count).filter(|&index| {
-            core_types.get(index).copied().flatten() == level.name.bytes().next()
+            core_types.get(index).copied().flatten() == group.name.bytes().next()
         }));
-        if order.len() - start != level.cores {
+        if order.len() - start != group.cores {
             break;
         }
         clusters.push(CoreCluster {
-            name: level.name.clone(),
+            name: group.name.clone(),
             cores: start..order.len(),
         });
     }
 
-    if clusters.is_empty() || clusters.len() != levels.len() || order.len() != core_count {
+    if clusters.is_empty() || clusters.len() != groups.len() || order.len() != core_count {
         return (
             (0..core_count).collect(),
             vec![CoreCluster {
@@ -276,10 +305,14 @@ fn arrange_cores(
 mod tests {
     use super::*;
 
-    fn level(name: &str, cores: usize) -> PerformanceLevel {
-        PerformanceLevel {
+    fn group(name: &str, cores: usize) -> CoreGroup {
+        CoreGroup {
             name: name.to_owned(),
             cores,
+            l1_instruction_cache: None,
+            l1_data_cache: None,
+            l2_cache: None,
+            l2_cache_count: None,
         }
     }
 
@@ -327,8 +360,8 @@ mod tests {
     #[test]
     fn lists_the_fastest_cluster_first() {
         let types = [Some(b'E'), Some(b'E'), Some(b'P'), Some(b'P'), Some(b'P')];
-        let levels = [level("Performance", 3), level("Efficiency", 2)];
-        let (order, clusters) = arrange_cores(5, &types, &levels);
+        let groups = [group("Performance", 3), group("Efficiency", 2)];
+        let (order, clusters) = arrange_cores(5, &types, &groups);
         assert_eq!(order, [2, 3, 4, 0, 1]);
         assert_eq!(clusters[0].cores, 0..3);
         assert_eq!(clusters[1].cores, 3..5);
@@ -345,8 +378,17 @@ mod tests {
     #[test]
     fn uses_one_cluster_when_counts_disagree() {
         let types = [Some(b'E'), Some(b'P')];
-        let levels = [level("Performance", 2), level("Efficiency", 1)];
-        assert_eq!(arrange_cores(2, &types, &levels).1.len(), 1);
+        let groups = [group("Performance", 2), group("Efficiency", 1)];
+        assert_eq!(arrange_cores(2, &types, &groups).1.len(), 1);
+    }
+
+    #[test]
+    fn counts_the_caches_that_cores_share() {
+        assert_eq!(cache_count(6, 3), Some(2));
+        assert_eq!(cache_count(4, 4), Some(1));
+        // One cache of a chip with disabled cores serves fewer cores.
+        assert_eq!(cache_count(7, 4), Some(2));
+        assert_eq!(cache_count(4, 0), None);
     }
 
     #[test]
