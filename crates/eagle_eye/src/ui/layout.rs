@@ -175,6 +175,7 @@ impl Layout {
         self.top_height
     }
 
+    #[cfg(test)]
     pub fn column_width(self) -> Pixels {
         self.column_width
     }

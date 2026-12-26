@@ -142,14 +142,12 @@ impl Theme {
             Series::MemoryApp => self.hues.memory[0],
             Series::MemoryWired => self.hues.memory[1],
             Series::MemoryCompressed => self.hues.memory[2],
-            Series::Gpu | Series::GpuRenderer | Series::GpuTiler | Series::PowerGpu => {
-                self.hues.gpu
-            }
+            Series::Gpu | Series::PowerGpu => self.hues.gpu,
             Series::NetworkReceive => self.hues.network[0],
             Series::NetworkSend => self.hues.network[1],
             Series::DiskRead => self.hues.disk[0],
             Series::DiskWrite => self.hues.disk[1],
-            Series::PowerNeuralEngine | Series::ChipTemperature => self.hues.energy,
+            Series::PowerNeuralEngine => self.hues.energy,
         }
     }
 
