@@ -11,7 +11,7 @@ use objc2_core_foundation::{CFRetained, Type};
 pub(crate) mod connections;
 pub(crate) mod dynamic_library;
 pub(crate) mod energy_report;
-pub(crate) mod network_names;
+pub(crate) mod network_interfaces;
 pub(crate) mod process_info;
 pub(crate) mod registry;
 pub(crate) mod sysctl;

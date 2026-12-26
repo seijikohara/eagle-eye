@@ -5,6 +5,7 @@ use crate::{
     disk::{self, Drive, Volume},
     host::{self, HostInfo},
     memory,
+    network::{self, InterfaceInfo},
 };
 
 /// The hardware and the system software of the Mac at one moment.
@@ -27,6 +28,8 @@ pub struct SystemConfiguration {
     pub drives: Vec<Drive>,
     /// Volumes that Finder shows.
     pub volumes: Vec<Volume>,
+    /// Network interfaces that System Settings shows.
+    pub interfaces: Vec<InterfaceInfo>,
     /// The version of the kernel, such as `25.6.0`.
     pub kernel_version: Option<String>,
     /// Size of a memory page, in bytes.
@@ -45,6 +48,7 @@ impl SystemConfiguration {
             neural_engine_cores: host::neural_engine_cores(),
             drives: disk::drives(),
             volumes: disk::volumes(),
+            interfaces: network::interfaces(),
             kernel_version: host::kernel_version(),
             page_size: memory::page_size(),
         }
@@ -97,6 +101,12 @@ mod tests {
             drive.capacity.is_none_or(|capacity| capacity > 0)
                 && drive.name.as_ref().is_none_or(|name| !name.is_empty())
         }));
+        assert!(
+            configuration
+                .interfaces
+                .iter()
+                .all(|interface| !interface.display_name.is_empty())
+        );
         // A virtual machine does not provide these facts.
         assert!(configuration.model_name.is_none_or(|name| !name.is_empty()));
         assert!(
