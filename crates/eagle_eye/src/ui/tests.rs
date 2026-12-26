@@ -3,10 +3,10 @@
 use std::time::Duration;
 
 use gpui::{
-    AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
-    KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseExitEvent, MouseUpEvent,
-    Pixels, Point, Render, TestAppContext, VisualTestContext, Window, WindowHandle, point, px,
-    size,
+    AppContext as _, Context, Entity, FocusHandle, Focusable as _, InteractiveElement as _,
+    IntoElement, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseExitEvent,
+    MouseUpEvent, Pixels, Point, Render, TestAppContext, VisualTestContext, Window, WindowHandle,
+    point, px, size,
 };
 
 use super::{
@@ -388,6 +388,7 @@ fn the_details_have_a_close_button(cx: &mut TestAppContext) {
     let button = point(PREFERRED_SIZE.width - px(28.), top + px(32.));
     cx.simulate_click(button, Modifiers::default());
     assert_eq!(selected_pid(&workspace, cx), None);
+    cx.update(|window, cx| assert!(workspace.focus_handle(cx).is_focused(window)));
 }
 
 #[gpui::test]
@@ -431,6 +432,17 @@ fn ending_a_process_needs_a_confirmation(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let (title, _) = cx.pending_prompt().unwrap();
     assert_eq!(title, "“clang” did not quit");
+}
+
+#[gpui::test]
+fn the_filter_can_hide_the_process_that_ends(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    cx.simulate_keystrokes("down cmd-f");
+    cx.simulate_input("rustc");
+    assert!(!names(&workspace, cx).contains(&"clang".to_owned()));
+    cx.dispatch_action(actions::QuitProcess);
+    let (title, _) = cx.pending_prompt().unwrap();
+    assert_eq!(title, "Quit “clang”?");
 }
 
 #[gpui::test]
