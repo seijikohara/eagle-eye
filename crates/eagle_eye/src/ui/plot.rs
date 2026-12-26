@@ -41,6 +41,8 @@ const LANES_SHARE: f32 = 0.4;
 const MIN_LANE_PITCH: Pixels = px(10.);
 const MAX_LANE_PITCH: Pixels = px(16.);
 const LANE_GAP: Pixels = px(1.);
+/// Nobody can read a lower lane. The chart then takes the space of all lanes.
+const MIN_READABLE_LANE_PITCH: Pixels = px(3.);
 /// The space between two groups of cores and above the first group.
 const CLUSTER_GAP: Pixels = px(7.);
 /// The number of colors in a core lane. Neighbors with the same color become
@@ -119,7 +121,8 @@ impl LaneCount {
         }
     }
 
-    /// Returns the height of all lanes in a plot with the given height.
+    /// Returns the height of all lanes in a plot with the given height. It is
+    /// zero if the plot is too low for them.
     fn height(self, plot_height: Pixels) -> Pixels {
         if self.cores == 0 {
             return px(0.);
@@ -127,7 +130,12 @@ impl LaneCount {
         let gaps = CLUSTER_GAP * self.groups as f32;
         let cores = self.cores as f32;
         let pitch = (plot_height * LANES_SHARE - gaps) / cores;
-        (pitch.clamp(MIN_LANE_PITCH, MAX_LANE_PITCH) * cores + gaps).min(plot_height / 2.)
+        let height = pitch.clamp(MIN_LANE_PITCH, MAX_LANE_PITCH) * cores + gaps;
+        let height = height.min(plot_height / 2.);
+        if (height - gaps) / cores < MIN_READABLE_LANE_PITCH {
+            return px(0.);
+        }
+        height
     }
 }
 
@@ -446,7 +454,7 @@ impl Drawing {
     fn paint_lanes(&self, areas: &PlotAreas, time: TimeWindow, window: &mut Window) {
         let lanes = areas.lanes;
         let lane_count: usize = self.lane_groups.iter().map(|group| group.lanes.len()).sum();
-        if lane_count == 0 {
+        if lane_count == 0 || lanes.size.height == px(0.) {
             return;
         }
         let gaps = CLUSTER_GAP * self.lane_groups.len() as f32;
@@ -819,10 +827,22 @@ mod tests {
         let bounds = Bounds::new(point(px(0.), px(0.)), size(px(600.), px(200.)));
         let lanes = LaneCount {
             groups: 2,
-            cores: 32,
+            cores: 24,
         };
         let areas = PlotAreas::new(bounds, Resource::Cpu, lanes);
-        assert!(areas.lanes.size.height <= areas.chart.size.height);
+        assert_eq!(areas.lanes.size.height, areas.chart.size.height);
+    }
+
+    #[test]
+    fn a_low_plot_has_no_unreadable_lanes() {
+        let lanes = LaneCount {
+            groups: 2,
+            cores: 10,
+        };
+        // The lanes take half of the height: 10 lanes of 3 points and the gaps.
+        let lowest = px(2. * (10. * 3. + 2. * 7.));
+        assert_eq!(lanes.height(lowest), lowest / 2.);
+        assert_eq!(lanes.height(lowest - px(1.)), px(0.));
     }
 
     #[test]
