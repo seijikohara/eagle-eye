@@ -79,8 +79,9 @@ impl Entry {
         unsafe { IORegistryEntryCreateCFProperty(self.0, Some(&key), None, 0) }
     }
 
-    pub(crate) fn integer(&self, key: &'static str) -> Option<i64> {
-        self.property(key)?.downcast_ref::<CFNumber>()?.as_i64()
+    /// Returns an integer, or `None` if `T` cannot hold it.
+    pub(crate) fn integer<T: TryFrom<i64>>(&self, key: &'static str) -> Option<T> {
+        to_integer(self.property(key)?)
     }
 
     pub(crate) fn boolean(&self, key: &'static str) -> Option<bool> {
@@ -190,12 +191,14 @@ impl<T> KnownEntries<T> {
     }
 }
 
-/// Reads an integer from a registry dictionary.
-pub(crate) fn integer(properties: &Properties, key: &'static str) -> Option<i64> {
-    properties
-        .get(&CFString::from_static_str(key))?
-        .downcast_ref::<CFNumber>()?
-        .as_i64()
+/// Reads an integer from a registry dictionary. Returns `None` if `T` cannot
+/// hold it.
+pub(crate) fn integer<T: TryFrom<i64>>(properties: &Properties, key: &'static str) -> Option<T> {
+    to_integer(properties.get(&CFString::from_static_str(key))?)
+}
+
+fn to_integer<T: TryFrom<i64>>(value: CFRetained<CFType>) -> Option<T> {
+    T::try_from(value.downcast_ref::<CFNumber>()?.as_i64()?).ok()
 }
 
 /// Reads a string from a registry dictionary.
@@ -216,4 +219,19 @@ fn copy_name(text: &CStr, buffer: &mut [u8]) -> Option<()> {
     let bytes = text.to_bytes_with_nul();
     buffer.get_mut(..bytes.len())?.copy_from_slice(bytes);
     Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_an_integer_outside_the_range_of_the_type() {
+        let key = CFString::from_static_str("value");
+        let value: CFRetained<CFType> = CFNumber::new_i64(-1).into();
+        let properties = CFDictionary::from_slices(&[&*key], &[&*value]);
+        assert_eq!(integer::<i64>(&properties, "value"), Some(-1));
+        assert_eq!(integer::<u32>(&properties, "value"), None);
+        assert_eq!(integer::<i64>(&properties, "missing"), None);
+    }
 }

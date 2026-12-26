@@ -11,6 +11,13 @@ use crate::{
 const ACCELERATOR_CLASS: &std::ffi::CStr = c"IOAccelerator";
 const SERVICE_PLANE: &std::ffi::CStr = c"IOService";
 
+/// Returns the number of GPU cores.
+pub(crate) fn core_count() -> Option<u32> {
+    Entry::matching(ACCELERATOR_CLASS)
+        .next()?
+        .integer("gpu-core-count")
+}
+
 /// GPU load at one moment.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct GpuSample {
@@ -57,8 +64,7 @@ impl Connection {
         let time: u64 = entry
             .dictionaries("AppUsage")
             .iter()
-            .filter_map(|usage| registry::integer(usage, "accumulatedGPUTime"))
-            .filter_map(|time| u64::try_from(time).ok())
+            .filter_map(|usage| registry::integer::<u64>(usage, "accumulatedGPUTime"))
             .sum();
         // A new connection starts at zero.
         let increase = time.saturating_sub(self.time.unwrap_or(0));
@@ -82,14 +88,10 @@ impl GpuCollector {
             .as_ref()?
             .dictionary("PerformanceStatistics")?;
         let fraction = |key| {
-            registry::integer(&statistics, key)
+            registry::integer::<i64>(&statistics, key)
                 .map(|percent| (percent as f32 / 100.0).clamp(0.0, 1.0))
         };
-        let bytes = |key| {
-            registry::integer(&statistics, key)
-                .and_then(|bytes| u64::try_from(bytes).ok())
-                .unwrap_or(0)
-        };
+        let bytes = |key| registry::integer(&statistics, key).unwrap_or(0);
         Some(GpuSample {
             device: fraction("Device Utilization %")?,
             renderer: fraction("Renderer Utilization %").unwrap_or(0.0),
