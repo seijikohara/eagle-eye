@@ -53,7 +53,7 @@ pub fn run() {
             cx.set_global(Theme::for_appearance(cx.window_appearance()));
             actions::init(cx);
             cx.on_action(|_: &SystemInformation, cx| ui::information::show(information::read, cx));
-            quit_with_main_window(cx);
+            on_main_window_closed(cx, App::quit);
             let window = cx.open_window(window_options(cx), |window, cx| {
                 let monitor = cx.new(Monitor::new);
                 keep_settings(&monitor, cx);
@@ -76,12 +76,12 @@ pub fn run() {
         });
 }
 
-/// Quits the app when the main window closes. No command opens the main window
+/// Calls `quit` when the main window closes. No command opens the main window
 /// again, so the app must not continue with only another window.
-fn quit_with_main_window(cx: &App) {
-    cx.on_window_closed(|cx, _| {
+fn on_main_window_closed(cx: &App, quit: impl Fn(&App) + 'static) {
+    cx.on_window_closed(move |cx, _| {
         if !has_main_window(cx) {
-            cx.quit();
+            quit(cx);
         }
     })
     .detach();
@@ -137,16 +137,23 @@ fn window_options(cx: &App) -> WindowOptions {
 
 #[cfg(test)]
 mod tests {
+    use std::{cell::Cell, rc::Rc};
+
     use gpui::{Task, TestAppContext, px, size};
 
     use super::*;
     use crate::ui::information::InformationWindow;
 
     #[gpui::test]
-    fn the_app_needs_its_main_window(cx: &mut TestAppContext) {
+    fn the_app_quits_with_its_main_window(cx: &mut TestAppContext) {
         cx.update(|cx| {
             cx.set_global(Theme::dark());
             actions::init(cx);
+        });
+        let quits = Rc::new(Cell::new(0));
+        cx.update(|cx| {
+            let quits = quits.clone();
+            on_main_window_closed(cx, move |_| quits.set(quits.get() + 1));
         });
         let window_size = size(px(1_440.), px(900.));
         let monitor = cx.new(|_| Monitor::with_recording(fixtures::host(), []));
@@ -154,15 +161,20 @@ mod tests {
         let main = cx.open_window(window_size, |window, cx| {
             Workspace::new(monitor, window, cx)
         });
-        let other = cx.open_window(window_size, |window, cx| {
-            InformationWindow::new(|_| Task::ready(fixtures::readings()), window, cx)
+        let [closed_first, other] = [(); 2].map(|()| {
+            cx.open_window(window_size, |window, cx| {
+                InformationWindow::new(|_| Task::ready(fixtures::readings()), window, cx)
+            })
         });
         cx.run_until_parked();
-        assert!(cx.update(|cx| has_main_window(cx)));
+
+        cx.simulate_keystrokes(closed_first.into(), "cmd-w");
+        assert_eq!(cx.windows().len(), 2);
+        assert_eq!(quits.get(), 0);
 
         cx.simulate_keystrokes(main.into(), "cmd-w");
         assert_eq!(cx.windows(), [other.into()]);
-        assert!(!cx.update(|cx| has_main_window(cx)));
+        assert_eq!(quits.get(), 1);
         assert!(
             weak_monitor.upgrade().is_none(),
             "the measurement must stop"
