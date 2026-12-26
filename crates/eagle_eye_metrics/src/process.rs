@@ -369,7 +369,7 @@ fn user_name(uid: u32) -> String {
             record.as_mut_ptr(),
             buffer.as_mut_ptr(),
             buffer.len(),
-            &mut found,
+            &raw mut found,
         )
     };
     if status != 0 {

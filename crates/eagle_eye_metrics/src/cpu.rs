@@ -150,9 +150,9 @@ fn read_ticks() -> Vec<Ticks> {
             host_processor_info(
                 host,
                 PROCESSOR_CPU_LOAD_INFO,
-                &mut processor_count,
-                &mut info,
-                &mut info_count,
+                &raw mut processor_count,
+                &raw mut info,
+                &raw mut info_count,
             )
         }
     });

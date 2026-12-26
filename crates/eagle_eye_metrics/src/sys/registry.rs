@@ -35,7 +35,7 @@ impl Entry {
         let status = unsafe {
             let matching = IOServiceMatching(class.as_ptr())
                 .map(|matching| CFRetained::cast_unchecked::<CFDictionary>(matching));
-            IOServiceGetMatchingServices(kIOMainPortDefault, matching, &mut iterator)
+            IOServiceGetMatchingServices(kIOMainPortDefault, matching, &raw mut iterator)
         };
         Entries(if status == 0 { iterator } else { 0 })
     }
@@ -60,7 +60,7 @@ impl Entry {
         // SAFETY: `name` is a NUL-terminated `io_name_t`, and `iterator` is
         // writable.
         let status = unsafe {
-            IORegistryEntryGetChildIterator(self.0, name.as_mut_ptr().cast(), &mut iterator)
+            IORegistryEntryGetChildIterator(self.0, name.as_mut_ptr().cast(), &raw mut iterator)
         };
         Entries(if status == 0 { iterator } else { 0 })
     }
@@ -69,7 +69,7 @@ impl Entry {
     fn id(&self) -> Option<u64> {
         let mut id = 0;
         // SAFETY: `id` is writable.
-        let status = unsafe { IORegistryEntryGetRegistryEntryID(self.0, &mut id) };
+        let status = unsafe { IORegistryEntryGetRegistryEntryID(self.0, &raw mut id) };
         (status == 0).then_some(id)
     }
 

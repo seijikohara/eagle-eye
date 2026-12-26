@@ -80,6 +80,7 @@ pub fn init(cx: &mut App) {
 pub struct TextChanged;
 
 /// The state of a text field.
+#[derive(Debug)]
 pub struct TextInput {
     focus_handle: FocusHandle,
     label: SharedString,

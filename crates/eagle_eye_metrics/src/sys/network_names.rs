@@ -22,7 +22,7 @@ pub(crate) fn display_names() -> HashMap<String, Arc<str>> {
     interfaces
         .iter()
         .filter_map(|interface| {
-            let interface: *const CFType = &*interface;
+            let interface = &raw const *interface;
             // SAFETY: The interface is alive for the whole closure. Both
             // functions return a borrowed string or null.
             unsafe {

@@ -113,7 +113,7 @@ fn read_pages() -> Option<libc::vm_statistics64> {
                 host,
                 libc::HOST_VM_INFO64,
                 pages.as_mut_ptr().cast(),
-                &mut count,
+                &raw mut count,
             )
         }
     });

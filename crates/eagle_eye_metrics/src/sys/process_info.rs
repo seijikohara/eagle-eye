@@ -90,7 +90,7 @@ impl Timebase {
     pub(crate) fn read() -> Self {
         let mut info = mach2::mach_time::mach_timebase_info_data_t { numer: 0, denom: 0 };
         // SAFETY: `info` is writable.
-        unsafe { mach2::mach_time::mach_timebase_info(&mut info) };
+        unsafe { mach2::mach_time::mach_timebase_info(&raw mut info) };
         Self {
             numerator: u64::from(info.numer.max(1)),
             denominator: u64::from(info.denom.max(1)),
