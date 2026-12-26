@@ -8,6 +8,8 @@ use std::{
 
 use eagle_eye_metrics::{ProcessSample, Snapshot};
 
+use crate::process_list::Column;
+
 /// The age of the oldest sample. The longest time range is one hour. The
 /// additional minute fills the left edge of a chart that shows the past.
 const RETENTION: Millis = 61 * 60 * 1_000;
@@ -341,22 +343,11 @@ fn busiest(processes: &[ProcessSample]) -> Vec<ProcessSample> {
     if processes.len() <= RECORDED_PER_MEASUREMENT {
         return processes.to_vec();
     }
-    let measurements: [fn(&ProcessSample) -> f64; 6] = [
-        |process| {
-            process
-                .usage
-                .map_or(0.0, |usage| f64::from(usage.cpu_percent))
-        },
-        |process| process.usage.map_or(0.0, |usage| usage.memory as f64),
-        |process| process.usage.map_or(0.0, |usage| usage.disk_rate()),
-        |process| process.usage.map_or(0.0, |usage| f64::from(usage.watts)),
-        |process| f64::from(process.gpu),
-        |process| process.network.map_or(0.0, |traffic| traffic.rate()),
-    ];
     let mut order: Vec<usize> = (0..processes.len()).collect();
     let mut selected: Vec<usize> =
-        Vec::with_capacity(measurements.len() * RECORDED_PER_MEASUREMENT);
-    for measure in measurements {
+        Vec::with_capacity(Column::MEASUREMENTS.len() * RECORDED_PER_MEASUREMENT);
+    for measure in Column::MEASUREMENTS.into_iter().filter_map(Column::measure) {
+        let measure = |process: &ProcessSample| measure(process).unwrap_or(0.0);
         order.select_nth_unstable_by(RECORDED_PER_MEASUREMENT, |&a, &b| {
             measure(&processes[b]).total_cmp(&measure(&processes[a]))
         });
@@ -528,18 +519,14 @@ mod tests {
     fn records_the_busiest_process_of_each_measurement() {
         let processes = fixtures::snapshot(0).processes;
         let recorded = busiest(&processes);
-        let by = |measure: fn(&ProcessSample) -> f64| {
-            processes
+        for column in Column::MEASUREMENTS {
+            let value = |process: &ProcessSample| column.value(process).unwrap_or(0.0);
+            let busiest = processes
                 .iter()
-                .max_by(|a, b| measure(a).total_cmp(&measure(b)))
-                .unwrap()
-        };
-        let gpu = by(|process| f64::from(process.gpu));
-        let memory = by(|process| process.usage.map_or(0.0, |usage| usage.memory as f64));
-        let network = by(|process| process.network.map_or(0.0, |traffic| traffic.rate()));
-        assert!(recorded.contains(gpu));
-        assert!(recorded.contains(network));
-        assert!(recorded.contains(memory));
+                .max_by(|a, b| value(a).total_cmp(&value(b)))
+                .unwrap();
+            assert!(recorded.contains(busiest), "{column:?}");
+        }
     }
 
     #[test]
