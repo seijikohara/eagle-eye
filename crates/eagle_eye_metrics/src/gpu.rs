@@ -159,7 +159,9 @@ mod tests {
 
     #[test]
     fn processes_without_a_connection_have_no_gpu_load() {
-        let mut processes = ProcessCollector::new().sample(Duration::from_secs(1));
+        let mut processes = ProcessCollector::new()
+            .sample(Duration::from_secs(1))
+            .unwrap();
         let mut collector = GpuCollector::new();
         collector.measure_processes(Duration::from_secs(1), &mut processes);
         // The process with the ID 1 starts all other processes and draws nothing.

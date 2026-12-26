@@ -296,18 +296,19 @@ impl ProcessCollector {
         }
     }
 
-    /// Returns every running process.
+    /// Returns every running process, or `None` if the kernel does not list
+    /// them. `elapsed` is the time since the last call that returned a list.
     ///
     /// The first call sets the baseline, so its rates are not meaningful. The
     /// GPU load is zero until the GPU collector sets it.
-    pub(crate) fn sample(&mut self, elapsed: Duration) -> Vec<ProcessSample> {
+    pub(crate) fn sample(&mut self, elapsed: Duration) -> Option<Vec<ProcessSample>> {
         self.generation += 1;
         let mut mib = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_ALL, 0];
         let bytes = match sysctl::read_list(&mut mib, &mut self.buffer) {
             Ok(bytes) => bytes,
             Err(error) => {
                 log::warn!("Cannot list processes: {error}");
-                return Vec::new();
+                return None;
             }
         };
 
@@ -398,7 +399,7 @@ impl ProcessCollector {
         let generation = self.generation;
         self.tracked
             .retain(|_, process| process.generation == generation);
-        samples
+        Some(samples)
     }
 }
 
@@ -602,6 +603,12 @@ mod tests {
 
     use super::*;
 
+    fn list_processes() -> Vec<ProcessSample> {
+        ProcessCollector::new()
+            .sample(Duration::from_secs(1))
+            .unwrap()
+    }
+
     fn find(samples: &[ProcessSample], pid: u32) -> &ProcessSample {
         samples
             .iter()
@@ -611,7 +618,7 @@ mod tests {
 
     #[test]
     fn identifies_the_current_process() {
-        let samples = ProcessCollector::new().sample(Duration::from_secs(1));
+        let samples = list_processes();
         let current = find(&samples, process::id());
         assert_eq!(
             current.parent_pid,
@@ -637,7 +644,7 @@ mod tests {
         if unsafe { libc::getuid() } == 0 {
             return;
         }
-        let samples = ProcessCollector::new().sample(Duration::from_secs(1));
+        let samples = list_processes();
         let launchd = find(&samples, 1);
         assert_eq!(launchd.identity.name, "launchd");
         assert_eq!(launchd.usage, None);
@@ -652,7 +659,7 @@ mod tests {
         while start.elapsed() < Duration::from_millis(300) {
             value = black_box(value.wrapping_add(1));
         }
-        let samples = collector.sample(start.elapsed());
+        let samples = collector.sample(start.elapsed()).unwrap();
         let cpu = find(&samples, process::id()).usage.unwrap().cpu_percent;
         assert!(cpu > 50.0, "one busy thread reported {cpu}%");
     }
@@ -660,7 +667,7 @@ mod tests {
     #[test]
     fn terminates_only_the_matching_process() {
         let mut child = Command::new("/bin/sleep").arg("60").spawn().unwrap();
-        let samples = ProcessCollector::new().sample(Duration::from_secs(1));
+        let samples = list_processes();
         let id = find(&samples, child.id()).identity.id;
         assert_eq!(ProcessId::of_running(id.pid), Some(id));
         let own_id = ProcessId::of_running(process::id() as i32).unwrap();
@@ -685,7 +692,7 @@ mod tests {
 
     #[test]
     fn never_ends_the_kernel() {
-        let samples = ProcessCollector::new().sample(Duration::from_secs(1));
+        let samples = list_processes();
         let kernel = find(&samples, 0).identity.id;
         assert!(kernel.is_kernel());
         let error = terminate(kernel, Termination::Quit).unwrap_err();

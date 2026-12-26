@@ -91,13 +91,8 @@ pub(crate) struct PowerCollector {
 
 impl PowerCollector {
     pub(crate) fn new() -> Self {
-        let mut energy = sys::optional("energy counters", EnergyReport::new());
-        if let Some(energy) = &mut energy {
-            // The first reading only sets the baseline.
-            energy.sample();
-        }
         Self {
-            energy,
+            energy: sys::optional("energy counters", EnergyReport::new()),
             sensors: sys::optional("temperature sensors", TemperatureSensors::new()),
             battery: Entry::matching(BATTERY_CLASS)
                 .next()
@@ -106,6 +101,9 @@ impl PowerCollector {
         }
     }
 
+    /// Returns the power draw since the previous call.
+    ///
+    /// The first call sets the baseline, so it returns no power of the chip.
     pub(crate) fn sample(&mut self) -> PowerSample {
         let chip: Option<ChipPower> = self.energy.as_mut().and_then(EnergyReport::sample);
         let supply = self
@@ -324,6 +322,7 @@ mod tests {
     #[test]
     fn readings_are_plausible_on_this_mac() {
         let mut collector = PowerCollector::new();
+        collector.sample();
         std::thread::sleep(Duration::from_millis(200));
         let sample = collector.sample();
         if let Some(watts) = sample.chip() {

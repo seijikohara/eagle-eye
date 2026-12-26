@@ -1,6 +1,9 @@
 //! Collection of all metrics into one snapshot.
 
-use std::time::{Duration, Instant, SystemTime};
+use std::{
+    mem,
+    time::{Instant, SystemTime},
+};
 
 use crate::{
     cpu::{CpuCollector, CpuSample},
@@ -48,27 +51,31 @@ pub struct Sampler {
     power: PowerCollector,
     processes: ProcessCollector,
     sampled_at: Instant,
+    /// The time of the last process list. It is older than `sampled_at` if the
+    /// kernel did not return the latest list.
+    processes_listed_at: Instant,
 }
 
 impl Sampler {
     /// Opens the metric sources and records the baseline for rates.
     pub fn new() -> Self {
         let (cpu, clusters) = CpuCollector::new();
-        let mut gpu = GpuCollector::new();
-        let mut processes = ProcessCollector::new();
-        let sampled_at = Instant::now();
-        gpu.measure_processes(Duration::ZERO, &mut processes.sample(Duration::ZERO));
-        Self {
+        let mut sampler = Self {
             host: HostInfo::read(clusters),
             cpu,
             memory: MemoryCollector::new(),
-            gpu,
+            gpu: GpuCollector::new(),
             network: NetworkCollector::new(),
             disk: DiskCollector::new(),
             power: PowerCollector::new(),
-            processes,
-            sampled_at,
-        }
+            processes: ProcessCollector::new(),
+            sampled_at: Instant::now(),
+            processes_listed_at: Instant::now(),
+        };
+        // Opening the sources takes about 200 ms, so the baseline comes last.
+        // Otherwise, the first rates would divide by more time than they cover.
+        sampler.sample();
+        sampler
     }
 
     /// Returns facts about the Mac that do not change while it runs.
@@ -79,10 +86,8 @@ impl Sampler {
     /// Reads every metric. Rates cover the time since the previous call.
     pub fn sample(&mut self) -> Snapshot {
         let now = Instant::now();
-        let elapsed = now.duration_since(self.sampled_at);
-        self.sampled_at = now;
-        let mut processes = self.processes.sample(elapsed);
-        self.gpu.measure_processes(elapsed, &mut processes);
+        let elapsed = now.duration_since(mem::replace(&mut self.sampled_at, now));
+        let processes = self.sample_processes(now);
         Snapshot {
             taken_at: SystemTime::now(),
             cpu: self.cpu.sample(),
@@ -94,6 +99,19 @@ impl Sampler {
             processes,
         }
     }
+
+    /// Returns no processes if the kernel does not list them.
+    fn sample_processes(&mut self, now: Instant) -> Vec<ProcessSample> {
+        let elapsed = now.duration_since(self.processes_listed_at);
+        let Some(mut processes) = self.processes.sample(elapsed) else {
+            // The collectors keep their old counters, so the next rates also
+            // cover the time until now.
+            return Vec::new();
+        };
+        self.processes_listed_at = now;
+        self.gpu.measure_processes(elapsed, &mut processes);
+        processes
+    }
 }
 
 impl Default for Sampler {
@@ -104,7 +122,7 @@ impl Default for Sampler {
 
 #[cfg(test)]
 mod tests {
-    use std::thread;
+    use std::{thread, time::Duration};
 
     use super::*;
     use crate::process::Timebase;
@@ -159,7 +177,7 @@ mod tests {
             measure!("network", sampler.network.sample(INTERVAL));
             measure!("disk", sampler.disk.sample(INTERVAL));
             measure!("power", sampler.power.sample());
-            let mut processes = measure!("processes", sampler.processes.sample(INTERVAL));
+            let mut processes = measure!("processes", sampler.processes.sample(INTERVAL)).unwrap();
             measure!(
                 "gpu loads",
                 sampler.gpu.measure_processes(INTERVAL, &mut processes)

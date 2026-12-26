@@ -75,16 +75,16 @@ struct KnownInterface {
 
 impl NetworkCollector {
     pub(crate) fn new() -> Self {
-        let mut collector = Self {
+        Self {
             buffer: Vec::new(),
             interfaces: Vec::new(),
             display_names: display_names(),
             socket: open_socket(),
-        };
-        collector.sample(Duration::ZERO);
-        collector
+        }
     }
 
+    /// Returns the traffic. The first call sets the baseline, so its rates are
+    /// zero.
     pub(crate) fn sample(&mut self, elapsed: Duration) -> NetworkSample {
         let mut sample = NetworkSample::default();
         let mut known = mem::take(&mut self.interfaces);
