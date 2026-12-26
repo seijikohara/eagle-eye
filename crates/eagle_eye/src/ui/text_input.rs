@@ -80,6 +80,7 @@ pub fn init(cx: &mut App) {
 pub struct TextChanged;
 
 /// The state of a text field.
+#[derive(Debug)]
 pub struct TextInput {
     focus_handle: FocusHandle,
     label: SharedString,
@@ -578,7 +579,7 @@ impl Element for TextLine {
         cx: &mut App,
     ) -> TextLinePrepaint {
         let theme = cx.theme();
-        let (placeholder_color, caret_color) = (theme.text_faint, theme.focus_ring);
+        let (placeholder_color, caret_color) = (theme.text_muted, theme.focus_ring);
         let input = self.input.read(cx);
         let style = window.text_style();
         let (text, color) = if input.content.is_empty() {

@@ -13,6 +13,9 @@ use objc2_io_kit::{
     kIORegistryIterateRecursively,
 };
 
+/// The plane that shows which driver serves which device.
+pub(crate) const SERVICE_PLANE: &CStr = c"IOService";
+
 /// A registry dictionary with string keys.
 pub(crate) type Properties = CFDictionary<CFString, CFType>;
 
@@ -27,17 +30,18 @@ impl Drop for Entry {
 }
 
 impl Entry {
-    /// Returns every service that matches `class`.
-    pub(crate) fn matching(class: &CStr) -> Entries {
+    /// Returns every service that matches `class`, or `None` if the kernel does
+    /// not list them.
+    pub(crate) fn matching(class: &CStr) -> Option<Entries> {
         let mut iterator: io_iterator_t = 0;
         // SAFETY: `class` is NUL-terminated, and `iterator` is writable. The
         // matching dictionary passes straight to the call that consumes it.
         let status = unsafe {
             let matching = IOServiceMatching(class.as_ptr())
                 .map(|matching| CFRetained::cast_unchecked::<CFDictionary>(matching));
-            IOServiceGetMatchingServices(kIOMainPortDefault, matching, &mut iterator)
+            IOServiceGetMatchingServices(kIOMainPortDefault, matching, &raw mut iterator)
         };
-        Entries(if status == 0 { iterator } else { 0 })
+        (status == 0).then_some(Entries(iterator))
     }
 
     /// Returns the entry at `path`, such as `IODeviceTree:/cpus`.
@@ -50,26 +54,25 @@ impl Entry {
         (entry != 0).then_some(Self(entry))
     }
 
-    /// Returns the direct children of this entry in `plane`.
-    pub(crate) fn children(&self, plane: &CStr) -> Entries {
+    /// Returns the direct children of this entry in `plane`, or `None` if the
+    /// kernel does not list them.
+    pub(crate) fn children(&self, plane: &CStr) -> Option<Entries> {
         let mut iterator: io_iterator_t = 0;
         let mut name = [0; 128];
-        if copy_name(plane, &mut name).is_none() {
-            return Entries(0);
-        }
+        copy_name(plane, &mut name)?;
         // SAFETY: `name` is a NUL-terminated `io_name_t`, and `iterator` is
         // writable.
         let status = unsafe {
-            IORegistryEntryGetChildIterator(self.0, name.as_mut_ptr().cast(), &mut iterator)
+            IORegistryEntryGetChildIterator(self.0, name.as_mut_ptr().cast(), &raw mut iterator)
         };
-        Entries(if status == 0 { iterator } else { 0 })
+        (status == 0).then_some(Entries(iterator))
     }
 
     /// Returns an identifier that is unique until the next restart.
     fn id(&self) -> Option<u64> {
         let mut id = 0;
         // SAFETY: `id` is writable.
-        let status = unsafe { IORegistryEntryGetRegistryEntryID(self.0, &mut id) };
+        let status = unsafe { IORegistryEntryGetRegistryEntryID(self.0, &raw mut id) };
         (status == 0).then_some(id)
     }
 
@@ -79,8 +82,9 @@ impl Entry {
         unsafe { IORegistryEntryCreateCFProperty(self.0, Some(&key), None, 0) }
     }
 
-    pub(crate) fn integer(&self, key: &'static str) -> Option<i64> {
-        self.property(key)?.downcast_ref::<CFNumber>()?.as_i64()
+    /// Returns an integer, or `None` if `T` cannot hold it.
+    pub(crate) fn integer<T: TryFrom<i64>>(&self, key: &'static str) -> Option<T> {
+        to_integer(self.property(key)?)
     }
 
     pub(crate) fn boolean(&self, key: &'static str) -> Option<bool> {
@@ -95,6 +99,11 @@ impl Entry {
         Some(self.property(key)?.downcast_ref::<CFData>()?.to_vec())
     }
 
+    /// Returns a text of the device tree, which stores it as bytes.
+    pub(crate) fn device_tree_text(&self, key: &'static str) -> Option<String> {
+        parse_device_tree_text(&self.data(key)?)
+    }
+
     pub(crate) fn dictionary(&self, key: &'static str) -> Option<CFRetained<Properties>> {
         into_properties(self.property(key)?)
     }
@@ -102,7 +111,7 @@ impl Entry {
     /// Returns a dictionary of this entry or of its closest ancestor.
     pub(crate) fn inherited_dictionary(&self, key: &'static str) -> Option<CFRetained<Properties>> {
         let mut plane = [0; 128];
-        copy_name(c"IOService", &mut plane)?;
+        copy_name(SERVICE_PLANE, &mut plane)?;
         let key = CFString::from_static_str(key);
         // SAFETY: `plane` is a NUL-terminated `io_name_t`. A missing allocator
         // selects the default allocator.
@@ -132,7 +141,7 @@ impl Entry {
     }
 }
 
-/// An owned iterator over registry entries.
+/// An owned iterator over registry entries. It is zero if there are none.
 #[derive(Debug)]
 pub(crate) struct Entries(io_iterator_t);
 
@@ -190,12 +199,14 @@ impl<T> KnownEntries<T> {
     }
 }
 
-/// Reads an integer from a registry dictionary.
-pub(crate) fn integer(properties: &Properties, key: &'static str) -> Option<i64> {
-    properties
-        .get(&CFString::from_static_str(key))?
-        .downcast_ref::<CFNumber>()?
-        .as_i64()
+/// Reads an integer from a registry dictionary. Returns `None` if `T` cannot
+/// hold it.
+pub(crate) fn integer<T: TryFrom<i64>>(properties: &Properties, key: &'static str) -> Option<T> {
+    to_integer(properties.get(&CFString::from_static_str(key))?)
+}
+
+fn to_integer<T: TryFrom<i64>>(value: CFRetained<CFType>) -> Option<T> {
+    T::try_from(value.downcast_ref::<CFNumber>()?.as_i64()?).ok()
 }
 
 /// Reads a string from a registry dictionary.
@@ -211,9 +222,40 @@ fn into_properties(value: CFRetained<CFType>) -> Option<CFRetained<Properties>> 
     Some(unsafe { CFRetained::cast_unchecked::<Properties>(dictionary) })
 }
 
+/// Returns the text in front of the terminator, or `None` if it is empty or not
+/// a text.
+fn parse_device_tree_text(bytes: &[u8]) -> Option<String> {
+    let text = CStr::from_bytes_until_nul(bytes).ok()?.to_str().ok()?;
+    (!text.is_empty()).then(|| text.to_owned())
+}
+
 /// Copies `text` and its terminator into a fixed-size C buffer.
 fn copy_name(text: &CStr, buffer: &mut [u8]) -> Option<()> {
     let bytes = text.to_bytes_with_nul();
     buffer.get_mut(..bytes.len())?.copy_from_slice(bytes);
     Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_an_integer_outside_the_range_of_the_type() {
+        let key = CFString::from_static_str("value");
+        let value: CFRetained<CFType> = CFNumber::new_i64(-1).into();
+        let properties = CFDictionary::from_slices(&[&*key], &[&*value]);
+        assert_eq!(integer::<i64>(&properties, "value"), Some(-1));
+        assert_eq!(integer::<u32>(&properties, "value"), None);
+        assert_eq!(integer::<i64>(&properties, "missing"), None);
+    }
+
+    #[test]
+    fn reads_only_a_terminated_text_from_the_device_tree() {
+        let text = parse_device_tree_text;
+        assert_eq!(text(b"LPDDR5\0\0\0").as_deref(), Some("LPDDR5"));
+        assert_eq!(text(b"LPDDR5"), None);
+        assert_eq!(text(b"\0"), None);
+        assert_eq!(text(b"\xff\0"), None);
+    }
 }

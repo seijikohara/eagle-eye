@@ -21,7 +21,7 @@ If the build fails with `xcrun: error: invalid active developer path`, run `xcod
 ## Measure the performance
 
 A change must not make the monitor a load for the Mac.
-To measure the preparation of the frames on your Mac, run this command:
+To measure the preparation of the frames for a Mac with about 450 processes, run this command before and after your change:
 
 ```sh
 cargo run --release --example frame_cost --features fixtures
@@ -71,6 +71,9 @@ The date is the date in Japan. `N` counts the releases of that day and starts at
 
 To build the same commit again, run `gh workflow run release.yml --ref main`.
 The new release gets the next number.
+
+The [Homebrew tap](https://github.com/seijikohara/homebrew-tap) looks for a new release once a day.
+To update the cask immediately, run `gh workflow run update.yml --repo seijikohara/homebrew-tap`.
 
 If the release workflow fails, no release appears. Correct the cause, and run the workflow again.
 If the nightly workflow fails, the previous nightly build stays available.

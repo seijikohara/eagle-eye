@@ -1,4 +1,5 @@
-//! The latest use of each process, for the small charts in the process table.
+//! The latest use of each process, for the small charts in the process table and
+//! for the charts in the process details.
 
 use std::collections::HashMap;
 
@@ -15,12 +16,37 @@ pub const SAMPLES: usize = BARS * SAMPLES_PER_BAR;
 /// The height of each bar as a share of the chart height, oldest first.
 pub type Trend = [f32; BARS];
 
+/// The use of one process in each of the latest samples as a share of the chart
+/// height, oldest first. `None` if the sample does not contain the process.
+///
+/// A past sample contains only the busiest processes. A missing process can
+/// therefore have used the resource, so its use is not zero.
+pub type RecentUse = [Option<f32>; SAMPLES];
+
 /// The latest samples of one process. Sample `n` is at index `n % SAMPLES`.
 #[derive(Clone, Debug)]
 struct Track {
     values: [[f32; SAMPLES]; Column::MEASUREMENTS.len()],
+    /// The samples that contain the process, with one bit for each index.
+    present: u64,
     /// The number of samples when the process was last present.
     last_seen: usize,
+}
+
+const _: () = assert!(SAMPLES <= u64::BITS as usize);
+
+impl Track {
+    fn new() -> Self {
+        Self {
+            values: [[0.; SAMPLES]; Column::MEASUREMENTS.len()],
+            present: 0,
+            last_seen: 0,
+        }
+    }
+
+    fn contains(&self, index: usize) -> bool {
+        self.present & (1 << index) != 0
+    }
 }
 
 /// The latest [`SAMPLES`] samples of all processes.
@@ -59,13 +85,12 @@ impl Trends {
         let index = self.count % SAMPLES;
         self.count += 1;
         for process in &snapshot.processes {
-            let track = self.tracks.entry(process.identity.id).or_insert_with(|| {
-                Box::new(Track {
-                    values: [[0.; SAMPLES]; Column::MEASUREMENTS.len()],
-                    last_seen: 0,
-                })
-            });
+            let track = self
+                .tracks
+                .entry(process.identity.id)
+                .or_insert_with(|| Box::new(Track::new()));
             track.last_seen = self.count;
+            track.present |= 1 << index;
             for (values, column) in track.values.iter_mut().zip(Column::MEASUREMENTS) {
                 values[index] = column.value(process).unwrap_or(0.) as f32;
             }
@@ -110,14 +135,34 @@ impl Trends {
             let bar = BARS - 1 - (end - 1 - sample) / SAMPLES_PER_BAR;
             trend[bar] = trend[bar].max(totals[sample % SAMPLES]);
         }
-        let highest = trend.iter().copied().fold(0., f32::max);
+        self.scale(&mut trend, column);
+        Some(trend)
+    }
+
+    /// Returns the use of the process `id` in each of the latest samples. The
+    /// result is `None` if no sample contains the process, and for a column
+    /// that does not measure resource use.
+    pub fn recent_use(&self, id: ProcessId, column: Column) -> Option<RecentUse> {
+        let track = self.tracks.get(&id)?;
+        let mut values = track.values[position(column)?];
+        self.scale(&mut values, column);
+        let mut recent = [None; SAMPLES];
+        for sample in self.count.saturating_sub(SAMPLES)..self.count {
+            let index = sample % SAMPLES;
+            recent[sample + SAMPLES - self.count] = track.contains(index).then_some(values[index]);
+        }
+        Some(recent)
+    }
+
+    /// Converts the values of `column` into shares of the chart height.
+    fn scale(&self, values: &mut [f32], column: Column) {
+        let highest = values.iter().copied().fold(0., f32::max);
         let full_height = highest.max(self.smallest_full_height(column));
         if full_height > 0. {
-            for share in &mut trend {
-                *share /= full_height;
+            for value in values {
+                *value /= full_height;
             }
         }
-        Some(trend)
     }
 
     /// Returns the smallest value that fills the height of a chart.
@@ -282,6 +327,40 @@ mod tests {
             .flat_map(|sample| [sample; SAMPLES_PER_BAR]);
         let trends = Trends::from_samples(samples);
         assert_eq!(cpu(&trends, id)[BARS - 3..], [1., 0., 1.]);
+    }
+
+    #[test]
+    fn the_recent_use_ends_with_the_newest_sample() {
+        let mut trends = Trends::default();
+        let id = record(&mut trends, [20., 40., 80.]);
+        let recent = trends.recent_use(id, Column::Cpu).unwrap();
+        assert_eq!(recent[SAMPLES - 3..], [0.25, 0.5, 1.].map(Some));
+        assert_eq!(recent[..SAMPLES - 3], [None; SAMPLES - 3]);
+
+        record(&mut trends, [80.; SAMPLES - 1]);
+        record(&mut trends, [40.]);
+        let recent = trends.recent_use(id, Column::Cpu).unwrap();
+        assert_eq!(recent[SAMPLES - 1], Some(0.5));
+        assert_eq!(recent[..SAMPLES - 1], [Some(1.); SAMPLES - 1]);
+    }
+
+    #[test]
+    fn the_recent_use_tells_a_missing_sample_from_no_use() {
+        let process = |cpu| fixtures::process(500, 1, "worker", Some(cpu));
+        let samples = [vec![process(40.)], Vec::new(), vec![process(0.)]].map(sample);
+        let trends = Trends::from_samples(&samples);
+        let id = process(0.).identity.id;
+        let cpu = trends.recent_use(id, Column::Cpu).unwrap();
+        assert_eq!(cpu[SAMPLES - 3..], [Some(1.), None, Some(0.)]);
+    }
+
+    #[test]
+    fn the_recent_use_needs_a_known_process_and_a_measurement() {
+        let mut trends = Trends::default();
+        let id = record(&mut trends, [20.]);
+        let unknown = fixtures::process(501, 1, "other", Some(0.)).identity.id;
+        assert_eq!(trends.recent_use(id, Column::Path), None);
+        assert_eq!(trends.recent_use(unknown, Column::Cpu), None);
     }
 
     #[test]

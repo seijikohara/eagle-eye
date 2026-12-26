@@ -7,9 +7,12 @@ use gpui::{
 };
 
 use crate::{
-    actions::{self, RestoreDefaults, ReturnToLive, ToggleAlerts, TogglePause, ToggleSettings},
+    actions::{
+        self, RestoreDefaults, ReturnToLive, SortBy, ToggleAlerts, TogglePause, ToggleSettings,
+    },
     alerts::Alert,
     assets::Icon,
+    facts::host_summary,
     format,
     history::system_time,
     monitor::Monitor,
@@ -25,8 +28,6 @@ use crate::{
 
 /// The space for the buttons that macOS draws.
 const WINDOW_BUTTONS_WIDTH: Pixels = px(86.);
-/// A narrower window shows only the name of the chip.
-const MIN_WIDTH_FOR_HOST_DETAILS: Pixels = px(1_080.);
 /// The number of alerts that the list shows.
 const LISTED_ALERTS: usize = 8;
 
@@ -57,6 +58,11 @@ impl TitleBar {
     /// Shows `popover` instead of the current one, or hides it.
     pub fn toggle(&mut self, popover: Popover, cx: &mut Context<Self>) {
         self.popover = (self.popover != Some(popover)).then_some(popover);
+        cx.notify();
+    }
+
+    pub fn show(&mut self, popover: Popover, cx: &mut Context<Self>) {
+        self.popover = Some(popover);
         cx.notify();
     }
 
@@ -103,17 +109,8 @@ impl TitleBar {
             }))
     }
 
-    fn render_host(host: &HostInfo, has_details: bool, cx: &Context<Self>) -> impl IntoElement {
+    fn render_host(host: &HostInfo, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let cores = match host.gpu_cores {
-            Some(gpu_cores) => format!("{} CPU and {gpu_cores} GPU cores", host.core_count()),
-            None => format!("{} CPU cores", host.core_count()),
-        };
-        let details = format!(
-            "{cores}, {} memory, macOS {}",
-            format::memory(host.memory),
-            host.os_version
-        );
         div()
             .flex()
             .items_baseline()
@@ -125,15 +122,13 @@ impl TitleBar {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(host.chip.clone()),
             )
-            .when(has_details, |this| {
-                this.child(
-                    div()
-                        .truncate()
-                        .text_size(px(11.5))
-                        .text_color(theme.text_muted)
-                        .child(details),
-                )
-            })
+            .child(
+                div()
+                    .truncate()
+                    .text_size(px(11.5))
+                    .text_color(theme.text_muted)
+                    .child(host_summary(host)),
+            )
     }
 
     fn render_ranges(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -270,7 +265,7 @@ impl TitleBar {
 
     fn render_alert(&self, index: usize, alert: Alert, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let sort = actions::sort_by(Column::for_resource(alert.condition.resource()));
+        let sort = SortBy(Column::for_resource(alert.condition.resource()));
         let hover = theme.hover;
         let (mark, period) = match alert.ended_at {
             None => (
@@ -298,9 +293,7 @@ impl TitleBar {
                 this.monitor
                     .update(cx, |monitor, cx| monitor.pin(alert.started_at, cx));
                 // The table then shows which process caused the alert.
-                if let Some(action) = &sort {
-                    window.dispatch_action(action.boxed_clone(), cx);
-                }
+                window.dispatch_action(Box::new(sort), cx);
             }))
             .child(div().pt(px(2.)).child(mark))
             .child(
@@ -316,7 +309,7 @@ impl TitleBar {
 }
 
 impl Render for TitleBar {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let monitor = self.monitor.read(cx);
         let theme = cx.theme();
         let pinned = monitor.pinned_time();
@@ -332,10 +325,7 @@ impl Render for TitleBar {
             }
             None => Button::icon_only("alerts", "Show alerts", Icon::Bell),
         };
-        let has_details = window.viewport_size().width >= MIN_WIDTH_FOR_HOST_DETAILS;
-        let host = monitor
-            .host()
-            .map(|host| Self::render_host(host, has_details, cx));
+        let host = monitor.host().map(|host| Self::render_host(host, cx));
         div()
             .id("title-bar")
             .flex()

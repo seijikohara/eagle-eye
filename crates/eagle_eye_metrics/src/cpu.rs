@@ -1,13 +1,13 @@
 //! Processor load per core and per core cluster.
 
-use std::{ops::Range, ptr};
+use std::{ffi::CString, ops::Range, ptr};
 
 use mach2::{
-    kern_return::KERN_SUCCESS, mach_init::mach_host_self, mach_port::mach_port_deallocate,
-    traps::mach_task_self, vm::mach_vm_deallocate,
+    kern_return::KERN_SUCCESS, mach_host::host_processor_info, traps::mach_task_self,
+    vm::mach_vm_deallocate,
 };
 
-use crate::sys::{registry::Entry, sysctl};
+use crate::sys::{self, registry::Entry, sysctl};
 
 /// `PROCESSOR_CPU_LOAD_INFO` from `mach/processor_info.h`.
 const PROCESSOR_CPU_LOAD_INFO: i32 = 2;
@@ -40,6 +40,23 @@ pub struct CoreCluster {
     pub name: String,
     /// The positions of the cluster's cores in [`CpuSample::cores`].
     pub cores: Range<usize>,
+}
+
+/// A type of processor core, and the caches that its cores use.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CoreGroup {
+    /// The name that macOS gives to the core type, such as "Performance".
+    pub name: String,
+    /// Number of logical cores.
+    pub cores: usize,
+    /// Size of the instruction cache of each core, in bytes.
+    pub l1_instruction_cache: Option<u64>,
+    /// Size of the data cache of each core, in bytes.
+    pub l1_data_cache: Option<u64>,
+    /// Size of each L2 cache, in bytes. Several cores share one L2 cache.
+    pub l2_cache: Option<u64>,
+    /// Number of L2 caches.
+    pub l2_cache_count: Option<usize>,
 }
 
 /// Processor load since the previous sample.
@@ -89,15 +106,24 @@ pub(crate) struct CpuCollector {
 impl CpuCollector {
     pub(crate) fn new() -> (Self, Vec<CoreCluster>) {
         let previous = read_ticks();
-        let (order, clusters) = arrange_cores(previous.len(), &core_types(), &performance_levels());
+        let (order, clusters) = arrange_cores(previous.len(), &core_types(), &core_groups());
         (Self { order, previous }, clusters)
     }
 
     pub(crate) fn sample(&mut self) -> CpuSample {
-        let current = read_ticks();
+        self.measure(read_ticks())
+    }
+
+    /// Returns the load since the previous reading. `current` is empty if the
+    /// kernel did not answer.
+    fn measure(&mut self, current: Vec<Ticks>) -> CpuSample {
         if current.len() != self.previous.len() {
-            // The kernel did not answer. Keep the previous reading so that the
-            // next sample covers the gap.
+            // The kernel did not answer now, or it did not answer at the start.
+            // In the first case, the previous reading stays so that the next
+            // sample covers the gap.
+            if !current.is_empty() {
+                self.previous = current;
+            }
             return CpuSample {
                 cores: vec![CpuLoad::default(); self.order.len()],
                 load_average: load_average(),
@@ -140,21 +166,20 @@ fn read_ticks() -> Vec<Ticks> {
     let mut processor_count = 0;
     let mut info = ptr::null_mut();
     let mut info_count = 0;
-    // SAFETY: Every output pointer is writable. The host port is released
-    // right after the call.
-    let status = unsafe {
-        let host = mach_host_self();
-        let status = mach2::mach_host::host_processor_info(
-            host,
-            PROCESSOR_CPU_LOAD_INFO,
-            &mut processor_count,
-            &mut info,
-            &mut info_count,
-        );
-        mach_port_deallocate(mach_task_self(), host);
-        status
-    };
+    let status = sys::with_host_port(|host| {
+        // SAFETY: The port is valid, and every output pointer is writable.
+        unsafe {
+            host_processor_info(
+                host,
+                PROCESSOR_CPU_LOAD_INFO,
+                &raw mut processor_count,
+                &raw mut info,
+                &raw mut info_count,
+            )
+        }
+    });
     if status != KERN_SUCCESS || info.is_null() {
+        log::warn!("Cannot read the processor load: Mach error {status}");
         return Vec::new();
     }
 
@@ -190,38 +215,46 @@ fn load_average() -> [f64; 3] {
     averages
 }
 
-/// A core type and its number of logical cores, fastest first.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct PerformanceLevel {
-    name: String,
-    cores: usize,
+/// Returns the core types of this Mac, fastest first.
+pub(crate) fn core_groups() -> Vec<CoreGroup> {
+    let count = sysctl::read::<i32>(c"hw.nperflevels").unwrap_or(0);
+    (0..count).filter_map(read_core_group).collect()
 }
 
-fn performance_levels() -> Vec<PerformanceLevel> {
-    let count = sysctl::read::<i32>(c"hw.nperflevels").unwrap_or(0);
-    (0..count)
-        .filter_map(|level| {
-            let name = std::ffi::CString::new(format!("hw.perflevel{level}.name")).ok()?;
-            let cores = std::ffi::CString::new(format!("hw.perflevel{level}.logicalcpu")).ok()?;
-            Some(PerformanceLevel {
-                name: sysctl::read_string(&name)?,
-                cores: usize::try_from(sysctl::read::<i32>(&cores)?).ok()?,
-            })
-        })
-        .collect()
+/// Reads a core type. macOS calls it a performance level.
+fn read_core_group(level: i32) -> Option<CoreGroup> {
+    let cores = level_value(level, "logicalcpu")?;
+    Some(CoreGroup {
+        name: sysctl::read_string(&level_key(level, "name")?)?,
+        cores,
+        l1_instruction_cache: level_value(level, "l1icachesize"),
+        l1_data_cache: level_value(level, "l1dcachesize"),
+        l2_cache: level_value(level, "l2cachesize"),
+        l2_cache_count: level_value(level, "cpusperl2")
+            .and_then(|sharing| cache_count(cores, sharing)),
+    })
+}
+
+fn level_key(level: i32, name: &str) -> Option<CString> {
+    CString::new(format!("hw.perflevel{level}.{name}")).ok()
+}
+
+fn level_value<T: TryFrom<i32>>(level: i32, name: &str) -> Option<T> {
+    T::try_from(sysctl::read(&level_key(level, name)?)?).ok()
+}
+
+/// Returns the number of caches if at most `sharing` cores share one cache.
+fn cache_count(cores: usize, sharing: usize) -> Option<usize> {
+    (sharing > 0).then(|| cores.div_ceil(sharing))
 }
 
 /// Returns the type letter of each logical processor, such as `b'P'`.
 fn core_types() -> Vec<Option<u8>> {
-    let Some(processors) = Entry::at_path(c"IODeviceTree:/cpus") else {
-        return Vec::new();
-    };
+    let processors = Entry::at_path(c"IODeviceTree:/cpus")
+        .and_then(|processors| processors.children(c"IODeviceTree"));
     let mut types = Vec::new();
-    for processor in processors.children(c"IODeviceTree") {
-        let Some(index) = processor
-            .integer("logical-cpu-id")
-            .and_then(|index| usize::try_from(index).ok())
-        else {
+    for processor in processors.into_iter().flatten() {
+        let Some(index) = processor.integer::<usize>("logical-cpu-id") else {
             continue;
         };
         if types.len() <= index {
@@ -234,33 +267,49 @@ fn core_types() -> Vec<Option<u8>> {
     types
 }
 
+/// Returns the letter that the device tree uses for the cores of `group`.
+///
+/// The letter `P` always means the fastest cores. macOS calls them "Performance"
+/// up to the M4 generation. Since the M5 generation, it calls them "Super", and
+/// "Performance" is the name of the cores with the letter `M`.
+fn type_letter(group: &CoreGroup, groups: &[CoreGroup]) -> Option<u8> {
+    match group.name.as_str() {
+        "Super" => Some(b'P'),
+        "Performance" if groups.iter().any(|group| group.name == "Super") => Some(b'M'),
+        "Performance" => Some(b'P'),
+        "Efficiency" => Some(b'E'),
+        _ => None,
+    }
+}
+
 /// Groups cores by type.
 ///
-/// The kernel numbers cores in hardware order, which differs between chips.
-/// The device tree names the type of each core with the first letter of its
-/// performance level. If the two sources disagree, all cores form one group.
+/// The kernel numbers cores in hardware order, which differs between chips. The
+/// device tree contains the type of each core. If it does not match the
+/// performance levels, all cores form one group.
 fn arrange_cores(
     core_count: usize,
     core_types: &[Option<u8>],
-    levels: &[PerformanceLevel],
+    groups: &[CoreGroup],
 ) -> (Vec<usize>, Vec<CoreCluster>) {
     let mut order = Vec::with_capacity(core_count);
-    let mut clusters = Vec::with_capacity(levels.len());
-    for level in levels {
+    let mut clusters = Vec::with_capacity(groups.len());
+    for group in groups {
+        let Some(letter) = type_letter(group, groups) else {
+            break;
+        };
         let start = order.len();
-        order.extend((0..core_count).filter(|&index| {
-            core_types.get(index).copied().flatten() == level.name.bytes().next()
-        }));
-        if order.len() - start != level.cores {
+        order.extend((0..core_count).filter(|&index| core_types.get(index) == Some(&Some(letter))));
+        if order.len() - start != group.cores {
             break;
         }
         clusters.push(CoreCluster {
-            name: level.name.clone(),
+            name: group.name.clone(),
             cores: start..order.len(),
         });
     }
 
-    if clusters.is_empty() || clusters.len() != levels.len() || order.len() != core_count {
+    if clusters.is_empty() || clusters.len() != groups.len() || order.len() != core_count {
         return (
             (0..core_count).collect(),
             vec![CoreCluster {
@@ -276,10 +325,14 @@ fn arrange_cores(
 mod tests {
     use super::*;
 
-    fn level(name: &str, cores: usize) -> PerformanceLevel {
-        PerformanceLevel {
+    fn group(name: &str, cores: usize) -> CoreGroup {
+        CoreGroup {
             name: name.to_owned(),
             cores,
+            l1_instruction_cache: None,
+            l1_data_cache: None,
+            l2_cache: None,
+            l2_cache_count: None,
         }
     }
 
@@ -327,26 +380,97 @@ mod tests {
     #[test]
     fn lists_the_fastest_cluster_first() {
         let types = [Some(b'E'), Some(b'E'), Some(b'P'), Some(b'P'), Some(b'P')];
-        let levels = [level("Performance", 3), level("Efficiency", 2)];
-        let (order, clusters) = arrange_cores(5, &types, &levels);
+        let groups = [group("Performance", 3), group("Efficiency", 2)];
+        let (order, clusters) = arrange_cores(5, &types, &groups);
         assert_eq!(order, [2, 3, 4, 0, 1]);
         assert_eq!(clusters[0].cores, 0..3);
         assert_eq!(clusters[1].cores, 3..5);
     }
 
     #[test]
+    fn separates_the_core_types_of_the_m5_generation() {
+        let arrange = |letters: &[u8], groups: &[CoreGroup]| {
+            let types: Vec<_> = letters.iter().copied().map(Some).collect();
+            arrange_cores(types.len(), &types, groups)
+        };
+        let cluster = |name: &str, cores| CoreCluster {
+            name: name.to_owned(),
+            cores,
+        };
+
+        let (order, clusters) = arrange(b"EEEPP", &[group("Super", 2), group("Efficiency", 3)]);
+        assert_eq!(order, [3, 4, 0, 1, 2]);
+        assert_eq!(
+            clusters,
+            [cluster("Super", 0..2), cluster("Efficiency", 2..5)]
+        );
+
+        let (order, clusters) = arrange(b"MMMPP", &[group("Super", 2), group("Performance", 3)]);
+        assert_eq!(order, [3, 4, 0, 1, 2]);
+        assert_eq!(
+            clusters,
+            [cluster("Super", 0..2), cluster("Performance", 2..5)]
+        );
+    }
+
+    #[test]
     fn uses_one_cluster_when_core_types_are_unknown() {
-        let (order, clusters) = arrange_cores(4, &[], &[]);
-        assert_eq!(order, [0, 1, 2, 3]);
-        assert_eq!(clusters.len(), 1);
-        assert_eq!(clusters[0].cores, 0..4);
+        for (types, groups) in [(&[][..], &[][..]), (&[None; 4], &[group("Other", 4)])] {
+            let (order, clusters) = arrange_cores(4, types, groups);
+            assert_eq!(order, [0, 1, 2, 3]);
+            assert_eq!(clusters.len(), 1);
+            assert_eq!(clusters[0].cores, 0..4);
+        }
     }
 
     #[test]
     fn uses_one_cluster_when_counts_disagree() {
         let types = [Some(b'E'), Some(b'P')];
-        let levels = [level("Performance", 2), level("Efficiency", 1)];
-        assert_eq!(arrange_cores(2, &types, &levels).1.len(), 1);
+        let groups = [group("Performance", 2), group("Efficiency", 1)];
+        assert_eq!(arrange_cores(2, &types, &groups).1.len(), 1);
+    }
+
+    #[test]
+    fn counts_the_caches_that_cores_share() {
+        assert_eq!(cache_count(6, 3), Some(2));
+        assert_eq!(cache_count(4, 4), Some(1));
+        // One cache of a chip with disabled cores serves fewer cores.
+        assert_eq!(cache_count(7, 4), Some(2));
+        assert_eq!(cache_count(4, 0), None);
+    }
+
+    fn ticks(user: u32, idle: u32) -> Ticks {
+        Ticks {
+            user,
+            idle,
+            ..Ticks::default()
+        }
+    }
+
+    fn busy_shares(sample: &CpuSample) -> Vec<f32> {
+        sample.cores.iter().map(|core| core.busy()).collect()
+    }
+
+    #[test]
+    fn a_sample_has_the_cores_in_display_order() {
+        let mut collector = CpuCollector {
+            order: vec![2, 0, 1],
+            previous: vec![Ticks::default(); 3],
+        };
+        let sample = collector.measure(vec![ticks(0, 100), ticks(25, 75), ticks(50, 50)]);
+        assert_eq!(busy_shares(&sample), [0.5, 0.0, 0.25]);
+        assert_eq!(sample.total.busy(), 0.25);
+    }
+
+    #[test]
+    fn the_next_sample_covers_a_missing_reading() {
+        let mut collector = CpuCollector {
+            order: vec![0],
+            previous: vec![ticks(1_000, 1_000)],
+        };
+        assert_eq!(busy_shares(&collector.measure(Vec::new())), [0.0]);
+        let sample = collector.measure(vec![ticks(1_020, 1_180)]);
+        assert_eq!(busy_shares(&sample), [0.1]);
     }
 
     #[test]
@@ -357,5 +481,14 @@ mod tests {
         assert_eq!(sample.cores.len(), expected);
         assert_eq!(clusters.last().unwrap().cores.end, expected);
         assert!((0.0..=1.0001).contains(&sample.total.busy()));
+    }
+
+    #[test]
+    fn recovers_from_a_missing_first_reading() {
+        let (mut collector, _) = CpuCollector::new();
+        let cores = collector.previous.len();
+        collector.previous.clear();
+        assert_eq!(collector.sample().cores.len(), cores);
+        assert_eq!(collector.previous.len(), cores);
     }
 }

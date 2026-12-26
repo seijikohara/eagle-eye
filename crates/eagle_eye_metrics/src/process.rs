@@ -2,9 +2,9 @@
 
 use std::{
     collections::HashMap,
-    ffi::{CStr, c_void},
+    ffi::CStr,
     io,
-    mem::{self, MaybeUninit, offset_of},
+    mem::{self, MaybeUninit},
     path::Path,
     ptr,
     sync::Arc,
@@ -12,30 +12,25 @@ use std::{
 };
 
 use crate::{
-    host::system_time,
-    rate::ByteCounters,
-    rate::per_second,
-    sys::connections::ConnectionMonitor,
-    sys::sysctl::{self, PlainData},
+    rate::{self, per_second},
+    sys::{
+        self,
+        connections::ConnectionMonitor,
+        process_info::{self, KernelProcess, ResourceUsage, Timebase},
+        sysctl,
+    },
 };
 
-/// `RUSAGE_INFO_V6` from `sys/resource.h`.
-const RUSAGE_INFO_V6: i32 = 6;
-/// The largest path that `proc_pidpath` returns.
-const MAX_PATH_BYTES: usize = 4 * libc::MAXPATHLEN as usize;
-/// `SSTOP` from `sys/proc.h`.
-const STATE_STOPPED: u8 = 4;
-/// `SZOMB` from `sys/proc.h`.
-const STATE_ZOMBIE: u8 = 5;
+/// The value of `sysconf(_SC_GETPW_R_SIZE_MAX)` on macOS.
+const USER_RECORD_BYTES: usize = 4_096;
 
 /// Identifies one process for the life of the Mac.
 ///
 /// macOS reuses process IDs. The start time tells two processes with the same
 /// ID apart.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ProcessId {
-    /// The process ID that commands such as `kill` accept.
-    pub pid: i32,
+    pid: i32,
     /// Start time in microseconds since the Unix epoch.
     started_at_micros: u64,
 }
@@ -52,12 +47,21 @@ impl ProcessId {
 
     /// Returns the ID of the process that uses `pid` now.
     pub fn of_running(pid: i32) -> Option<Self> {
-        let mut buffer = vec![0; size_of::<KernelProcess>()];
-        let mut mib = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PID, pid];
-        let bytes = sysctl::read_list(&mut mib, &mut buffer).ok()?;
-        sysctl::records::<KernelProcess>(bytes)
-            .map(|kernel| kernel.id())
-            .find(|id| id.pid == pid)
+        process_info::find(pid).map(|kernel| Self::of(&kernel))
+    }
+
+    fn of(kernel: &KernelProcess) -> Self {
+        Self::new(kernel.pid, sysctl::system_time(kernel.start_time))
+    }
+
+    /// Returns the process ID that commands such as `kill` accept.
+    pub fn pid(self) -> i32 {
+        self.pid
+    }
+
+    /// Returns when the process started.
+    pub fn started_at(self) -> SystemTime {
+        UNIX_EPOCH + Duration::from_micros(self.started_at_micros)
     }
 
     /// Returns whether the process started before `other`. The process IDs
@@ -83,8 +87,6 @@ pub struct ProcessIdentity {
     pub path: Option<String>,
     /// The account that owns the process.
     pub user: Arc<str>,
-    /// When the process started.
-    pub started_at: SystemTime,
 }
 
 /// Whether a process can run.
@@ -99,6 +101,16 @@ pub enum ProcessState {
     Zombie,
 }
 
+impl ProcessState {
+    fn of(kernel: &KernelProcess) -> Self {
+        match kernel.state {
+            process_info::STATE_STOPPED => Self::Stopped,
+            process_info::STATE_ZOMBIE => Self::Zombie,
+            _ => Self::Active,
+        }
+    }
+}
+
 /// Resource use since the previous sample.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ProcessUsage {
@@ -107,6 +119,12 @@ pub struct ProcessUsage {
     pub cpu_percent: f32,
     /// Physical memory footprint in bytes, as Activity Monitor shows it.
     pub memory: u64,
+    /// Memory in bytes that the process holds for the Neural Engine. Zero if
+    /// it holds none, and on versions before macOS 15, which do not report it.
+    ///
+    /// The value does not show activity, because the memory can stay allocated
+    /// while the process is idle. [`Self::memory`] can include it or not.
+    pub neural_engine_memory: u64,
     /// Bytes read from storage per second.
     pub disk_read_rate: f64,
     /// Bytes written to storage per second.
@@ -116,6 +134,20 @@ pub struct ProcessUsage {
 }
 
 impl ProcessUsage {
+    /// Adds the memory, which no counter contains, to the use since `previous`.
+    fn new(
+        usage: &ResourceUsage,
+        current: Counters,
+        previous: Counters,
+        elapsed: Duration,
+    ) -> Self {
+        Self {
+            memory: usage.base.ri_phys_footprint,
+            neural_engine_memory: usage.neural_engine_footprint,
+            ..current.usage_since(previous, elapsed)
+        }
+    }
+
     /// Returns bytes read and written per second.
     pub fn disk_rate(&self) -> f64 {
         self.disk_read_rate + self.disk_write_rate
@@ -132,6 +164,15 @@ pub struct ProcessTraffic {
 }
 
 impl ProcessTraffic {
+    /// Returns the traffic for an increase that took the time `elapsed`.
+    fn new(increase: rate::Counters, elapsed: Duration) -> Self {
+        let rates = increase.averaged_over(elapsed);
+        Self {
+            receive_rate: rates.inbound,
+            send_rate: rates.outbound,
+        }
+    }
+
     /// Returns bytes received and sent per second.
     pub fn rate(&self) -> f64 {
         self.receive_rate + self.send_rate
@@ -160,7 +201,9 @@ pub struct ProcessSample {
 /// Extra facts about one process, read on demand.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProcessDetails {
-    /// The command line, including the executable.
+    /// The command line, including the executable. It ends before the first
+    /// argument that can be an environment variable, such as `CC=clang`,
+    /// because macOS does not always separate them.
     pub arguments: Vec<String>,
     /// Number of threads.
     pub threads: Option<u32>,
@@ -177,76 +220,6 @@ pub enum Termination {
     Force,
 }
 
-/// The leading fields of `struct kinfo_proc` from `sys/sysctl.h`.
-#[derive(Clone, Copy)]
-#[repr(C)]
-struct KernelProcess {
-    start_time: libc::timeval,
-    _addresses: [u64; 2],
-    _flags: i32,
-    state: u8,
-    pid: i32,
-    _scheduling: [u8; 199],
-    command: [u8; 17],
-    _credentials: [u8; 160],
-    uid: u32,
-    _groups_and_memory: [u8; 136],
-    parent_pid: i32,
-    _session: [u8; 84],
-}
-
-// SAFETY: The structure consists only of integers.
-unsafe impl PlainData for KernelProcess {}
-
-const _: () = {
-    assert!(size_of::<KernelProcess>() == 648);
-    assert!(offset_of!(KernelProcess, state) == 36);
-    assert!(offset_of!(KernelProcess, pid) == 40);
-    assert!(offset_of!(KernelProcess, command) == 243);
-    assert!(offset_of!(KernelProcess, uid) == 420);
-    assert!(offset_of!(KernelProcess, parent_pid) == 560);
-};
-
-impl KernelProcess {
-    fn id(&self) -> ProcessId {
-        ProcessId::new(self.pid, system_time(self.start_time))
-    }
-
-    fn state(&self) -> ProcessState {
-        match self.state {
-            STATE_STOPPED => ProcessState::Stopped,
-            STATE_ZOMBIE => ProcessState::Zombie,
-            _ => ProcessState::Active,
-        }
-    }
-
-    fn command_name(&self) -> String {
-        let end = self
-            .command
-            .iter()
-            .position(|&byte| byte == 0)
-            .unwrap_or(self.command.len());
-        String::from_utf8_lossy(&self.command[..end]).into_owned()
-    }
-}
-
-/// `struct rusage_info_v6` from `sys/resource.h`.
-#[derive(Clone, Copy)]
-#[repr(C)]
-pub(crate) struct ResourceUsage {
-    pub(crate) base: libc::rusage_info_v4,
-    _flags: u64,
-    _performance_core_counters: [u64; 4],
-    energy_nanojoules: u64,
-    _reserved: [u64; 15],
-}
-
-const _: () = {
-    // 16 identifier bytes followed by 56 counters.
-    assert!(size_of::<ResourceUsage>() == 16 + 56 * 8);
-    assert!(offset_of!(ResourceUsage, energy_nanojoules) == 16 + 40 * 8);
-};
-
 /// Cumulative counters of one process.
 #[derive(Clone, Copy, Debug, Default)]
 struct Counters {
@@ -254,6 +227,32 @@ struct Counters {
     bytes_read: u64,
     bytes_written: u64,
     energy_nanojoules: u64,
+}
+
+impl Counters {
+    fn new(usage: &ResourceUsage, timebase: Timebase) -> Self {
+        let cpu_time = usage.base.ri_user_time + usage.base.ri_system_time;
+        Self {
+            cpu_nanoseconds: timebase.to_nanoseconds(cpu_time),
+            bytes_read: usage.base.ri_diskio_bytesread,
+            bytes_written: usage.base.ri_diskio_byteswritten,
+            energy_nanojoules: usage.energy_nanojoules,
+        }
+    }
+
+    /// Returns the use since `previous`. The memory stays zero, because no
+    /// counter contains it.
+    fn usage_since(self, previous: Self, elapsed: Duration) -> ProcessUsage {
+        let rate =
+            |counter: fn(&Self) -> u64| per_second(counter(&self), counter(&previous), elapsed);
+        ProcessUsage {
+            cpu_percent: (rate(|counters| counters.cpu_nanoseconds) / 1e9 * 100.0) as f32,
+            disk_read_rate: rate(|counters| counters.bytes_read),
+            disk_write_rate: rate(|counters| counters.bytes_written),
+            watts: (rate(|counters| counters.energy_nanojoules) / 1e9) as f32,
+            ..ProcessUsage::default()
+        }
+    }
 }
 
 struct TrackedProcess {
@@ -285,23 +284,23 @@ impl ProcessCollector {
             tracked: HashMap::new(),
             users: HashMap::new(),
             timebase: Timebase::read(),
-            connections: ConnectionMonitor::start(),
+            connections: sys::optional("connection counters", ConnectionMonitor::start()),
             generation: 0,
         }
     }
 
-    /// Returns every running process.
+    /// Returns every running process, or `None` if the kernel does not list
+    /// them. `elapsed` is the time since the last call that returned a list.
     ///
-    /// The first call sets the baseline, so its rates are not meaningful. The
-    /// GPU load is zero until the GPU collector sets it.
-    pub(crate) fn sample(&mut self, elapsed: Duration) -> Vec<ProcessSample> {
+    /// The first call sets the baseline. Its rates are zero only if `elapsed` is
+    /// zero. The GPU load is zero until the GPU collector sets it.
+    pub(crate) fn sample(&mut self, elapsed: Duration) -> Option<Vec<ProcessSample>> {
         self.generation += 1;
-        let mut mib = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_ALL, 0];
-        let bytes = match sysctl::read_list(&mut mib, &mut self.buffer) {
-            Ok(bytes) => bytes,
+        let processes = match process_info::list(&mut self.buffer) {
+            Ok(processes) => processes,
             Err(error) => {
                 log::warn!("Cannot list processes: {error}");
-                return Vec::new();
+                return None;
             }
         };
 
@@ -309,10 +308,9 @@ impl ProcessCollector {
             .connections
             .as_ref()
             .map(ConnectionMonitor::take_traffic);
-        let elapsed_nanoseconds = elapsed.as_nanos().max(1) as f64;
-        let mut samples = Vec::with_capacity(bytes.len() / size_of::<KernelProcess>());
-        for kernel in sysctl::records::<KernelProcess>(bytes) {
-            let id = kernel.id();
+        let mut samples = Vec::with_capacity(processes.len());
+        for kernel in processes {
+            let id = ProcessId::of(&kernel);
             let users = &mut self.users;
             let tracked = self.tracked.entry(id).or_insert_with(|| TrackedProcess {
                 identity: Arc::new(identify(&kernel, users)),
@@ -335,55 +333,26 @@ impl ProcessCollector {
             let usage = if tracked.is_denied {
                 None
             } else {
-                read_usage(id.pid)
+                process_info::read_usage(id.pid)
                     .inspect_err(|error| {
                         tracked.is_denied = error.raw_os_error() == Some(libc::EPERM);
                     })
                     .ok()
             };
             let usage = usage.map(|usage| {
-                let current = Counters {
-                    cpu_nanoseconds: self
-                        .timebase
-                        .to_nanoseconds(usage.base.ri_user_time + usage.base.ri_system_time),
-                    bytes_read: usage.base.ri_diskio_bytesread,
-                    bytes_written: usage.base.ri_diskio_byteswritten,
-                    energy_nanojoules: usage.energy_nanojoules,
-                };
+                let current = Counters::new(&usage, self.timebase);
                 let previous = mem::replace(&mut tracked.counters, current);
-                let cpu_delta = current
-                    .cpu_nanoseconds
-                    .saturating_sub(previous.cpu_nanoseconds);
-                let energy_rate = per_second(
-                    current.energy_nanojoules,
-                    previous.energy_nanojoules,
-                    elapsed,
-                );
-                ProcessUsage {
-                    cpu_percent: (cpu_delta as f64 / elapsed_nanoseconds * 100.0) as f32,
-                    memory: usage.base.ri_phys_footprint,
-                    disk_read_rate: per_second(current.bytes_read, previous.bytes_read, elapsed),
-                    disk_write_rate: per_second(
-                        current.bytes_written,
-                        previous.bytes_written,
-                        elapsed,
-                    ),
-                    watts: (energy_rate / 1e9) as f32,
-                }
+                ProcessUsage::new(&usage, current, previous, elapsed)
             });
 
             samples.push(ProcessSample {
                 identity: Arc::clone(&tracked.identity),
                 parent_pid: kernel.parent_pid,
-                state: kernel.state(),
+                state: ProcessState::of(&kernel),
                 gpu: 0.0,
                 network: usage.and(traffic.as_ref()).map(|traffic| {
-                    let bytes = traffic.get(&id.pid).copied().unwrap_or_default();
-                    let rates = bytes.rates_since(ByteCounters::default(), elapsed);
-                    ProcessTraffic {
-                        receive_rate: rates.inbound,
-                        send_rate: rates.outbound,
-                    }
+                    let increase = traffic.get(&id.pid).copied().unwrap_or_default();
+                    ProcessTraffic::new(increase, elapsed)
                 }),
                 usage,
             });
@@ -392,12 +361,12 @@ impl ProcessCollector {
         let generation = self.generation;
         self.tracked
             .retain(|_, process| process.generation == generation);
-        samples
+        Some(samples)
     }
 }
 
 fn identify(kernel: &KernelProcess, users: &mut HashMap<u32, Arc<str>>) -> ProcessIdentity {
-    let path = read_path(kernel.pid);
+    let path = process_info::read_path(kernel.pid);
     let name = path
         .as_deref()
         .and_then(|path| Path::new(path).file_name())
@@ -409,43 +378,17 @@ fn identify(kernel: &KernelProcess, users: &mut HashMap<u32, Arc<str>>) -> Proce
         .entry(kernel.uid)
         .or_insert_with(|| user_name(kernel.uid).into());
     ProcessIdentity {
-        id: kernel.id(),
+        id: ProcessId::of(kernel),
         name,
         path,
         user: Arc::clone(user),
-        started_at: system_time(kernel.start_time),
     }
 }
 
-fn read_path(pid: i32) -> Option<String> {
-    let mut buffer = [0_u8; MAX_PATH_BYTES];
-    // SAFETY: `buffer` is writable for its full length.
-    let length = unsafe {
-        libc::proc_pidpath(
-            pid,
-            buffer.as_mut_ptr().cast::<c_void>(),
-            buffer.len() as u32,
-        )
-    };
-    let path = buffer.get(..usize::try_from(length).ok()?)?;
-    (!path.is_empty()).then(|| String::from_utf8_lossy(path).into_owned())
-}
-
-/// Fails with `EPERM` if another user owns the process.
-pub(crate) fn read_usage(pid: i32) -> io::Result<ResourceUsage> {
-    let mut usage = MaybeUninit::<ResourceUsage>::zeroed();
-    // SAFETY: `usage` has the size that this flavor requires.
-    let status = unsafe { libc::proc_pid_rusage(pid, RUSAGE_INFO_V6, usage.as_mut_ptr().cast()) };
-    if status != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: The buffer started zeroed, and every field is an integer.
-    Ok(unsafe { usage.assume_init() })
-}
-
+/// Returns the name of an account, or its ID if the account has no name.
 fn user_name(uid: u32) -> String {
     let mut record = MaybeUninit::<libc::passwd>::uninit();
-    let mut buffer = [0; 1024];
+    let mut buffer = [0; USER_RECORD_BYTES];
     let mut found = ptr::null_mut();
     // SAFETY: Every pointer is writable for the given size.
     let status = unsafe {
@@ -454,40 +397,22 @@ fn user_name(uid: u32) -> String {
             record.as_mut_ptr(),
             buffer.as_mut_ptr(),
             buffer.len(),
-            &mut found,
+            &raw mut found,
         )
     };
-    // SAFETY: On success, `found` points to `record` or is null.
+    if status != 0 {
+        let error = io::Error::from_raw_os_error(status);
+        log::warn!("Cannot read the name of an account: {error}");
+        return uid.to_string();
+    }
+    // SAFETY: After a success, `found` points to `record` or is null.
     match unsafe { found.as_ref() } {
-        Some(record) if status == 0 => {
+        Some(record) => {
             // SAFETY: The name is a terminated string inside `buffer`.
             let name = unsafe { CStr::from_ptr(record.pw_name) };
             name.to_string_lossy().into_owned()
         }
-        _ => uid.to_string(),
-    }
-}
-
-/// Converts Mach time units.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Timebase {
-    numerator: u64,
-    denominator: u64,
-}
-
-impl Timebase {
-    pub(crate) fn read() -> Self {
-        let mut info = mach2::mach_time::mach_timebase_info_data_t { numer: 0, denom: 0 };
-        // SAFETY: `info` is writable.
-        unsafe { mach2::mach_time::mach_timebase_info(&mut info) };
-        Self {
-            numerator: u64::from(info.numer.max(1)),
-            denominator: u64::from(info.denom.max(1)),
-        }
-    }
-
-    pub(crate) fn to_nanoseconds(self, units: u64) -> u64 {
-        (u128::from(units) * u128::from(self.numerator) / u128::from(self.denominator)) as u64
+        None => uid.to_string(),
     }
 }
 
@@ -499,9 +424,9 @@ pub fn process_details(id: ProcessId) -> Option<ProcessDetails> {
     if !is_running(id) {
         return None;
     }
-    let task = read_task(id.pid);
+    let task = process_info::read_task(id.pid);
     Some(ProcessDetails {
-        arguments: read_arguments(id.pid).unwrap_or_default(),
+        arguments: process_info::read_arguments(id.pid).unwrap_or_default(),
         threads: task.and_then(|task| u32::try_from(task.pti_threadnum).ok()),
         cpu_time: task.map(|task| {
             Duration::from_nanos(
@@ -513,10 +438,15 @@ pub fn process_details(id: ProcessId) -> Option<ProcessDetails> {
 
 /// Ends a process.
 ///
-/// The function checks the start time first, so it never signals a different
-/// process that received the same ID. The function also refuses to end the
-/// kernel. For `kill`, the ID of the kernel means "every process in the group
-/// of the caller".
+/// The function checks the start time first. It therefore refuses an ID that a
+/// different process received, unless the process ends between the check and
+/// the signal. The function also refuses to end the kernel. For `kill`, the ID
+/// of the kernel means "every process in the group of the caller".
+///
+/// # Errors
+///
+/// Returns `EPERM` for the kernel and for a process that the current user must
+/// not end. Returns `ESRCH` if the process has ended.
 pub fn terminate(id: ProcessId, termination: Termination) -> io::Result<()> {
     if id.is_kernel() {
         return Err(io::Error::from_raw_os_error(libc::EPERM));
@@ -540,55 +470,25 @@ fn is_running(id: ProcessId) -> bool {
     ProcessId::of_running(id.pid) == Some(id)
 }
 
-fn read_task(pid: i32) -> Option<libc::proc_taskinfo> {
-    let mut task = MaybeUninit::<libc::proc_taskinfo>::zeroed();
-    let size = size_of::<libc::proc_taskinfo>() as i32;
-    // SAFETY: `task` is writable for `size` bytes.
-    let filled = unsafe {
-        libc::proc_pidinfo(
-            pid,
-            libc::PROC_PIDTASKINFO,
-            0,
-            task.as_mut_ptr().cast::<c_void>(),
-            size,
-        )
-    };
-    // SAFETY: The buffer started zeroed, and every field is an integer.
-    (filled == size).then(|| unsafe { task.assume_init() })
-}
-
-fn read_arguments(pid: i32) -> Option<Vec<String>> {
-    let limit = usize::try_from(sysctl::read::<i32>(c"kern.argmax")?).ok()?;
-    let mut buffer = vec![0; limit];
-    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
-    parse_arguments(sysctl::read_list(&mut mib, &mut buffer).ok()?)
-}
-
-/// Parses the `KERN_PROCARGS2` layout: the argument count, the executable
-/// path, padding, and then the arguments.
-///
-/// The environment follows the arguments. It can contain secrets, so the
-/// function never reads it.
-fn parse_arguments(bytes: &[u8]) -> Option<Vec<String>> {
-    let (count, rest) = bytes.split_first_chunk::<4>()?;
-    let count = usize::try_from(i32::from_ne_bytes(*count)).ok()?;
-    let path_end = rest.iter().position(|&byte| byte == 0)?;
-    let rest = &rest[path_end..];
-    let start = rest.iter().position(|&byte| byte != 0)?;
-    Some(
-        rest[start..]
-            .split(|&byte| byte == 0)
-            .take(count)
-            .map(|argument| String::from_utf8_lossy(argument).into_owned())
-            .collect(),
-    )
-}
-
 #[cfg(test)]
 mod tests {
-    use std::{hint::black_box, process, process::Command, time::Instant};
+    use std::{
+        hint::black_box,
+        io::Write as _,
+        os::unix::process::CommandExt,
+        process,
+        process::{Command, Stdio},
+        thread,
+        time::Instant,
+    };
 
     use super::*;
+
+    fn list_processes() -> Vec<ProcessSample> {
+        ProcessCollector::new()
+            .sample(Duration::from_secs(1))
+            .unwrap()
+    }
 
     fn find(samples: &[ProcessSample], pid: u32) -> &ProcessSample {
         samples
@@ -599,7 +499,7 @@ mod tests {
 
     #[test]
     fn identifies_the_current_process() {
-        let samples = ProcessCollector::new().sample(Duration::from_secs(1));
+        let samples = list_processes();
         let current = find(&samples, process::id());
         assert_eq!(
             current.parent_pid,
@@ -614,9 +514,18 @@ mod tests {
         // SAFETY: `getuid` has no preconditions.
         let uid = unsafe { libc::getuid() };
         assert_eq!(&*current.identity.user, user_name(uid));
-        assert!(current.identity.started_at <= SystemTime::now());
-        assert!(current.usage.unwrap().memory > 0);
+        assert!(current.identity.id.started_at() <= SystemTime::now());
+        let usage = current.usage.unwrap();
+        assert!(usage.memory > 0);
         assert!(current.network.is_some());
+    }
+
+    #[test]
+    fn keeps_the_start_time_in_the_id() {
+        let started_at = UNIX_EPOCH + Duration::from_micros(1_767_225_600_123_456);
+        let id = ProcessId::new(7, started_at);
+        assert_eq!(id.pid(), 7);
+        assert_eq!(id.started_at(), started_at);
     }
 
     #[test]
@@ -625,10 +534,112 @@ mod tests {
         if unsafe { libc::getuid() } == 0 {
             return;
         }
-        let samples = ProcessCollector::new().sample(Duration::from_secs(1));
+        let samples = list_processes();
         let launchd = find(&samples, 1);
         assert_eq!(launchd.identity.name, "launchd");
         assert_eq!(launchd.usage, None);
+    }
+
+    #[test]
+    fn calculates_the_use_between_two_readings() {
+        let previous = Counters {
+            cpu_nanoseconds: 1_000_000_000,
+            bytes_read: 500,
+            bytes_written: 9_000,
+            energy_nanojoules: 2_000_000_000,
+        };
+        let current = Counters {
+            cpu_nanoseconds: 4_000_000_000,
+            bytes_read: 2_500,
+            bytes_written: 13_000,
+            energy_nanojoules: 5_000_000_000,
+        };
+        let usage = current.usage_since(previous, Duration::from_secs(2));
+        assert_eq!(
+            usage,
+            ProcessUsage {
+                cpu_percent: 150.0,
+                disk_read_rate: 1_000.0,
+                disk_write_rate: 2_000.0,
+                watts: 1.5,
+                ..ProcessUsage::default()
+            }
+        );
+        let idle = ProcessUsage::default();
+        assert_eq!(current.usage_since(previous, Duration::ZERO), idle);
+        assert_eq!(previous.usage_since(current, Duration::from_secs(2)), idle);
+    }
+
+    #[test]
+    fn reads_each_field_of_the_resource_use() {
+        // SAFETY: Every field is an integer.
+        let mut usage: ResourceUsage = unsafe { mem::zeroed() };
+        usage.base.ri_user_time = 1_000_000_000;
+        usage.base.ri_system_time = 500_000_000;
+        usage.base.ri_diskio_bytesread = 4_000;
+        usage.base.ri_diskio_byteswritten = 600;
+        usage.base.ri_phys_footprint = 70_000;
+        usage.energy_nanojoules = 8_000_000_000;
+        usage.neural_engine_footprint = 9_000;
+        let timebase = Timebase {
+            numerator: 2,
+            denominator: 1,
+        };
+        let current = Counters::new(&usage, timebase);
+        let elapsed = Duration::from_secs(2);
+        assert_eq!(
+            ProcessUsage::new(&usage, current, Counters::default(), elapsed),
+            ProcessUsage {
+                cpu_percent: 150.0,
+                memory: 70_000,
+                neural_engine_memory: 9_000,
+                disk_read_rate: 2_000.0,
+                disk_write_rate: 300.0,
+                watts: 4.0,
+            }
+        );
+    }
+
+    #[test]
+    fn averages_the_traffic_in_each_direction() {
+        let increase = rate::Counters {
+            inbound: 3_000,
+            outbound: 200,
+        };
+        assert_eq!(
+            ProcessTraffic::new(increase, Duration::from_secs(2)),
+            ProcessTraffic {
+                receive_rate: 1_500.0,
+                send_rate: 100.0,
+            }
+        );
+    }
+
+    #[test]
+    fn a_process_can_replace_its_executable() {
+        const TIMEOUT: Duration = Duration::from_secs(10);
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "read -r line; exec /bin/sleep 60"])
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let mut collector = ProcessCollector::new();
+        let mut is_sleep = || {
+            let samples = collector.sample(Duration::from_secs(1)).unwrap();
+            find(&samples, pid).identity.name == "sleep"
+        };
+        assert!(!is_sleep());
+
+        child.stdin.take().unwrap().write_all(b"\n").unwrap();
+        let start = Instant::now();
+        while !is_sleep() && start.elapsed() < TIMEOUT {
+            thread::sleep(Duration::from_millis(10));
+        }
+        let is_replaced = is_sleep();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(is_replaced);
     }
 
     #[test]
@@ -640,7 +651,7 @@ mod tests {
         while start.elapsed() < Duration::from_millis(300) {
             value = black_box(value.wrapping_add(1));
         }
-        let samples = collector.sample(start.elapsed());
+        let samples = collector.sample(start.elapsed()).unwrap();
         let cpu = find(&samples, process::id()).usage.unwrap().cpu_percent;
         assert!(cpu > 50.0, "one busy thread reported {cpu}%");
     }
@@ -648,7 +659,7 @@ mod tests {
     #[test]
     fn terminates_only_the_matching_process() {
         let mut child = Command::new("/bin/sleep").arg("60").spawn().unwrap();
-        let samples = ProcessCollector::new().sample(Duration::from_secs(1));
+        let samples = list_processes();
         let id = find(&samples, child.id()).identity.id;
         assert_eq!(ProcessId::of_running(id.pid), Some(id));
         let own_id = ProcessId::of_running(process::id() as i32).unwrap();
@@ -673,7 +684,7 @@ mod tests {
 
     #[test]
     fn never_ends_the_kernel() {
-        let samples = ProcessCollector::new().sample(Duration::from_secs(1));
+        let samples = list_processes();
         let kernel = find(&samples, 0).identity.id;
         assert!(kernel.is_kernel());
         let error = terminate(kernel, Termination::Quit).unwrap_err();
@@ -681,10 +692,17 @@ mod tests {
     }
 
     #[test]
-    fn parses_arguments_without_the_environment() {
-        let mut bytes = 2_i32.to_ne_bytes().to_vec();
-        bytes.extend(b"/bin/echo\0\0\0\0echo\0hello world\0SECRET=1\0");
-        assert_eq!(parse_arguments(&bytes).unwrap(), ["echo", "hello world"]);
-        assert_eq!(parse_arguments(&[1, 0]), None);
+    fn does_not_return_the_environment_of_a_process() {
+        let mut child = Command::new("/bin/sleep")
+            .arg0("")
+            .arg("60")
+            .env_clear()
+            .env("SECRET", "1")
+            .spawn()
+            .unwrap();
+        let details = ProcessId::of_running(child.id() as i32).and_then(process_details);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(details.unwrap().arguments, ["", "60"]);
     }
 }

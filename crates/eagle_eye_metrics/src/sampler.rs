@@ -1,6 +1,9 @@
 //! Collection of all metrics into one snapshot.
 
-use std::time::{Duration, Instant, SystemTime};
+use std::{
+    fmt, mem,
+    time::{Duration, Instant, SystemTime},
+};
 
 use crate::{
     cpu::{CpuCollector, CpuSample},
@@ -11,10 +14,11 @@ use crate::{
     network::{NetworkCollector, NetworkSample},
     power::{PowerCollector, PowerSample},
     process::{ProcessCollector, ProcessSample},
+    rate::Interval,
 };
 
 /// The state of the Mac at one moment.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Snapshot {
     /// When the sample was taken.
     pub taken_at: SystemTime,
@@ -48,27 +52,30 @@ pub struct Sampler {
     power: PowerCollector,
     processes: ProcessCollector,
     sampled_at: Instant,
+    /// The time between two process lists.
+    process_interval: Interval,
 }
 
 impl Sampler {
     /// Opens the metric sources and records the baseline for rates.
     pub fn new() -> Self {
         let (cpu, clusters) = CpuCollector::new();
-        let mut gpu = GpuCollector::new();
-        let mut processes = ProcessCollector::new();
-        let sampled_at = Instant::now();
-        gpu.measure_processes(Duration::ZERO, &mut processes.sample(Duration::ZERO));
-        Self {
+        let mut sampler = Self {
             host: HostInfo::read(clusters),
             cpu,
             memory: MemoryCollector::new(),
-            gpu,
+            gpu: GpuCollector::new(),
             network: NetworkCollector::new(),
             disk: DiskCollector::new(),
             power: PowerCollector::new(),
-            processes,
-            sampled_at,
-        }
+            processes: ProcessCollector::new(),
+            sampled_at: Instant::now(),
+            process_interval: Interval::default(),
+        };
+        // Opening the sources takes about 200 ms, so the baseline comes last.
+        // Otherwise, the first rates would divide by more time than they cover.
+        sampler.sample();
+        sampler
     }
 
     /// Returns facts about the Mac that do not change while it runs.
@@ -79,10 +86,8 @@ impl Sampler {
     /// Reads every metric. Rates cover the time since the previous call.
     pub fn sample(&mut self) -> Snapshot {
         let now = Instant::now();
-        let elapsed = now.duration_since(self.sampled_at);
-        self.sampled_at = now;
-        let mut processes = self.processes.sample(elapsed);
-        self.gpu.measure_processes(elapsed, &mut processes);
+        let elapsed = now.duration_since(mem::replace(&mut self.sampled_at, now));
+        let processes = self.sample_processes(elapsed);
         Snapshot {
             taken_at: SystemTime::now(),
             cpu: self.cpu.sample(),
@@ -93,6 +98,27 @@ impl Sampler {
             power: self.power.sample(),
             processes,
         }
+    }
+
+    /// Returns no processes if the kernel does not list them.
+    fn sample_processes(&mut self, elapsed: Duration) -> Vec<ProcessSample> {
+        self.process_interval
+            .measure(elapsed, |elapsed| {
+                let mut processes = self.processes.sample(elapsed)?;
+                self.gpu.measure_processes(elapsed, &mut processes);
+                Some(processes)
+            })
+            .unwrap_or_default()
+    }
+}
+
+impl fmt::Debug for Sampler {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // The collectors hold only handles of the system and old counters.
+        formatter
+            .debug_struct("Sampler")
+            .field("host", &self.host)
+            .finish_non_exhaustive()
     }
 }
 
@@ -107,7 +133,7 @@ mod tests {
     use std::thread;
 
     use super::*;
-    use crate::process::Timebase;
+    use crate::sys::process_info::{Timebase, read_usage};
 
     fn assert_send<T: Send>() {}
 
@@ -120,7 +146,7 @@ mod tests {
     /// The processor work of this process, including the threads of the
     /// system frameworks.
     fn own_work() -> (Duration, u64) {
-        let usage = crate::process::read_usage(std::process::id() as i32).unwrap();
+        let usage = read_usage(std::process::id() as i32).unwrap();
         let time =
             Timebase::read().to_nanoseconds(usage.base.ri_user_time + usage.base.ri_system_time);
         (Duration::from_nanos(time), usage.base.ri_instructions)
@@ -159,7 +185,7 @@ mod tests {
             measure!("network", sampler.network.sample(INTERVAL));
             measure!("disk", sampler.disk.sample(INTERVAL));
             measure!("power", sampler.power.sample());
-            let mut processes = measure!("processes", sampler.processes.sample(INTERVAL));
+            let mut processes = measure!("processes", sampler.processes.sample(INTERVAL)).unwrap();
             measure!(
                 "gpu loads",
                 sampler.gpu.measure_processes(INTERVAL, &mut processes)

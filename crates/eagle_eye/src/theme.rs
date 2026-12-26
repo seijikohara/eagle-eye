@@ -2,9 +2,11 @@
 //!
 //! Each resource has its own hue, so its panel is easy to find. The parts of a
 //! chart are shades of that hue. The power chart is an exception: its parts are
-//! other resources, so they use the hues of those resources.
+//! other components, so they use the hues of those components. The color of the
+//! energy itself is therefore almost neutral. It appears in the battery bar and
+//! in the power charts of the processes.
 
-use gpui::{App, FontFeatures, Global, Hsla, WindowAppearance, rgb};
+use gpui::{App, Context, FontFeatures, Global, Hsla, Subscription, Window, WindowAppearance, rgb};
 
 use crate::{alerts::Severity, history::Series, resource::Resource};
 
@@ -52,7 +54,10 @@ struct Hues {
     gpu: Hsla,
     network: [Hsla; 2],
     disk: [Hsla; 2],
+    /// The process table shows the power beside the disk use, so this color also
+    /// keeps the distance to the disk hue.
     energy: Hsla,
+    neural_engine: Hsla,
 }
 
 impl Global for Theme {}
@@ -89,7 +94,8 @@ impl Theme {
                 gpu: color(0xD0568A),
                 network: [color(0x1FA68D), color(0x93E2D2)],
                 disk: [color(0x8CA02A), color(0xDCE79A)],
-                energy: color(0x5FA83E),
+                energy: color(0x94AEC8),
+                neural_engine: color(0x5FA83E),
             },
         }
     }
@@ -117,7 +123,8 @@ impl Theme {
                 gpu: color(0xD0437E),
                 network: [color(0x0E9C85), color(0x07564A)],
                 disk: [color(0x7C9012), color(0x3D4806)],
-                energy: color(0x4C9A2A),
+                energy: color(0x5F7488),
+                neural_engine: color(0x4C9A2A),
             },
         }
     }
@@ -142,14 +149,12 @@ impl Theme {
             Series::MemoryApp => self.hues.memory[0],
             Series::MemoryWired => self.hues.memory[1],
             Series::MemoryCompressed => self.hues.memory[2],
-            Series::Gpu | Series::GpuRenderer | Series::GpuTiler | Series::PowerGpu => {
-                self.hues.gpu
-            }
+            Series::Gpu | Series::PowerGpu => self.hues.gpu,
             Series::NetworkReceive => self.hues.network[0],
             Series::NetworkSend => self.hues.network[1],
             Series::DiskRead => self.hues.disk[0],
             Series::DiskWrite => self.hues.disk[1],
-            Series::PowerNeuralEngine | Series::ChipTemperature => self.hues.energy,
+            Series::PowerNeuralEngine => self.hues.neural_engine,
         }
     }
 
@@ -172,6 +177,19 @@ impl ActiveTheme for App {
     }
 }
 
+/// Keeps the theme in step with the appearance of macOS. The root view of every
+/// window needs a subscription, because macOS reports the change to each window.
+pub fn follow_appearance<T: 'static>(window: &mut Window, cx: &mut Context<T>) -> Subscription {
+    cx.observe_window_appearance(window, |_, window, cx| {
+        let theme = Theme::for_appearance(window.appearance());
+        if *cx.theme() != theme {
+            cx.set_global(theme);
+            // Every window uses the theme, and cached views do not observe it.
+            cx.refresh_windows();
+        }
+    })
+}
+
 /// Gives every digit the same width, so changing values do not shift.
 pub fn tabular_digits() -> FontFeatures {
     FontFeatures(std::sync::Arc::new(vec![("tnum".to_owned(), 1)]))
@@ -179,4 +197,50 @@ pub fn tabular_digits() -> FontFeatures {
 
 fn color(hex: u32) -> Hsla {
     rgb(hex).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::Rgba;
+
+    use super::*;
+
+    /// The contrast that WCAG 2 requires for small text.
+    const MIN_TEXT_CONTRAST: f32 = 4.5;
+
+    fn luminance(color: Hsla) -> f32 {
+        let Rgba { r, g, b, .. } = color.into();
+        let [r, g, b] = [r, g, b].map(|channel| {
+            if channel <= 0.040_45 {
+                channel / 12.92
+            } else {
+                ((channel + 0.055) / 1.055).powf(2.4)
+            }
+        });
+        0.2126 * r + 0.7152 * g + 0.0722 * b
+    }
+
+    fn contrast(a: Hsla, b: Hsla) -> f32 {
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn quiet_texts_are_readable() {
+        for theme in [Theme::dark(), Theme::light()] {
+            for (text, background) in [
+                (theme.text_faint, theme.panel),
+                (theme.text_muted, theme.panel),
+                (theme.text_muted, theme.hover),
+                // Selected rows and text fields
+                (theme.text_muted, theme.raised),
+            ] {
+                let contrast = contrast(text, background);
+                assert!(
+                    contrast >= MIN_TEXT_CONTRAST,
+                    "{text} on {background}: {contrast}"
+                );
+            }
+        }
+    }
 }

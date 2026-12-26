@@ -7,12 +7,12 @@ use gpui::{
 
 use super::text::TextFormat;
 use crate::{
-    facts::Fact,
+    facts::{Fact, Leader},
     theme::{ActiveTheme as _, Theme},
 };
 
-pub const LINE_HEIGHT: Pixels = px(17.);
-pub const GAP: Pixels = px(8.);
+const LINE_HEIGHT: Pixels = px(17.);
+const GAP: Pixels = px(7.);
 const DETAIL_HEIGHT: Pixels = px(15.);
 const DETAIL_SIZE: Pixels = px(11.);
 /// The space between a label and its value.
@@ -30,41 +30,126 @@ const CORE_LABEL_SIZE: Pixels = px(10.);
 /// More cores leave no space for a number below each bar.
 const MAX_LABELED_CORES: usize = 8;
 
-/// The space between the parts of the line about the busiest process.
+/// The space between the parts of the line about a process.
 const LEADER_GAP: Pixels = px(6.);
+/// The distance between two processes in the list of the busiest processes.
+const LEADER_PITCH: Pixels = px(20.);
+/// The largest number of processes in the list. The process table shows more.
+pub const MAX_LEADERS: usize = 10;
+/// With space for fewer processes, a heading would take more space than it
+/// explains. One line then names the busiest process.
+const MIN_LISTED_LEADERS: usize = 2;
+/// The space between the readings and the processes beside them.
+const COLUMN_GAP: Pixels = px(20.);
+/// The smallest height of the two columns, if the space is sufficient. It is
+/// enough for the usual readings, so the charts above the columns of two panels
+/// have the same height. A Mac without a battery has fewer readings.
+const COLUMNS_HEIGHT: Pixels = px(144.);
 
-/// The readings of a resource.
-pub struct FactList {
-    facts: Vec<Fact>,
-    /// The process that uses the resource most, and its use.
-    leader: Option<(String, String)>,
+/// The place of the busiest processes in relation to the readings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LeaderPlace {
+    Below,
+    Beside,
 }
 
-impl FactList {
-    /// Selects the readings that fit into `height`. The leader always stays.
-    pub fn new(facts: Vec<Fact>, leader: Option<(String, String)>, height: Pixels) -> Self {
-        let height = match leader {
-            Some(_) => height - LINE_HEIGHT - GAP,
-            None => height,
-        };
-        Self {
-            facts: fitting(facts, height),
-            leader,
+/// The form of the busiest processes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LeaderForm {
+    /// One line that names the busiest process.
+    Line,
+    /// A heading and up to this number of processes.
+    List(usize),
+}
+
+impl LeaderForm {
+    /// Selects the form for the given height.
+    fn fitting(height: Pixels) -> Self {
+        let count = ((height - LINE_HEIGHT) / LEADER_PITCH).max(0.) as usize;
+        if count < MIN_LISTED_LEADERS {
+            Self::Line
+        } else {
+            Self::List(count.min(MAX_LEADERS))
         }
     }
 
-    fn height(&self) -> Pixels {
-        let facts = self.facts.iter().map(fact_height);
-        let leader = self.leader.iter().map(|_| LINE_HEIGHT);
-        let height = facts
-            .chain(leader)
-            .fold(px(0.), |sum, height| sum + height + GAP);
-        (height - GAP).max(px(0.))
+    fn count(self) -> usize {
+        match self {
+            Self::Line => 1,
+            Self::List(count) => count,
+        }
+    }
+
+    fn height(self) -> Pixels {
+        match self {
+            Self::Line => LINE_HEIGHT,
+            Self::List(count) => LINE_HEIGHT + LEADER_PITCH * count as f32,
+        }
+    }
+}
+
+/// The readings of a resource and the processes that use it most.
+///
+/// The height does not depend on the number of processes. The number changes
+/// often, and a chart above the list must not change its height with it.
+pub struct FactList {
+    facts: Vec<Fact>,
+    leaders: Vec<Leader>,
+    place: LeaderPlace,
+    form: LeaderForm,
+    height: Pixels,
+}
+
+impl FactList {
+    /// Selects the readings and the processes that fit into `height`. There is
+    /// always space for one process.
+    pub fn new(
+        facts: Vec<Fact>,
+        mut leaders: Vec<Leader>,
+        place: LeaderPlace,
+        height: Pixels,
+    ) -> Self {
+        let (facts, form, height) = match place {
+            LeaderPlace::Below => {
+                let facts = fitting(facts, height - GAP - LINE_HEIGHT);
+                let used = match facts.as_slice() {
+                    [] => px(0.),
+                    facts => facts_height(facts) + GAP,
+                };
+                let form = LeaderForm::fitting(height - used);
+                (facts, form, used + form.height())
+            }
+            LeaderPlace::Beside => {
+                let facts = fitting(facts, height);
+                let used = facts_height(&facts).max(COLUMNS_HEIGHT).min(height);
+                let form = LeaderForm::fitting(used);
+                (facts, form, used.max(form.height()))
+            }
+        };
+        leaders.truncate(form.count());
+        Self {
+            facts,
+            leaders,
+            place,
+            form,
+            height,
+        }
+    }
+
+    /// Shows only the busiest process, in one line.
+    pub fn single_line(leader: Option<Leader>) -> Self {
+        Self {
+            facts: Vec::new(),
+            leaders: leader.into_iter().collect(),
+            place: LeaderPlace::Below,
+            form: LeaderForm::Line,
+            height: LeaderForm::Line.height(),
+        }
     }
 
     /// Shows the readings below each other. The bars have the given `color`.
     pub fn render(self, color: Hsla) -> impl IntoElement {
-        let height = self.height();
+        let height = self.height;
         canvas(
             |_, _, _| (),
             move |bounds, (), window, cx| self.paint(bounds, color, window, cx),
@@ -83,14 +168,25 @@ impl FactList {
             color,
         };
         let mut area = bounds;
-        for fact in self.facts {
-            area.size.height = fact_height(&fact);
-            painter.paint_fact(fact, area, window);
-            area.origin.y += area.size.height + GAP;
+        if self.place == LeaderPlace::Beside {
+            area.size.width = (bounds.size.width - COLUMN_GAP) / 2.;
         }
-        if let Some(leader) = self.leader {
-            painter.paint_leader(leader, area, window);
-        }
+        // Only the bars overlap, and GPUI draws the shapes of one kind in their
+        // order. The readings can therefore share one layer.
+        window.paint_layer(|window| {
+            for fact in self.facts {
+                area.size.height = fact_height(&fact);
+                painter.paint_fact(fact, area, window);
+                area.origin.y += area.size.height + GAP;
+            }
+            if self.place == LeaderPlace::Beside {
+                area.origin = point(bounds.right() - area.size.width, bounds.top());
+            }
+            match self.form {
+                LeaderForm::Line => painter.paint_leader_line(self.leaders, area, window),
+                LeaderForm::List(_) => painter.paint_leader_list(self.leaders, area, window),
+            }
+        });
     }
 }
 
@@ -110,10 +206,10 @@ impl Painter {
         let center = top + LINE_HEIGHT / 2.;
         let value = self.values.shape(fact.value, window);
         let value_left = right - value.width();
-        value.paint(value_left, center, theme.text, window);
+        value.paint_in_layer(value_left, center, theme.text, window);
         let width = value_left - VALUE_GAP - left;
         let label = self.text.shape_within(width, fact.label, window);
-        label.paint(left, center, theme.text_muted, window);
+        label.paint_in_layer(left, center, theme.text_muted, window);
         top += LINE_HEIGHT;
 
         if let Some(level) = fact.level {
@@ -134,7 +230,7 @@ impl Painter {
         if let Some(detail) = fact.detail {
             let format = self.text.clone().size(DETAIL_SIZE);
             let detail = format.shape_within(area.size.width, detail, window);
-            detail.paint(left, top + DETAIL_HEIGHT / 2., theme.text_faint, window);
+            detail.paint_in_layer(left, top + DETAIL_HEIGHT / 2., theme.text_faint, window);
         }
     }
 
@@ -155,28 +251,53 @@ impl Painter {
                 let label = labels.shape(format!("{:.0}", load * 100.), window);
                 let left = left + (width - label.width()) / 2.;
                 let center = bottom + CORE_LABEL_HEIGHT / 2.;
-                label.paint(left, center, self.theme.text_faint, window);
+                label.paint_in_layer(left, center, self.theme.text_faint, window);
             }
+        }
+    }
+
+    /// Shows a short title and the first process in one line.
+    fn paint_leader_line(&self, leaders: Vec<Leader>, area: Bounds<Pixels>, window: &mut Window) {
+        let Some(leader) = leaders.into_iter().next() else {
+            return;
+        };
+        let center = area.top() + LINE_HEIGHT / 2.;
+        let title = self.values.shape("Top", window);
+        title.paint_in_layer(area.left(), center, self.theme.text_faint, window);
+        let left = area.left() + title.width() + LEADER_GAP;
+        self.paint_leader(leader, left, area.right(), center, window);
+    }
+
+    /// Shows a heading and one line for each process.
+    fn paint_leader_list(&self, leaders: Vec<Leader>, area: Bounds<Pixels>, window: &mut Window) {
+        if leaders.is_empty() {
+            return;
+        }
+        let format = self.text.clone().size(DETAIL_SIZE);
+        let heading = format.shape("Top processes", window);
+        let center = area.top() + LINE_HEIGHT / 2.;
+        heading.paint_in_layer(area.left(), center, self.theme.text_faint, window);
+        let mut center = area.top() + LINE_HEIGHT + LEADER_PITCH / 2.;
+        for leader in leaders {
+            self.paint_leader(leader, area.left(), area.right(), center, window);
+            center += LEADER_PITCH;
         }
     }
 
     fn paint_leader(
         &self,
-        (name, value): (String, String),
-        area: Bounds<Pixels>,
+        leader: Leader,
+        left: Pixels,
+        right: Pixels,
+        center: Pixels,
         window: &mut Window,
     ) {
-        let theme = &self.theme;
-        let center = area.top() + LINE_HEIGHT / 2.;
-        let title = self.values.shape("Top", window);
-        title.paint(area.left(), center, theme.text_faint, window);
-        let value = self.values.shape(value, window);
-        let value_left = area.right() - value.width();
-        value.paint(value_left, center, theme.text, window);
-        let left = area.left() + title.width() + LEADER_GAP;
+        let value = self.values.shape(leader.value, window);
+        let value_left = right - value.width();
+        value.paint_in_layer(value_left, center, self.theme.text, window);
         let width = value_left - LEADER_GAP - left;
-        let name = self.values.shape_within(width, name, window);
-        name.paint(left, center, theme.text_muted, window);
+        let name = self.values.shape_within(width, leader.name, window);
+        name.paint_in_layer(left, center, self.theme.text_muted, window);
     }
 }
 
@@ -198,26 +319,26 @@ fn fact_height(fact: &Fact) -> Pixels {
         + optional(fact.detail.is_some(), DETAIL_HEIGHT)
 }
 
+/// Returns the height of all readings with the gaps between them.
+fn facts_height(facts: &[Fact]) -> Pixels {
+    let heights = facts.iter().map(fact_height);
+    let height = heights.fold(px(0.), |sum, height| sum + height + GAP);
+    (height - GAP).max(px(0.))
+}
+
 /// Returns the readings that fit into `height`.
 ///
-/// If the space is not sufficient, the readings first lose their details. Then
-/// the least important readings disappear.
+/// If the space is not sufficient, the least important readings first lose
+/// their details, one at a time. Then readings disappear.
 fn fitting(mut facts: Vec<Fact>, height: Pixels) -> Vec<Fact> {
-    let count = |facts: &[Fact]| {
-        let mut used = -GAP;
-        facts
-            .iter()
-            .take_while(|fact| {
-                used += GAP + fact_height(fact);
-                used <= height
-            })
-            .count()
-    };
-    if count(&facts) < facts.len() {
-        for fact in &mut facts {
-            fact.detail = None;
+    for index in (0..facts.len()).rev() {
+        if facts_height(&facts) <= height {
+            break;
         }
-        facts.truncate(count(&facts));
+        facts[index].detail = None;
+    }
+    while !facts.is_empty() && facts_height(&facts) > height {
+        facts.pop();
     }
     facts
 }
@@ -225,6 +346,7 @@ fn fitting(mut facts: Vec<Fact>, height: Pixels) -> Vec<Fact> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{facts, fixtures, resource::Resource};
 
     fn fact(label: &str) -> Fact {
         Fact {
@@ -255,12 +377,90 @@ mod tests {
     }
 
     #[test]
+    fn the_least_important_detail_disappears_first() {
+        let height = (LINE_HEIGHT + DETAIL_HEIGHT) * 2. + GAP * 2. + LINE_HEIGHT;
+        let facts = fitting(vec![fact("a"), fact("b"), fact("c")], height);
+        let has_detail: Vec<_> = facts.iter().map(|fact| fact.detail.is_some()).collect();
+        assert_eq!(has_detail, [true, true, false]);
+    }
+
+    fn leaders(count: usize) -> Vec<Leader> {
+        let leader = Leader {
+            name: "worker".to_owned(),
+            value: "20%".to_owned(),
+        };
+        vec![leader; count]
+    }
+
+    /// Returns the height of a reading with a detail and a list of `count`
+    /// processes below it.
+    fn list_height(count: usize) -> Pixels {
+        fact_height(&fact("a")) + GAP + LINE_HEIGHT + LEADER_PITCH * count as f32
+    }
+
+    #[test]
+    fn the_processes_fill_the_space_below_the_readings() {
+        let shown = |height| {
+            let list = FactList::new(
+                vec![fact("a")],
+                leaders(MAX_LEADERS + 1),
+                LeaderPlace::Below,
+                height,
+            );
+            assert!(list.height <= height);
+            (list.form, list.leaders.len())
+        };
+        assert_eq!(shown(list_height(1)), (LeaderForm::Line, 1));
+        assert_eq!(shown(list_height(2)), (LeaderForm::List(2), 2));
+        assert_eq!(
+            shown(list_height(MAX_LEADERS + 5)),
+            (LeaderForm::List(MAX_LEADERS), MAX_LEADERS)
+        );
+    }
+
+    #[test]
+    fn two_columns_have_the_same_height_in_each_panel() {
+        let columns = |count, height| {
+            let facts = vec![fact("a"); count];
+            let list = FactList::new(facts, leaders(MAX_LEADERS), LeaderPlace::Beside, height);
+            (list.height, list.form)
+        };
+        for count in 0..4 {
+            let expected = (COLUMNS_HEIGHT, LeaderForm::List(6));
+            assert_eq!(columns(count, px(300.)), expected);
+        }
+        assert_eq!(columns(6, px(300.)).0, facts_height(&vec![fact("a"); 6]));
+        assert_eq!(columns(1, px(100.)), (px(100.), LeaderForm::List(4)));
+    }
+
+    #[test]
+    fn the_height_does_not_depend_on_the_number_of_processes() {
+        for place in [LeaderPlace::Below, LeaderPlace::Beside] {
+            for height in [list_height(1), list_height(4)] {
+                let heights = [0, 1, 4].map(|count| {
+                    FactList::new(vec![fact("a")], leaders(count), place, height).height
+                });
+                assert_eq!(heights, [heights[0]; 3]);
+            }
+        }
+    }
+
+    #[test]
     fn the_leader_stays_below_the_readings() {
-        let leader = Some(("worker".to_owned(), "20%".to_owned()));
         let height = (LINE_HEIGHT + GAP) * 2. + LINE_HEIGHT;
-        let list = FactList::new(vec![fact("a"), fact("b"), fact("c")], leader, height);
+        let facts = vec![fact("a"), fact("b"), fact("c")];
+        let list = FactList::new(facts, leaders(1), LeaderPlace::Below, height);
         assert_eq!(labels(&list.facts), ["a", "b"]);
-        assert_eq!(list.height(), height);
+        assert_eq!(list.height, height);
+    }
+
+    #[test]
+    fn the_smallest_window_shows_the_load_average() {
+        /// The height for the readings in the CPU panel of this window.
+        const HEIGHT: Pixels = px(158.);
+        let facts = facts::facts(Resource::Cpu, &fixtures::snapshot(0), &fixtures::host());
+        let list = FactList::new(facts, leaders(1), LeaderPlace::Below, HEIGHT);
+        assert_eq!(list.facts.last().unwrap().label, "Load average");
     }
 
     #[test]

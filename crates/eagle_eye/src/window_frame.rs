@@ -20,14 +20,14 @@ const MAX_DISPLAY_SHARE: f32 = 0.92;
 /// The name of the frame in the user defaults.
 const FRAME_KEY: &str = "WindowFrame";
 
-/// Returns the size of a new window on a display with the given size.
+/// Returns the size of the new main window on a display with the given size.
 pub fn default_size(display: Size<Pixels>) -> Size<Pixels> {
-    size(
-        PREFERRED_SIZE.width.min(display.width * MAX_DISPLAY_SHARE),
-        PREFERRED_SIZE
-            .height
-            .min(display.height * MAX_DISPLAY_SHARE),
-    )
+    fit(PREFERRED_SIZE, display)
+}
+
+/// Reduces the preferred size of a new window to fit a small display.
+pub fn fit(preferred: Size<Pixels>, display: Size<Pixels>) -> Size<Pixels> {
+    preferred.min(&display.map(|length| length * MAX_DISPLAY_SHARE))
 }
 
 /// The AppKit window behind a GPUI window.
@@ -35,6 +35,7 @@ pub fn default_size(display: Size<Pixels>) -> Size<Pixels> {
 /// [`Self::restore`], [`Self::show`], and [`Self::reset`] make AppKit call GPUI
 /// immediately. Use them only while GPUI does not update the app, for example
 /// in a spawned task.
+#[derive(Debug)]
 pub struct WindowFrame {
     window: Retained<NSWindow>,
     main_thread: MainThreadMarker,

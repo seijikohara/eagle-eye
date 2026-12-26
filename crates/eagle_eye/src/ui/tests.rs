@@ -3,26 +3,27 @@
 use std::time::Duration;
 
 use gpui::{
-    AppContext as _, Entity, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
-    MouseExitEvent, MouseUpEvent, Pixels, Point, TestAppContext, VisualTestContext, point, px,
-    size,
+    AppContext as _, Context, Entity, FocusHandle, Focusable as _, InteractiveElement as _,
+    IntoElement, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseExitEvent,
+    MouseUpEvent, Pixels, Point, Render, TestAppContext, VisualTestContext, Window, WindowHandle,
+    point, px, size,
 };
 
 use super::{
     Workspace,
-    components::PANEL_PADDING,
+    components::{PANEL_PADDING, TITLE_BAND_HEIGHT, VERSION, window_root},
     layout::{Arrangement, Divider, Layout, TITLE_BAR_HEIGHT},
     title_bar::Popover,
-    workspace::VERSION,
 };
 use crate::{
-    actions, fixtures,
+    actions::{self, MenuState},
+    fixtures,
     history::Millis,
     monitor::Monitor,
     process_list::Column,
     resource::{Resource, TimeRange},
     settings::{ChartMotion, Settings, UpdateInterval},
-    theme::Theme,
+    theme::{ActiveTheme as _, Theme},
     window_frame::{MIN_SIZE, PREFERRED_SIZE},
 };
 
@@ -74,7 +75,7 @@ fn names(workspace: &Entity<Workspace>, cx: &VisualTestContext) -> Vec<String> {
 
 fn selected_pid(workspace: &Entity<Workspace>, cx: &VisualTestContext) -> Option<i32> {
     workspace.read_with(cx, |workspace, cx| {
-        workspace.process_table.read(cx).selected.map(|id| id.pid)
+        workspace.process_table.read(cx).selected.map(|id| id.pid())
     })
 }
 
@@ -88,6 +89,29 @@ fn number_keys_sort_the_processes(cx: &mut TestAppContext) {
     }
     cx.simulate_keystrokes("cmd-2");
     assert_eq!(names(&workspace, cx)[0], "Photos");
+}
+
+#[gpui::test]
+fn the_check_marks_of_the_menus_follow_the_window(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    let menu_state = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, _| workspace.menu_state)
+    };
+    let expected = |column, cx: &VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            Some(MenuState::new(workspace.monitor.read(cx), column))
+        })
+    };
+    let live = menu_state(cx);
+    assert_eq!(live, expected(Column::Cpu, cx));
+    cx.simulate_keystrokes("cmd-2");
+    let sorted = menu_state(cx);
+    assert_eq!(sorted, expected(Column::Memory, cx));
+    cx.simulate_keystrokes("space");
+    let paused = menu_state(cx);
+    assert_eq!(paused, expected(Column::Memory, cx));
+    assert!(live != sorted && sorted != paused);
 }
 
 #[gpui::test]
@@ -370,12 +394,24 @@ fn a_second_click_removes_the_selection(cx: &mut TestAppContext) {
     let layout = Layout::new(PREFERRED_SIZE, Arrangement::default());
     let row = point(
         layout.column_width() + px(60.),
-        TITLE_BAR_HEIGHT + layout.top_height() + px(40. + 24. + 12.),
+        TITLE_BAR_HEIGHT + layout.top_height() + TITLE_BAND_HEIGHT + px(24. + 12.),
     );
     cx.simulate_click(row, Modifiers::default());
     assert!(selected_pid(&workspace, cx).is_some());
     cx.simulate_click(row, Modifiers::default());
     assert_eq!(selected_pid(&workspace, cx), None);
+}
+
+#[gpui::test]
+fn the_details_have_a_chart_for_each_measurement(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    cx.simulate_keystrokes("down");
+    let columns: Vec<Column> = workspace.read_with(cx, |workspace, cx| {
+        let table = workspace.process_table.read(cx);
+        let recent_use = &table.inspector.read(cx).recent_use;
+        recent_use.iter().map(|&(column, _)| column).collect()
+    });
+    assert_eq!(columns, Column::MEASUREMENTS);
 }
 
 #[gpui::test]
@@ -385,9 +421,24 @@ fn the_details_have_a_close_button(cx: &mut TestAppContext) {
     assert!(selected_pid(&workspace, cx).is_some());
     // The button is in the upper right corner of the details.
     let top = TITLE_BAR_HEIGHT + Layout::new(PREFERRED_SIZE, Arrangement::default()).top_height();
-    let button = point(PREFERRED_SIZE.width - px(28.), top + px(32.));
+    let button = point(PREFERRED_SIZE.width - px(28.), top + TITLE_BAND_HEIGHT / 2.);
     cx.simulate_click(button, Modifiers::default());
     assert_eq!(selected_pid(&workspace, cx), None);
+    cx.update(|window, cx| assert!(workspace.focus_handle(cx).is_focused(window)));
+}
+
+#[gpui::test]
+fn a_click_on_the_details_leaves_the_filter(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    cx.simulate_keystrokes("down cmd-f");
+    let is_table_focused = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| workspace.focus_handle(cx).is_focused(window))
+    };
+    assert!(!is_table_focused(cx));
+    let corner = point(PREFERRED_SIZE.width, PREFERRED_SIZE.height);
+    cx.simulate_click(corner - point(px(20.), px(20.)), Modifiers::default());
+    assert!(is_table_focused(cx));
+    assert!(selected_pid(&workspace, cx).is_some());
 }
 
 #[gpui::test]
@@ -431,6 +482,17 @@ fn ending_a_process_needs_a_confirmation(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let (title, _) = cx.pending_prompt().unwrap();
     assert_eq!(title, "“clang” did not quit");
+}
+
+#[gpui::test]
+fn the_filter_can_hide_the_process_that_ends(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    cx.simulate_keystrokes("down cmd-f");
+    cx.simulate_input("rustc");
+    assert!(!names(&workspace, cx).contains(&"clang".to_owned()));
+    cx.dispatch_action(actions::QuitProcess);
+    let (title, _) = cx.pending_prompt().unwrap();
+    assert_eq!(title, "Quit “clang”?");
 }
 
 #[gpui::test]
@@ -531,7 +593,8 @@ fn the_columns_fill_the_table(cx: &mut TestAppContext) {
                 .fold(px(0.), |sum, placement| sum + placement.width)
         });
         let difference = rows.size.width - PANEL_PADDING * 2. - columns;
-        assert!(difference.abs() < px(0.1), "{size:?}: {difference:?}");
+        // GPUI rounds the width of the table to device pixels.
+        assert!(difference.abs() < px(0.5), "{size:?}: {difference:?}");
     }
 }
 
@@ -554,4 +617,245 @@ fn the_about_command_shows_the_version(cx: &mut TestAppContext) {
     cx.dispatch_action(actions::About);
     let (title, _) = cx.pending_prompt().unwrap();
     assert_eq!(title, format!("Eagle Eye {VERSION}"));
+}
+
+/// A window without the views of the main window.
+struct OtherWindow {
+    focus_handle: FocusHandle,
+}
+
+impl OtherWindow {
+    fn open(cx: &mut TestAppContext) -> WindowHandle<Self> {
+        let window = cx.add_window(|window, cx| {
+            let focus_handle = cx.focus_handle();
+            focus_handle.focus(window, cx);
+            Self { focus_handle }
+        });
+        cx.run_until_parked();
+        window
+    }
+}
+
+impl Render for OtherWindow {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        window_root(cx.theme()).track_focus(&self.focus_handle)
+    }
+}
+
+#[gpui::test]
+fn every_window_has_the_window_commands(cx: &mut TestAppContext) {
+    open(cx);
+    let other = OtherWindow::open(cx);
+    other
+        .update(cx, |_, window, cx| {
+            assert!(window.is_action_available(&actions::About, cx));
+            assert!(window.is_action_available(&actions::CloseWindow, cx));
+            assert!(window.is_action_available(&actions::Minimize, cx));
+            assert!(window.is_action_available(&actions::Zoom, cx));
+            assert!(!window.is_action_available(&actions::SortBy(Column::Cpu), cx));
+        })
+        .unwrap();
+
+    cx.simulate_keystrokes(other.into(), "cmd-w");
+    assert_eq!(cx.windows().len(), 1);
+    assert!(cx.windows()[0].downcast::<Workspace>().is_some());
+}
+
+#[gpui::test]
+fn another_window_shows_the_settings_in_the_main_window(cx: &mut TestAppContext) {
+    cx.update(crate::handle_commands_of_every_window);
+    let (workspace, cx) = open(cx);
+    let main = cx.windows()[0];
+    let other = OtherWindow::open(cx);
+    // The second command must not hide the settings.
+    for _ in 0..2 {
+        cx.update_window(other.into(), |_, window, _| window.activate_window())
+            .unwrap();
+        cx.run_until_parked();
+        cx.cx.simulate_keystrokes(other.into(), "cmd-,");
+        assert_eq!(cx.cx.update(|cx| cx.active_window()), Some(main));
+        workspace.read_with(cx, |workspace, cx| {
+            assert_eq!(
+                workspace.title_bar.read(cx).popover,
+                Some(Popover::Settings)
+            );
+        });
+    }
+}
+
+/// Returns whether the menu item of a command is available. macOS dims an item
+/// without a handler.
+fn is_available(action: &dyn gpui::Action, cx: &mut VisualTestContext) -> bool {
+    cx.run_until_parked();
+    cx.update(|window, cx| window.is_action_available(action, cx))
+}
+
+#[gpui::test]
+fn only_a_paused_window_can_return_to_live_data(cx: &mut TestAppContext) {
+    let (_, cx) = open(cx);
+    assert!(!is_available(&actions::ReturnToLive, cx));
+    cx.simulate_keystrokes("space");
+    assert!(is_available(&actions::ReturnToLive, cx));
+    cx.simulate_keystrokes("cmd-l");
+    assert!(!is_available(&actions::ReturnToLive, cx));
+}
+
+#[gpui::test]
+fn the_time_range_changes_only_up_to_its_limits(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    for (range, can_be_shorter, can_be_longer) in [
+        (TimeRange::ALL[0], false, true),
+        (TimeRange::ALL[1], true, true),
+        (TimeRange::ALL[TimeRange::ALL.len() - 1], true, false),
+    ] {
+        workspace.update(cx, |workspace, cx| {
+            let monitor = &workspace.monitor;
+            monitor.update(cx, |monitor, cx| monitor.set_range(range, cx));
+        });
+        let can_change = (
+            is_available(&actions::ShorterRange, cx),
+            is_available(&actions::LongerRange, cx),
+        );
+        assert_eq!(can_change, (can_be_shorter, can_be_longer), "{range:?}");
+    }
+}
+
+#[gpui::test]
+fn a_window_that_fills_the_screen_cannot_be_reset(cx: &mut TestAppContext) {
+    let (_, cx) = open(cx);
+    assert!(is_available(&actions::ResetWindow, cx));
+    cx.update(|window, _| window.toggle_fullscreen());
+    assert!(!is_available(&actions::ResetWindow, cx));
+    cx.update(|window, _| window.toggle_fullscreen());
+    assert!(is_available(&actions::ResetWindow, cx));
+}
+
+/// macOS plays the alert sound if a key belongs to a dimmed menu item.
+#[gpui::test]
+fn keys_without_a_modifier_always_have_a_handler(cx: &mut TestAppContext) {
+    let (_, cx) = open(cx);
+    for is_paused in [false, true] {
+        assert!(is_available(&actions::TogglePause, cx), "{is_paused}");
+        assert!(is_available(&actions::StepBack, cx), "{is_paused}");
+        assert!(is_available(&actions::StepForward, cx), "{is_paused}");
+        cx.simulate_keystrokes("space");
+    }
+}
+
+#[gpui::test]
+fn a_value_that_looks_like_zero_is_faint(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    workspace.read_with(cx, |workspace, cx| {
+        let table = workspace.process_table.read(cx);
+        let color = |cpu| {
+            let mut row = table.rows[0].clone();
+            row.process.usage.as_mut().unwrap().cpu_percent = cpu;
+            table.cell(Column::Cpu, &row, cx).color
+        };
+        assert_eq!(color(0.), cx.theme().text_faint);
+        assert_eq!(color(0.04), cx.theme().text_faint);
+        assert_eq!(color(0.06), cx.theme().text);
+    });
+
+    cx.simulate_keystrokes("down");
+    workspace.read_with(cx, |workspace, cx| {
+        let table = workspace.process_table.read(cx);
+        let mut row = table.rows[0].clone();
+        row.process.usage = None;
+        let cell = table.cell(Column::Cpu, &row, cx);
+        assert_eq!(cell.color, cx.theme().text_muted, "the row is selected");
+    });
+}
+
+#[gpui::test]
+fn the_areas_below_the_top_row_share_the_title_line(cx: &mut TestAppContext) {
+    let (_, cx) = open(cx);
+    cx.simulate_keystrokes("down");
+    for (width, height) in [
+        (960., 640.),
+        (1_440., 900.),
+        (1_920., 1_050.),
+        (2_560., 1_410.),
+        (3_840., 2_130.),
+    ] {
+        let window = size(px(width), px(height));
+        cx.simulate_resize(window);
+        cx.run_until_parked();
+        let top_height = Layout::new(window, Arrangement::default()).top_height();
+        let title_line = TITLE_BAR_HEIGHT + top_height + TITLE_BAND_HEIGHT / 2.;
+        for title in [
+            "Memory-title",
+            "process-table-title",
+            "process-details-title",
+        ] {
+            let center = cx.debug_bounds(title).unwrap().center().y;
+            assert!((center - title_line).abs() < px(1.), "{title}: {center}");
+        }
+    }
+}
+
+#[gpui::test]
+fn the_filter_stays_inside_a_narrow_table(cx: &mut TestAppContext) {
+    let (_, cx) = open(cx);
+    cx.simulate_resize(MIN_SIZE);
+    cx.simulate_keystrokes("down");
+    let rows = cx.debug_bounds("process-rows").unwrap();
+    let filter = cx.debug_bounds("process-filter").unwrap();
+    let difference = rows.right() - PANEL_PADDING - filter.right();
+    assert!(difference.abs() < px(1.), "{filter:?}");
+}
+
+#[gpui::test]
+fn every_chart_stays_readable_in_the_smallest_panels(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    let monitor = workspace.read_with(cx, |workspace, _| workspace.monitor.clone());
+    let smallest = Divider::ALL
+        .into_iter()
+        .fold(Arrangement::default(), |panels, divider| {
+            panels.with(divider, Some(0.))
+        });
+    monitor.update(cx, |monitor, cx| {
+        let settings = Settings {
+            panels: smallest,
+            ..Settings::default()
+        };
+        monitor.change_settings(settings, cx);
+    });
+    for size in [MIN_SIZE, PREFERRED_SIZE] {
+        cx.simulate_resize(size);
+        cx.run_until_parked();
+        for (index, resource) in Resource::ALL.into_iter().enumerate() {
+            let height = workspace.read_with(cx, |workspace, cx| {
+                let readings = &workspace.panels[index].read(cx).readings;
+                readings.read(cx).chart_space.size.height
+            });
+            assert!(height >= px(16.), "{resource:?} at {size:?}: {height}");
+        }
+    }
+}
+
+#[gpui::test]
+fn every_chart_is_wider_than_high(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    for size in [
+        MIN_SIZE,
+        PREFERRED_SIZE,
+        size(px(1_920.), px(1_050.)),
+        size(px(2_560.), px(1_410.)),
+        size(px(3_840.), px(2_130.)),
+    ] {
+        cx.simulate_resize(size);
+        cx.run_until_parked();
+        for index in 0..Resource::ALL.len() {
+            let chart = workspace.read_with(cx, |workspace, cx| {
+                let readings = &workspace.panels[index].read(cx).readings;
+                readings.read(cx).chart_space.size
+            });
+            let resource = Resource::ALL[index];
+            assert!(
+                chart.width > chart.height * 1.25,
+                "{resource:?} at {size:?}: {chart:?}"
+            );
+        }
+    }
 }

@@ -11,16 +11,16 @@ use gpui::{
 };
 
 use crate::{
+    facts::leader,
     format,
     history::{Millis, system_time},
     monitor::Monitor,
-    process_list::Column,
     resource::Resource,
     theme::{ActiveTheme as _, tabular_digits},
     ui::{
         components::floating,
         crosshair::{Crosshair, Mark},
-        plot::{LABEL_LINE_HEIGHT, Plot, PlotAreas, label_format, lane_clusters},
+        plot::{LABEL_LINE_HEIGHT, LaneCount, Plot, PlotAreas, label_format},
         scroller::Scroller,
     },
 };
@@ -102,22 +102,23 @@ impl Timeline {
 
     fn render_overlay(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let monitor = self.monitor.read(cx);
-        let clusters = lane_clusters(self.resource, monitor);
+        let resource = self.resource;
+        let lanes = LaneCount::new(resource, monitor);
         let time_window = monitor.window();
         let pinned = monitor.pinned_time();
         let marked = self.marked_sample(cx);
         let marked_time = marked.as_ref().map(|&(_, time, _)| time);
         // The chart below the pointer shows the readout instead.
         let tag = marked
-            .filter(|(mark, ..)| mark.source != self.resource)
-            .map(|(_, time, snapshot)| (time, self.resource.headline(&snapshot)));
+            .filter(|(mark, ..)| mark.source != resource)
+            .map(|(_, time, snapshot)| (time, resource.headline(&snapshot)));
         let theme = cx.theme();
         let (pin_color, mark_color) = (theme.text, theme.text_faint);
         let (tag_color, tag_background) = (theme.text, theme.raised);
         let timeline = cx.entity();
         canvas(
             move |bounds, window, _| {
-                let areas = PlotAreas::new(bounds, &clusters);
+                let areas = PlotAreas::new(bounds, resource, lanes);
                 let hitbox = window.insert_hitbox(areas.content(), HitboxBehavior::Normal);
                 (areas, hitbox)
             },
@@ -200,7 +201,7 @@ impl Timeline {
             row(
                 Some(theme.series(part.series)),
                 part.label.to_owned(),
-                resource.part_value(part, &snapshot),
+                resource.part_value(part, &snapshot).to_string(),
             )
         });
         let readout = floating(theme)
@@ -218,9 +219,9 @@ impl Timeline {
                     .child(format::clock(system_time(time))),
             )
             .children(parts)
-            .when_some(leader(resource, &snapshot), |this, (name, value)| {
+            .when_some(leader(resource, &snapshot), |this, leader| {
                 this.child(div().h(px(1.)).my_0p5().bg(theme.border))
-                    .child(row(None, name, value))
+                    .child(row(None, leader.name, leader.value))
             });
         // A panel can be narrower than the readout. The readout therefore
         // covers the neighbors, but it never leaves the window.
@@ -234,23 +235,6 @@ impl Timeline {
             .with_priority(1),
         )
     }
-}
-
-/// Returns the process with the highest use of `resource` and its use.
-pub fn leader(resource: Resource, snapshot: &Snapshot) -> Option<(String, String)> {
-    let column = Column::for_resource(resource);
-    snapshot
-        .processes
-        .iter()
-        .filter_map(|process| Some((process, column.value(process)?)))
-        .filter(|&(_, value)| value > 0.)
-        .max_by(|(_, a), (_, b)| a.total_cmp(b))
-        .map(|(process, _)| {
-            (
-                process.identity.name.clone(),
-                column.text_with_unit(process),
-            )
-        })
 }
 
 /// Connects the pointer to the timeline.

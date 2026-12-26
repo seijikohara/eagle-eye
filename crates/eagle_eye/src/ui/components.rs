@@ -1,15 +1,28 @@
 //! Stateless building blocks that several views use.
 
 use gpui::{
-    App, ClickEvent, Div, ElementId, Hsla, MouseButton, Pixels, Role, SharedString, Stateful,
-    Toggled, Window, canvas, div, prelude::*, px, svg,
+    AnyView, App, ClickEvent, Div, ElementId, Hsla, MouseButton, Pixels, PromptButton, PromptLevel,
+    Role, SharedString, Stateful, Toggled, Window, canvas, div, prelude::*, px, relative, svg,
 };
 
 use crate::{
+    actions::{
+        About, CloseWindow, FocusNextControl, FocusPreviousControl, Minimize, WINDOW_CONTEXT, Zoom,
+    },
     assets::Icon,
-    theme::{ActiveTheme as _, NUMERAL_FONT, Theme},
+    theme::{ActiveTheme as _, NUMERAL_FONT, Theme, tabular_digits},
     ui::text::TextFormat,
 };
+
+/// The version of the app. `script/bundle` passes the version of a published
+/// build to the compiler.
+pub const VERSION: &str = match option_env!("EAGLE_EYE_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
+/// Identifies the build. `script/bundle` passes the value to the compiler.
+const BUILD: Option<&str> = option_env!("EAGLE_EYE_BUILD");
 
 /// The height of buttons and text fields.
 pub const CONTROL_HEIGHT: Pixels = px(24.);
@@ -17,11 +30,44 @@ pub const CONTROL_HEIGHT: Pixels = px(24.);
 /// The horizontal space between the content and the edge of a panel.
 pub const PANEL_PADDING: Pixels = px(16.);
 
+/// The height of the area for the title at the top of a panel. The titles of
+/// panels side by side are on one line, because each is in the center of its
+/// area.
+pub const TITLE_BAND_HEIGHT: Pixels = px(48.);
+
 /// Prevents a button from passing the Space key to the key bindings of the
 /// window.
 pub const BUTTON_CONTEXT: &str = "Button";
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// Creates the root element of a window, with the commands and the text style
+/// that every window has.
+///
+/// The commands work only if this element or an element inside it has the
+/// keyboard focus.
+pub fn window_root(theme: &Theme) -> Div {
+    div()
+        .key_context(WINDOW_CONTEXT)
+        .on_action(|_: &About, window, cx| show_version(window, cx))
+        .on_action(|_: &CloseWindow, window, _| window.remove_window())
+        .on_action(|_: &Minimize, window, _| window.minimize_window())
+        .on_action(|_: &Zoom, window, _| window.zoom_window())
+        .on_action(|_: &FocusNextControl, window, cx| window.focus_next(cx))
+        .on_action(|_: &FocusPreviousControl, window, cx| window.focus_prev(cx))
+        .size_full()
+        .bg(theme.panel)
+        .text_color(theme.text)
+        .text_size(px(12.5))
+        .line_height(relative(1.35))
+}
+
+fn show_version(window: &mut Window, cx: &mut App) {
+    let title = format!("Eagle Eye {VERSION}");
+    let answers = [PromptButton::ok("OK")];
+    // The dialog has a single button, so the answer carries no information.
+    drop(window.prompt(PromptLevel::Info, &title, BUILD, &answers, cx));
+}
 
 /// Draws an icon in one color.
 pub fn icon(icon: Icon, color: Hsla) -> impl IntoElement {
@@ -132,7 +178,7 @@ impl RenderOnce for Button {
             theme.text_muted
         };
         let (background, hover) = (theme.control, theme.hover);
-        let tooltip = (!self.shows_label).then(|| self.label.clone());
+        let hint = (!self.shows_label).then(|| self.label.clone());
         control(self.id, Role::Button, self.label.clone(), theme)
             .when_some(self.toggled, |this, toggled| {
                 this.aria_toggled(Toggled::from(toggled))
@@ -155,9 +201,7 @@ impl RenderOnce for Button {
                 this.child(icon(name, color.unwrap_or(text_color)))
             })
             .when(self.shows_label, |this| this.child(self.label))
-            .when_some(tooltip, |this, label| {
-                this.tooltip(move |_, cx| cx.new(|_| Tooltip(label.clone())).into())
-            })
+            .when_some(hint, |this, hint| this.tooltip(tooltip(hint)))
             .when_some(self.on_click, |this, handler| this.on_click(handler))
     }
 }
@@ -206,8 +250,42 @@ pub fn radio_group<T: Copy + PartialEq + 'static>(
         }))
 }
 
+/// Creates a line with a label and its value. A long value ends with an
+/// ellipsis.
+pub fn fact_row(
+    label: impl Into<SharedString>,
+    value: impl Into<SharedString>,
+    label_width: Pixels,
+    theme: &Theme,
+) -> Div {
+    div()
+        .flex()
+        .gap_2()
+        .child(
+            div()
+                .flex_none()
+                .w(label_width)
+                .text_color(theme.text_muted)
+                .child(label.into()),
+        )
+        .child(
+            div()
+                .flex_1()
+                .truncate()
+                .font_features(tabular_digits())
+                .child(value.into()),
+        )
+}
+
+/// Returns the content for the `tooltip` method of an element, which shows
+/// `text` next to the pointer.
+pub fn tooltip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView {
+    let text = text.into();
+    move |_, cx| cx.new(|_| Tooltip(text.clone())).into()
+}
+
 /// A short explanation next to the pointer.
-pub struct Tooltip(pub SharedString);
+struct Tooltip(SharedString);
 
 impl Render for Tooltip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

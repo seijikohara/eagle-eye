@@ -1,20 +1,20 @@
-//! The window layout and the commands of the window.
+//! The layout and the commands of the main window.
 
 use eagle_eye_metrics::Termination;
 use gpui::{
     App, ClickEvent, Context, CursorStyle, DragMoveEvent, Edges, EmptyView, Entity, FocusHandle,
-    Focusable, IntoElement, Pixels, PromptButton, PromptLevel, Render, StyleRefinement,
-    Subscription, Window, div, prelude::*, px, relative,
+    Focusable, IntoElement, Pixels, Render, StyleRefinement, Subscription, Window, div, prelude::*,
+    px,
 };
 
 use crate::{
     actions::*,
     monitor::Monitor,
-    process_list::Column,
     resource::Resource,
     settings::Settings,
-    theme::{ActiveTheme as _, Theme},
+    theme::{ActiveTheme as _, follow_appearance},
     ui::{
+        components::window_root,
         crosshair::Crosshair,
         layout::{Arrangement, COLUMN, Divider, Layout, TITLE_BAR_HEIGHT},
         panel::Panel,
@@ -25,20 +25,11 @@ use crate::{
     window_frame::WindowFrame,
 };
 
-/// The version of the app. `script/bundle` passes the version of a published
-/// build to the compiler.
-pub(super) const VERSION: &str = match option_env!("EAGLE_EYE_VERSION") {
-    Some(version) => version,
-    None => env!("CARGO_PKG_VERSION"),
-};
-
-/// Identifies the build. `script/bundle` passes the value to the compiler.
-const BUILD: Option<&str> = option_env!("EAGLE_EYE_BUILD");
-
 /// The distance from a border at which the pointer can grab it.
 const DIVIDER_MARGIN: Pixels = px(4.);
 
-/// The root view of the window.
+/// The root view of the main window.
+#[derive(Debug)]
 pub struct Workspace {
     pub(super) monitor: Entity<Monitor>,
     pub(super) title_bar: Entity<TitleBar>,
@@ -47,9 +38,8 @@ pub struct Workspace {
     pub(super) process_table: Entity<ProcessTable>,
     /// The charts only observe the scroller, so the window owns it.
     _scroller: Entity<Scroller>,
-    is_fullscreen: bool,
-    menu_state: Option<MenuState>,
-    _subscriptions: [Subscription; 4],
+    pub(super) menu_state: Option<MenuState>,
+    _subscriptions: [Subscription; 3],
 }
 
 impl Focusable for Workspace {
@@ -60,21 +50,13 @@ impl Focusable for Workspace {
 
 impl Workspace {
     pub fn new(monitor: Entity<Monitor>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let process_table = cx.new(|cx| ProcessTable::new(monitor.clone(), cx));
+        let process_table = cx.new(|cx| ProcessTable::new(monitor.clone(), window, cx));
         let crosshair = cx.new(|_| Crosshair::default());
         let scroller = cx.new(|cx| Scroller::new(monitor.clone(), window, cx));
         let subscriptions = [
             cx.observe(&monitor, |this, _, cx| this.update_menus(cx)),
             cx.observe(&process_table, |this, _, cx| this.update_menus(cx)),
-            cx.observe_window_bounds(window, |this, window, cx| {
-                this.is_fullscreen = window.is_fullscreen();
-                this.update_menus(cx);
-            }),
-            cx.observe_window_appearance(window, |_, window, cx| {
-                cx.set_global(Theme::for_appearance(window.appearance()));
-                // Cached views do not observe the theme.
-                window.refresh();
-            }),
+            follow_appearance(window, cx),
         ];
         let mut workspace = Self {
             title_bar: cx.new(|cx| TitleBar::new(monitor.clone(), cx)),
@@ -92,7 +74,6 @@ impl Workspace {
             process_table,
             monitor,
             _scroller: scroller,
-            is_fullscreen: window.is_fullscreen(),
             menu_state: None,
             _subscriptions: subscriptions,
         };
@@ -104,16 +85,11 @@ impl Workspace {
     /// Rebuilds the menu bar only if a check mark changed.
     fn update_menus(&mut self, cx: &mut Context<Self>) {
         let sort = self.process_table.read(cx).sort_column();
-        let state = MenuState::new(self.monitor.read(cx), sort, self.is_fullscreen);
+        let state = MenuState::new(self.monitor.read(cx), sort);
         if self.menu_state != Some(state) {
             self.menu_state = Some(state);
             cx.set_menus(state.menus());
         }
-    }
-
-    fn sort_by(&mut self, column: Column, cx: &mut Context<Self>) {
-        self.process_table
-            .update(cx, |table, cx| table.sort_by(column, cx));
     }
 
     fn step(&mut self, offset: isize, cx: &mut Context<Self>) {
@@ -216,6 +192,28 @@ impl Workspace {
     }
 }
 
+/// Moves the main window to the front and shows its settings.
+pub fn show_settings(cx: &mut App) {
+    let window = cx
+        .windows()
+        .into_iter()
+        .find_map(|window| window.downcast::<Workspace>());
+    let Some(window) = window else {
+        return;
+    };
+    // GPUI cannot update a window before the command that it handles ends.
+    cx.defer(move |cx| {
+        window
+            .update(cx, |workspace, window, cx| {
+                window.activate_window();
+                workspace
+                    .title_bar
+                    .update(cx, |title_bar, cx| title_bar.show(Popover::Settings, cx));
+            })
+            .ok();
+    });
+}
+
 /// Moves the window after the current update, because AppKit reports the change
 /// to GPUI immediately.
 fn reset_window(window: &Window, cx: &App) {
@@ -226,17 +224,12 @@ fn reset_window(window: &Window, cx: &App) {
     }
 }
 
-fn show_version(window: &mut Window, cx: &mut App) {
-    let title = format!("Eagle Eye {VERSION}");
-    let answers = [PromptButton::ok("OK")];
-    // The dialog has a single button, so the answer carries no information.
-    drop(window.prompt(PromptLevel::Info, &title, BUILD, &answers, cx));
-}
-
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let settings = self.monitor.read(cx).settings();
-        let layout = Layout::new(window.viewport_size(), settings.panels);
+        let monitor = self.monitor.read(cx);
+        let layout = Layout::new(window.viewport_size(), monitor.settings().panels);
+        let is_paused = monitor.pinned_time().is_some();
+        let range = monitor.range();
         let theme = cx.theme();
         let border = theme.border;
         let cached = StyleRefinement::default().size_full();
@@ -249,43 +242,50 @@ impl Render for Workspace {
                 .border_color(border)
                 .child(self.panels[resource as usize].clone())
         };
-        let has_details = self.process_table.read(cx).has_details();
+        let details = self.process_table.read(cx).details();
         let dividers = Divider::ALL
             .into_iter()
-            .filter(|&divider| divider != Divider::Details || has_details)
+            .filter(|&divider| divider != Divider::Details || details.is_some())
             .map(|divider| self.render_divider(divider, layout, cx))
             .collect::<Vec<_>>();
-        div()
-            .key_context(WINDOW_CONTEXT)
-            .on_action(cx.listener(|this, _: &SortByCpu, _, cx| this.sort_by(Column::Cpu, cx)))
-            .on_action(
-                cx.listener(|this, _: &SortByMemory, _, cx| this.sort_by(Column::Memory, cx)),
-            )
-            .on_action(cx.listener(|this, _: &SortByGpu, _, cx| this.sort_by(Column::Gpu, cx)))
-            .on_action(
-                cx.listener(|this, _: &SortByNetwork, _, cx| this.sort_by(Column::Network, cx)),
-            )
-            .on_action(cx.listener(|this, _: &SortByDisk, _, cx| this.sort_by(Column::Disk, cx)))
-            .on_action(cx.listener(|this, _: &SortByPower, _, cx| this.sort_by(Column::Power, cx)))
+        window_root(theme)
+            .on_action(cx.listener(|this, &SortBy(column): &SortBy, _, cx| {
+                this.process_table
+                    .update(cx, |table, cx| table.sort_by(column, cx));
+            }))
             .on_action(cx.listener(|this, _: &TogglePause, _, cx| {
                 this.monitor
                     .update(cx, |monitor, cx| monitor.toggle_pause(cx));
             }))
-            .on_action(cx.listener(|this, _: &ReturnToLive, _, cx| {
-                this.monitor.update(cx, |monitor, cx| monitor.resume(cx));
-            }))
+            // macOS dims a menu item if its command has no handler. These
+            // commands have a handler only while they can change something.
+            .when(is_paused, |this| {
+                this.on_action(cx.listener(|this, _: &ReturnToLive, _, cx| {
+                    this.monitor.update(cx, |monitor, cx| monitor.resume(cx));
+                }))
+            })
+            .when(range.longer() != range, |this| {
+                this.on_action(cx.listener(|this, _: &LongerRange, _, cx| {
+                    this.monitor.update(cx, |monitor, cx| {
+                        monitor.set_range(monitor.range().longer(), cx);
+                    });
+                }))
+            })
+            .when(range.shorter() != range, |this| {
+                this.on_action(cx.listener(|this, _: &ShorterRange, _, cx| {
+                    this.monitor.update(cx, |monitor, cx| {
+                        monitor.set_range(monitor.range().shorter(), cx);
+                    });
+                }))
+            })
+            .when(!window.is_fullscreen(), |this| {
+                this.on_action(|_: &ResetWindow, window, cx| reset_window(window, cx))
+            })
+            // The arrow keys always have a handler, although a live window has
+            // no next sample. macOS plays the alert sound if a key belongs to
+            // a dimmed menu item.
             .on_action(cx.listener(|this, _: &StepBack, _, cx| this.step(-1, cx)))
             .on_action(cx.listener(|this, _: &StepForward, _, cx| this.step(1, cx)))
-            .on_action(cx.listener(|this, _: &LongerRange, _, cx| {
-                this.monitor.update(cx, |monitor, cx| {
-                    monitor.set_range(monitor.range().longer(), cx);
-                });
-            }))
-            .on_action(cx.listener(|this, _: &ShorterRange, _, cx| {
-                this.monitor.update(cx, |monitor, cx| {
-                    monitor.set_range(monitor.range().shorter(), cx);
-                });
-            }))
             .on_action(cx.listener(|this, _: &ToggleSettings, _, cx| {
                 this.title_bar
                     .update(cx, |title_bar, cx| title_bar.toggle(Popover::Settings, cx));
@@ -349,26 +349,14 @@ impl Render for Workspace {
                 this.end_process(Termination::Force, window, cx);
             }))
             .on_action(cx.listener(Self::cancel))
-            .on_action(|_: &About, window, cx| show_version(window, cx))
-            .on_action(|_: &CloseWindow, window, _| window.remove_window())
-            .on_action(|_: &Minimize, window, _| window.minimize_window())
-            .on_action(|_: &Zoom, window, _| window.zoom_window())
-            .on_action(|_: &ResetWindow, window, cx| reset_window(window, cx))
-            .on_action(|_: &FocusNextControl, window, cx| window.focus_next(cx))
-            .on_action(|_: &FocusPreviousControl, window, cx| window.focus_prev(cx))
             .relative()
-            .size_full()
             .flex()
             .flex_col()
-            .bg(theme.panel)
-            .text_color(theme.text)
-            .text_size(px(12.5))
-            .line_height(relative(1.35))
             .child(
                 div()
                     .flex_none()
                     .h(TITLE_BAR_HEIGHT)
-                    .child(self.title_bar.clone().cached(cached.clone())),
+                    .child(self.title_bar.clone().cached(cached)),
             )
             .child(
                 div()
@@ -395,9 +383,25 @@ impl Render for Workspace {
                     ))
                     .child(
                         div()
+                            .id("process-table")
+                            .track_focus(&self.focus_handle(cx))
+                            .flex()
                             .flex_1()
                             .min_w_0()
-                            .child(self.process_table.clone().cached(cached)),
+                            .child(
+                                self.process_table
+                                    .clone()
+                                    .cached(StyleRefinement::default().flex_1().min_w_0().h_full()),
+                            )
+                            // GPUI also draws the cached views inside a view
+                            // that it draws again. The details are therefore
+                            // next to the table, which changes when the pointer
+                            // enters another row.
+                            .children(details.map(|details| {
+                                let width = layout.details_width();
+                                let style = StyleRefinement::default().flex_none();
+                                details.cached(style.w(width).h_full())
+                            })),
                     ),
             )
             .children(dividers)

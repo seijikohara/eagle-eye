@@ -22,10 +22,11 @@
 Eagle Eye is a system monitor for Macs with Apple silicon.
 It is a native app, written in Rust. [GPUI](https://gpui.rs) draws the window on the GPU.
 
-- **One screen:** The CPU, GPU, memory, network, disk, and energy use are visible at the same time as the processes.
+- **One screen:** The CPU, GPU, memory, network, disk, and energy use are visible at the same time as the processes. A larger window shows more of them.
 - **One hour of history:** Click a chart to see the whole window as it was at that moment.
 - **Details of each process:** The list shows the CPU, memory, GPU, network, disk, and power of each process, with small charts.
 - **Alerts:** The title bar shows a warning when the Mac is busy, hot, or low on memory, disk space, or battery.
+- **System information:** A separate window describes the Mac, its processor, its displays, its storage, and macOS.
 - **Low overhead:** With the default settings, the app needs about 2% of one CPU core.
 
 ## Install
@@ -33,6 +34,29 @@ It is a native app, written in Rust. [GPUI](https://gpui.rs) draws the window on
 You need a Mac with Apple silicon and macOS 13 or later.
 Eagle Eye does not support Macs with an Intel processor.
 Development and tests use macOS 26. Earlier versions are untested.
+
+### Install with Homebrew
+
+1. Run this command:
+
+   ```sh
+   brew install --cask seijikohara/tap/eagle-eye
+   ```
+
+2. [Approve the app](#approve-the-app).
+
+To update the app, run `brew upgrade --cask eagle-eye`.
+The cask contains a new release within one day.
+
+To remove the app, run `brew uninstall --cask eagle-eye`.
+With the option `--zap`, Homebrew also removes your settings.
+
+For the nightly build, use the cask `seijikohara/tap/eagle-eye@nightly` instead.
+It contains the latest commit of the `develop` branch.
+A nightly build has no version for Homebrew, so `brew upgrade` skips it unless you name the cask.
+You can install only one of the two casks.
+
+### Install without Homebrew
 
 1. Download one of these builds:
 
@@ -82,6 +106,7 @@ If the command reports an error, delete the archive and download it again.
 | Find the process that uses a resource most | Click the name of the panel |
 | See which process started another one | Press <kbd>⌘T</kbd> |
 | Change the update interval or the charts | Press <kbd>⌘,</kbd> |
+| See the configuration of the Mac and the version of macOS | Press <kbd>⌘I</kbd> |
 
 The [user guide](docs/guide.md) explains the panels, the alerts, the settings, and all keyboard shortcuts.
 
@@ -91,12 +116,13 @@ The [user guide](docs/guide.md) explains the panels, the alerts, the settings, a
 
 - **Processes of other users:** macOS hides their CPU, memory, network, and disk use. Eagle Eye shows a dash instead, because it runs without administrator rights.
 - **Network use of a process:** The network column does not contain traffic inside the Mac. The total in the network panel also contains the traffic of the system and of other users, so it can be higher than the sum of the column.
+- **Neural Engine:** macOS reports the power of the Neural Engine, but not its load. Eagle Eye shows the power in the energy panel. It shows no percentage, because every percentage would be a guess.
 - **Undocumented interfaces:** macOS has no public interface for the network use of a process, the power, and the temperature. Eagle Eye reads these values from undocumented interfaces. A macOS update can remove them. Eagle Eye then hides the affected values.
 
 ## Performance
 
 A system monitor must not load the system that it measures.
-Eagle Eye reads kernel counters directly and never starts a helper command.
+Eagle Eye reads kernel counters directly. It starts no helper commands for its measurements.
 It draws a frame only for a new sample, an input, or a chart that moves. It draws nothing while the window is hidden.
 
 These results come from a MacBook Pro with an M2 Pro chip and about 730 processes.
@@ -116,7 +142,11 @@ A larger window or a shorter time range needs more frames.
 
 The memory footprint is 50 MB to 70 MB after two minutes. One hour of history adds about 20 MB.
 A larger window needs more memory. A window of 2560 x 1570 points needs about 95 MB.
-To prepare a frame for a new sample takes 1.7 ms to 1.9 ms of CPU time (median).
+To prepare a frame for a new sample takes 1.6 ms of CPU time (median, about 450 processes).
+A window of 3840 x 2130 points needs 3.2 ms.
+
+The results for a visible window come from version 2026.12.25-1.
+Newer versions need less time for a frame in this window.
 
 ## Prior art
 

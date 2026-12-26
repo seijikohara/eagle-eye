@@ -1,14 +1,13 @@
 //! Power draw, battery state, temperature, and thermal pressure.
 
-use std::{
-    ffi::c_char,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 use crate::sys::{
+    self,
     energy_report::{ChipPower, EnergyReport},
     registry::{self, Entry},
     temperature::TemperatureSensors,
+    thermal::ThermalMonitor,
 };
 
 const BATTERY_CLASS: &std::ffi::CStr = c"AppleSmartBattery";
@@ -19,10 +18,9 @@ const UNKNOWN_MINUTES: i64 = 65_535;
 const BATTERY_SETTLING_TIME: Duration = Duration::from_secs(10);
 
 /// How much macOS limits performance to control heat.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ThermalPressure {
     /// Heat does not affect performance.
-    #[default]
     Nominal,
     /// Heat is slightly elevated.
     Moderate,
@@ -51,7 +49,7 @@ pub struct PowerSample {
     /// The hottest sensor on the chip, in degrees Celsius.
     pub chip_celsius: Option<f32>,
     /// How much macOS limits performance to control heat.
-    pub thermal_pressure: ThermalPressure,
+    pub thermal_pressure: Option<ThermalPressure>,
     /// The internal battery, if the Mac has one.
     pub battery: Option<Battery>,
 }
@@ -76,6 +74,11 @@ pub struct Battery {
     pub time_remaining: Option<Duration>,
     /// Full charge capacity compared with the design capacity, from 0 to 1.
     pub health: Option<f32>,
+    /// Full charge capacity in milliampere-hours. macOS estimates it again from
+    /// time to time.
+    pub full_capacity_mah: Option<u32>,
+    /// Full charge capacity of a new battery, in milliampere-hours.
+    pub design_capacity_mah: Option<u32>,
     /// Number of full charge cycles.
     pub cycle_count: Option<u32>,
     /// The rated power of the connected adapter, in watts.
@@ -91,21 +94,17 @@ pub(crate) struct PowerCollector {
 
 impl PowerCollector {
     pub(crate) fn new() -> Self {
-        let mut energy = EnergyReport::new();
-        if let Some(energy) = &mut energy {
-            // The first reading only sets the baseline.
-            energy.sample();
-        }
         Self {
-            energy,
-            sensors: TemperatureSensors::new(),
-            battery: Entry::matching(BATTERY_CLASS)
-                .next()
-                .map(BatteryReader::new),
-            thermal: ThermalMonitor::new(),
+            energy: sys::optional("energy counters", EnergyReport::new()),
+            sensors: sys::optional("temperature sensors", TemperatureSensors::new()),
+            battery: battery_entry().map(BatteryReader::new),
+            thermal: sys::optional("thermal pressure", ThermalMonitor::new()),
         }
     }
 
+    /// Returns the power draw since the previous call.
+    ///
+    /// The first call sets the baseline, so it returns no power of the chip.
     pub(crate) fn sample(&mut self) -> PowerSample {
         let chip: Option<ChipPower> = self.energy.as_mut().and_then(EnergyReport::sample);
         let supply = self
@@ -122,7 +121,8 @@ impl PowerCollector {
             thermal_pressure: self
                 .thermal
                 .as_ref()
-                .map_or_else(ThermalPressure::default, ThermalMonitor::pressure),
+                .and_then(ThermalMonitor::level)
+                .map(thermal_pressure),
             battery: supply.and_then(|supply| supply.battery),
         }
     }
@@ -192,35 +192,46 @@ impl BatteryReader {
 
 fn system_watts(battery: &Entry) -> Option<f32> {
     let telemetry = battery.dictionary("PowerTelemetryData")?;
-    let milliwatts = registry::integer(&telemetry, "SystemLoad")?;
+    let milliwatts: i64 = registry::integer(&telemetry, "SystemLoad")?;
     (milliwatts > 0).then_some(milliwatts as f32 / 1_000.0)
 }
 
+/// Returns the internal battery, if the Mac has one.
+pub(crate) fn battery() -> Option<Battery> {
+    read_battery(&battery_entry()?)
+}
+
+fn battery_entry() -> Option<Entry> {
+    Entry::matching(BATTERY_CLASS)?.next()
+}
+
+/// The entry also holds the serial number. Never read all of its properties.
 fn read_battery(entry: &Entry) -> Option<Battery> {
-    let current = entry.integer("CurrentCapacity")?;
-    let maximum = entry
-        .integer("MaxCapacity")
-        .filter(|&maximum| maximum > 0)?;
-    let health = entry
-        .integer("NominalChargeCapacity")
-        .zip(entry.integer("DesignCapacity").filter(|&design| design > 0))
-        .map(|(full, design)| (full as f32 / design as f32).min(1.0));
+    let capacity = |key| entry.integer::<u32>(key).filter(|&capacity| capacity > 0);
+    let current = entry.integer::<i64>("CurrentCapacity")?;
+    let maximum = capacity("MaxCapacity")?;
+    let full = capacity("NominalChargeCapacity");
+    let design = capacity("DesignCapacity");
     let is_plugged_in = entry.boolean("ExternalConnected").unwrap_or(false);
     Some(Battery {
         charge: (current as f32 / maximum as f32).clamp(0.0, 1.0),
         is_charging: entry.boolean("IsCharging").unwrap_or(false),
         is_plugged_in,
         time_remaining: entry.integer("TimeRemaining").and_then(minutes_to_duration),
-        health,
-        cycle_count: entry
-            .integer("CycleCount")
-            .and_then(|count| u32::try_from(count).ok()),
+        health: full.zip(design).map(|(full, design)| health(full, design)),
+        full_capacity_mah: full,
+        design_capacity_mah: design,
+        cycle_count: entry.integer("CycleCount"),
         adapter_watts: is_plugged_in
             .then(|| entry.dictionary("AdapterDetails"))
             .flatten()
-            .and_then(|adapter| registry::integer(&adapter, "Watts"))
-            .and_then(|watts| u32::try_from(watts).ok()),
+            .and_then(|adapter| registry::integer(&adapter, "Watts")),
     })
+}
+
+/// Returns the share of the design capacity. A new battery can exceed it.
+fn health(full: u32, design: u32) -> f32 {
+    (full as f32 / design as f32).min(1.0)
 }
 
 fn minutes_to_duration(minutes: i64) -> Option<Duration> {
@@ -228,49 +239,6 @@ fn minutes_to_duration(minutes: i64) -> Option<Duration> {
         return None;
     }
     Some(Duration::from_secs(u64::try_from(minutes).ok()? * 60))
-}
-
-unsafe extern "C" {
-    fn notify_register_check(name: *const c_char, token: *mut i32) -> u32;
-    fn notify_get_state(token: i32, state: *mut u64) -> u32;
-    fn notify_cancel(token: i32) -> u32;
-}
-
-/// Reads `kOSThermalNotificationPressureLevelName`.
-struct ThermalMonitor {
-    token: i32,
-}
-
-impl ThermalMonitor {
-    fn new() -> Option<Self> {
-        let mut token = 0;
-        // SAFETY: The name is NUL-terminated, and `token` is writable.
-        let status = unsafe {
-            notify_register_check(
-                c"com.apple.system.thermalpressurelevel".as_ptr(),
-                &mut token,
-            )
-        };
-        (status == 0).then_some(Self { token })
-    }
-
-    fn pressure(&self) -> ThermalPressure {
-        let mut level = 0;
-        // SAFETY: The token is registered, and `level` is writable.
-        let status = unsafe { notify_get_state(self.token, &mut level) };
-        if status == 0 {
-            thermal_pressure(level)
-        } else {
-            ThermalPressure::default()
-        }
-    }
-}
-
-impl Drop for ThermalMonitor {
-    fn drop(&mut self) {
-        // SAFETY: The token is registered and is not used again.
-        unsafe { notify_cancel(self.token) };
-    }
 }
 
 /// Maps `OSThermalPressureLevel` for macOS.
@@ -295,8 +263,14 @@ mod tests {
     }
 
     #[test]
+    fn limits_the_health_to_the_design_capacity() {
+        assert_eq!(health(4_500, 6_000), 0.75);
+        assert_eq!(health(6_100, 6_000), 1.0);
+    }
+
+    #[test]
     fn reads_the_battery_again_until_its_values_settle() {
-        let Some(entry) = Entry::matching(BATTERY_CLASS).next() else {
+        let Some(entry) = battery_entry() else {
             return;
         };
         let mut reader = BatteryReader::new(entry);
@@ -331,6 +305,7 @@ mod tests {
     #[test]
     fn readings_are_plausible_on_this_mac() {
         let mut collector = PowerCollector::new();
+        collector.sample();
         std::thread::sleep(Duration::from_millis(200));
         let sample = collector.sample();
         if let Some(watts) = sample.chip() {

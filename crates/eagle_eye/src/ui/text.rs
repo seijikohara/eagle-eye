@@ -99,19 +99,23 @@ impl Line {
 
     /// Draws the text. `center` is the vertical center of the line.
     pub fn paint(&self, left: Pixels, center: Pixels, color: Hsla, window: &mut Window) {
+        // The glyphs do not overlap, so they can share one layer.
+        window.paint_layer(|window| self.paint_in_layer(left, center, color, window));
+    }
+
+    /// Draws the text as [`Self::paint`] does, for a caller that already draws
+    /// in a layer. GPUI looks for the shapes below each additional layer.
+    pub fn paint_in_layer(&self, left: Pixels, center: Pixels, color: Hsla, window: &mut Window) {
         let layout = &self.0;
         let baseline = center + self.baseline();
-        // The glyphs do not overlap, so they can share one layer.
-        let result = window.paint_layer(|window| {
-            layout.runs.iter().try_for_each(|run| {
-                run.glyphs.iter().try_for_each(|glyph| {
-                    let origin = point(left + glyph.position.x, baseline);
-                    if glyph.is_emoji {
-                        window.paint_emoji(origin, run.font_id, glyph.id, layout.font_size)
-                    } else {
-                        window.paint_glyph(origin, run.font_id, glyph.id, layout.font_size, color)
-                    }
-                })
+        let result = layout.runs.iter().try_for_each(|run| {
+            run.glyphs.iter().try_for_each(|glyph| {
+                let origin = point(left + glyph.position.x, baseline);
+                if glyph.is_emoji {
+                    window.paint_emoji(origin, run.font_id, glyph.id, layout.font_size)
+                } else {
+                    window.paint_glyph(origin, run.font_id, glyph.id, layout.font_size, color)
+                }
             })
         });
         if let Err(error) = result {

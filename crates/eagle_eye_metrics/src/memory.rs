@@ -2,18 +2,14 @@
 
 use std::mem::{self, MaybeUninit};
 
-use mach2::{
-    kern_return::KERN_SUCCESS, mach_init::mach_host_self, mach_port::mach_port_deallocate,
-    traps::mach_task_self,
-};
+use mach2::{kern_return::KERN_SUCCESS, mach_host::host_statistics64};
 
-use crate::sys::sysctl;
+use crate::sys::{self, registry::Entry, sysctl};
 
 /// How much the kernel struggles to satisfy memory requests.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum MemoryPressure {
     /// Memory is available.
-    #[default]
     Normal,
     /// The kernel compresses or swaps memory to free space.
     Warning,
@@ -41,7 +37,7 @@ pub struct MemorySample {
     /// Swap space that the kernel has allocated.
     pub swap_total: u64,
     /// The kernel's own assessment of memory availability.
-    pub pressure: MemoryPressure,
+    pub pressure: Option<MemoryPressure>,
 }
 
 impl MemorySample {
@@ -66,11 +62,9 @@ pub(crate) struct MemoryCollector {
 
 impl MemoryCollector {
     pub(crate) fn new() -> Self {
-        // SAFETY: `sysconf` has no preconditions.
-        let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
         Self {
             total: sysctl::read(c"hw.memsize").unwrap_or(0),
-            page_size: u64::try_from(page_size).unwrap_or(0),
+            page_size: page_size().unwrap_or(0),
         }
     }
 
@@ -80,7 +74,7 @@ impl MemoryCollector {
             total: self.total,
             swap_used: swap.map_or(0, |swap| swap.xsu_used),
             swap_total: swap.map_or(0, |swap| swap.xsu_total),
-            pressure: pressure(sysctl::read(c"kern.memorystatus_vm_pressure_level")),
+            pressure: sysctl::read(c"kern.memorystatus_vm_pressure_level").and_then(pressure),
             ..MemorySample::default()
         };
         if let Some(pages) = read_pages() {
@@ -97,32 +91,49 @@ impl MemoryCollector {
     }
 }
 
-fn pressure(level: Option<i32>) -> MemoryPressure {
+/// Returns the size of a memory page, in bytes.
+pub(crate) fn page_size() -> Option<u64> {
+    // SAFETY: `sysconf` has no preconditions.
+    u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).ok()
+}
+
+/// Returns the type of the RAM, such as "LPDDR5".
+///
+/// The entry also holds a hardware address. Never read all of its properties.
+pub(crate) fn memory_type() -> Option<String> {
+    Entry::at_path(c"IODeviceTree:/chosen")?.device_tree_text("dram-type")
+}
+
+fn pressure(level: i32) -> Option<MemoryPressure> {
     match level {
-        Some(4) => MemoryPressure::Critical,
-        Some(2) => MemoryPressure::Warning,
-        _ => MemoryPressure::Normal,
+        1 => Some(MemoryPressure::Normal),
+        2 => Some(MemoryPressure::Warning),
+        4 => Some(MemoryPressure::Critical),
+        _ => None,
     }
 }
 
 fn read_pages() -> Option<libc::vm_statistics64> {
     let mut pages = MaybeUninit::<libc::vm_statistics64>::zeroed();
     let mut count = (mem::size_of::<libc::vm_statistics64>() / mem::size_of::<i32>()) as u32;
-    // SAFETY: `pages` is writable for `count` integers. The host port is
-    // released right after the call.
-    let status = unsafe {
-        let host = mach_host_self();
-        let status = mach2::mach_host::host_statistics64(
-            host,
-            libc::HOST_VM_INFO64,
-            pages.as_mut_ptr().cast(),
-            &mut count,
-        );
-        mach_port_deallocate(mach_task_self(), host);
-        status
-    };
+    let status = sys::with_host_port(|host| {
+        // SAFETY: The port is valid, and `pages` is writable for `count`
+        // integers.
+        unsafe {
+            host_statistics64(
+                host,
+                libc::HOST_VM_INFO64,
+                pages.as_mut_ptr().cast(),
+                &raw mut count,
+            )
+        }
+    });
+    if status != KERN_SUCCESS {
+        log::warn!("Cannot read the memory statistics: Mach error {status}");
+        return None;
+    }
     // SAFETY: The buffer started zeroed, and every field is an integer.
-    (status == KERN_SUCCESS).then(|| unsafe { pages.assume_init() })
+    Some(unsafe { pages.assume_init() })
 }
 
 #[cfg(test)]
@@ -140,9 +151,9 @@ mod tests {
 
     #[test]
     fn maps_kernel_pressure_levels() {
-        assert_eq!(pressure(Some(1)), MemoryPressure::Normal);
-        assert_eq!(pressure(Some(2)), MemoryPressure::Warning);
-        assert_eq!(pressure(Some(4)), MemoryPressure::Critical);
-        assert_eq!(pressure(None), MemoryPressure::Normal);
+        assert_eq!(pressure(1), Some(MemoryPressure::Normal));
+        assert_eq!(pressure(2), Some(MemoryPressure::Warning));
+        assert_eq!(pressure(4), Some(MemoryPressure::Critical));
+        assert_eq!(pressure(0), None);
     }
 }

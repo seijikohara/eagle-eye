@@ -1,4 +1,5 @@
-//! Prints one snapshot and the cost of each sample.
+//! Prints the configuration of the Mac, one snapshot, and the cost of each
+//! sample.
 //!
 //! ```sh
 //! cargo run --release -p eagle_eye_metrics --example snapshot
@@ -9,15 +10,19 @@ use std::{
     time::{Duration, Instant},
 };
 
-use eagle_eye_metrics::Sampler;
+use eagle_eye_metrics::{Sampler, SystemConfiguration};
 
 const SAMPLES: u32 = 5;
 
 fn main() {
     let start = Instant::now();
+    let configuration = SystemConfiguration::read();
+    println!("Configuration: {:.1?}", start.elapsed());
+    println!("{configuration:#?}");
+
+    let start = Instant::now();
     let mut sampler = Sampler::new();
     println!("Startup: {:.1?}", start.elapsed());
-    println!("{:#?}", sampler.host());
 
     let mut total = Duration::ZERO;
     for index in 1..=SAMPLES {

@@ -1,7 +1,8 @@
 //! Drawing of time-based charts.
 
-use std::{ops::Range, rc::Rc};
+use std::{ops::Range, rc::Rc, time::SystemTime};
 
+use eagle_eye_metrics::CoreCluster;
 use gpui::{
     App, Bounds, Context, Entity, FillOptions, FillRule, Hsla, PathBuilder, PathStyle, Pixels,
     Point, SharedString, Subscription, TextAlign, Window, canvas, fill, point, prelude::*, px,
@@ -22,17 +23,17 @@ const LINE_WIDTH: Pixels = px(1.5);
 const LABEL_SIZE: Pixels = px(10.5);
 pub const LABEL_LINE_HEIGHT: Pixels = px(14.);
 
-/// The space for value labels on the right side of a chart.
-const VALUE_AXIS_WIDTH: Pixels = px(68.);
 /// A smaller plot has no value labels, because the chart needs the space.
 const MIN_WIDTH_WITH_VALUES: Pixels = px(220.);
 const MIN_HEIGHT_WITH_VALUES: Pixels = px(44.);
 /// The space for time labels below a chart.
-const TIME_AXIS_HEIGHT: Pixels = px(20.);
+pub const TIME_AXIS_HEIGHT: Pixels = px(20.);
 /// A lower plot has no time labels, because the chart needs the space.
 const MIN_HEIGHT_WITH_TIMES: Pixels = px(100.);
 /// The smallest distance between two time labels.
 const MIN_TIME_LABEL_DISTANCE: Pixels = px(48.);
+/// The same distance for labels that contain seconds.
+const MIN_LONG_TIME_LABEL_DISTANCE: Pixels = px(64.);
 
 /// The share of the height that the core lanes take, if their height stays
 /// within the limits.
@@ -40,6 +41,8 @@ const LANES_SHARE: f32 = 0.4;
 const MIN_LANE_PITCH: Pixels = px(10.);
 const MAX_LANE_PITCH: Pixels = px(16.);
 const LANE_GAP: Pixels = px(1.);
+/// Nobody can read a lower lane. The chart then takes the space of all lanes.
+const MIN_READABLE_LANE_PITCH: Pixels = px(3.);
 /// The space between two groups of cores and above the first group.
 const CLUSTER_GAP: Pixels = px(7.);
 /// The number of colors in a core lane. Neighbors with the same color become
@@ -55,6 +58,11 @@ const MAX_LANE_POINTS: usize = 240;
 /// changes are too small to see is therefore level.
 const POSITION_STEP: Pixels = px(0.125);
 
+/// The smallest distance between two labeled lines, which is 1.5 times the
+/// height of a label. The outer labels lie inside the chart, so two labels are
+/// closer to each other than their lines.
+const MIN_VALUE_LABEL_DISTANCE: Pixels = px(21.);
+
 /// The parts of a plot.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlotAreas {
@@ -66,15 +74,16 @@ pub struct PlotAreas {
 }
 
 impl PlotAreas {
-    /// Divides `bounds`. `clusters` contains the core ranges to show as lanes.
-    pub fn new(bounds: Bounds<Pixels>, clusters: &[Range<usize>]) -> Self {
+    /// Divides `bounds` into the chart of `resource` and the given lanes below
+    /// it.
+    pub fn new(bounds: Bounds<Pixels>, resource: Resource, lanes: LaneCount) -> Self {
         let has_values = bounds.size.width >= MIN_WIDTH_WITH_VALUES
             && bounds.size.height >= MIN_HEIGHT_WITH_VALUES;
         let has_times = bounds.size.height >= MIN_HEIGHT_WITH_TIMES;
         let space = |is_needed, space| if is_needed { space } else { px(0.) };
-        let width = (bounds.size.width - space(has_values, VALUE_AXIS_WIDTH)).max(px(1.));
+        let width = (bounds.size.width - space(has_values, value_axis_width(resource))).max(px(1.));
         let height = (bounds.size.height - space(has_times, TIME_AXIS_HEIGHT)).max(px(1.));
-        let lanes_height = lanes_height(clusters, height);
+        let lanes_height = lanes.height(height);
         let chart = Bounds::new(bounds.origin, size(width, height - lanes_height));
         let lanes = Bounds::new(chart.bottom_left(), size(width, lanes_height));
         Self {
@@ -95,26 +104,68 @@ impl PlotAreas {
     }
 }
 
-/// Returns the height of all lanes in a plot with the given height.
-fn lanes_height(clusters: &[Range<usize>], height: Pixels) -> Pixels {
-    let cores: usize = clusters.iter().map(ExactSizeIterator::len).sum();
-    if cores == 0 {
-        return px(0.);
+/// The core lanes that need space in a plot.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LaneCount {
+    groups: usize,
+    cores: usize,
+}
+
+impl LaneCount {
+    /// Counts the lanes in the plot of `resource`.
+    pub fn new(resource: Resource, monitor: &Monitor) -> Self {
+        let clusters = lane_clusters(resource, monitor);
+        Self {
+            groups: clusters.len(),
+            cores: clusters.iter().map(|cluster| cluster.cores.len()).sum(),
+        }
     }
-    let gaps = CLUSTER_GAP * clusters.len() as f32;
-    let pitch = (height * LANES_SHARE - gaps) / cores as f32;
-    (pitch.clamp(MIN_LANE_PITCH, MAX_LANE_PITCH) * cores as f32 + gaps).min(height / 2.)
+
+    /// Returns the height of all lanes in a plot with the given height. It is
+    /// zero if the plot is too low for them.
+    fn height(self, plot_height: Pixels) -> Pixels {
+        if self.cores == 0 {
+            return px(0.);
+        }
+        let gaps = CLUSTER_GAP * self.groups as f32;
+        let cores = self.cores as f32;
+        let pitch = (plot_height * LANES_SHARE - gaps) / cores;
+        let height = pitch.clamp(MIN_LANE_PITCH, MAX_LANE_PITCH) * cores + gaps;
+        let height = height.min(plot_height / 2.);
+        if (height - gaps) / cores < MIN_READABLE_LANE_PITCH {
+            return px(0.);
+        }
+        height
+    }
+}
+
+/// Returns the space for the value labels on the right side of a chart.
+///
+/// Charts below each other have the same width. The crosshair then marks a
+/// moment at the same place in each of them.
+pub fn value_axis_width(resource: Resource) -> Pixels {
+    match resource {
+        // The names of the core types are longer than the values.
+        Resource::Cpu => px(72.),
+        Resource::Gpu | Resource::Energy => px(48.),
+        Resource::Memory | Resource::Network | Resource::Disk => px(60.),
+    }
+}
+
+/// Returns the share of the height above the time labels that the chart takes.
+/// Core lanes take the rest.
+pub fn chart_share(resource: Resource) -> f32 {
+    match resource {
+        Resource::Cpu => 1. - LANES_SHARE,
+        _ => 1.,
+    }
 }
 
 /// Returns the groups of cores that the plot of `resource` shows as lanes.
-pub fn lane_clusters(resource: Resource, monitor: &Monitor) -> Vec<Range<usize>> {
+fn lane_clusters(resource: Resource, monitor: &Monitor) -> &[CoreCluster] {
     match (resource, monitor.host()) {
-        (Resource::Cpu, Some(host)) => host
-            .clusters
-            .iter()
-            .map(|cluster| cluster.cores.clone())
-            .collect(),
-        _ => Vec::new(),
+        (Resource::Cpu, Some(host)) => &host.clusters,
+        _ => &[],
     }
 }
 
@@ -161,7 +212,11 @@ impl Plot {
 
     fn prepare(&mut self, bounds: Bounds<Pixels>, cx: &App) -> (PlotAreas, Rc<Drawing>) {
         let monitor = self.monitor.read(cx);
-        let areas = PlotAreas::new(bounds, &lane_clusters(self.resource, monitor));
+        let areas = PlotAreas::new(
+            bounds,
+            self.resource,
+            LaneCount::new(self.resource, monitor),
+        );
         let width = areas.chart.size.width;
         if self.width != width {
             self.width = width;
@@ -193,13 +248,61 @@ struct LaneGroup {
     lanes: Vec<Vec<(Range<Millis>, u8)>>,
 }
 
+/// The values between the lower edge and the upper edge of a chart.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ValueRange {
+    top: f32,
+    bottom: f32,
+}
+
+impl ValueRange {
+    /// Returns the range that contains all values of `segments`.
+    fn new(style: ChartStyle, scale: Scale, segments: &[Segment]) -> Self {
+        let points = segments.iter().flatten();
+        match style {
+            ChartStyle::Stacked => {
+                let peak = points.map(ChartPoint::total).fold(0., f32::max);
+                Self {
+                    top: scale.upper_bound(peak),
+                    bottom: 0.,
+                }
+            }
+            ChartStyle::Mirrored => {
+                let peaks = points.fold([0_f32; 2], |[above, below], point| {
+                    [above.max(point.values[0]), below.max(point.values[1])]
+                });
+                let [above, below] = scale.mirrored_bounds(peaks);
+                Self {
+                    top: above,
+                    bottom: -below,
+                }
+            }
+        }
+    }
+
+    /// Returns the value between the outer labels.
+    fn middle(self, style: ChartStyle) -> f32 {
+        match style {
+            ChartStyle::Stacked => (self.top + self.bottom) / 2.,
+            ChartStyle::Mirrored => 0.,
+        }
+    }
+
+    /// Returns the place of `value` in `chart`. Equal differences have the same
+    /// length above and below zero.
+    fn y(self, value: f32, chart: Bounds<Pixels>) -> Pixels {
+        let share = (self.top - value) / (self.top - self.bottom);
+        chart.top() + chart.size.height * share.clamp(0., 1.)
+    }
+}
+
 /// Everything that a chart shows, detached from the model.
 struct Drawing {
     range: TimeRange,
     style: ChartStyle,
     line_shape: LineShape,
     scale: Scale,
-    upper_bound: f32,
+    values: ValueRange,
     segments: Vec<Segment>,
     colors: Vec<Hsla>,
     lane_groups: Vec<LaneGroup>,
@@ -221,19 +324,7 @@ impl Drawing {
             window,
             bucket(MAX_POINTS),
         );
-        let peak = segments
-            .iter()
-            .flatten()
-            .map(|point| match style {
-                ChartStyle::Stacked => point.total(),
-                ChartStyle::Mirrored => point.values.into_iter().fold(0., f32::max),
-            })
-            .fold(0., f32::max);
-        let clusters = monitor
-            .host()
-            .filter(|_| resource == Resource::Cpu)
-            .map_or(&[][..], |host| &host.clusters);
-        let lane_groups = clusters
+        let lane_groups = lane_clusters(resource, monitor)
             .iter()
             .map(|cluster| LaneGroup {
                 label: cluster.name.clone().into(),
@@ -252,7 +343,7 @@ impl Drawing {
             style,
             line_shape: monitor.settings().lines,
             scale: resource.scale(),
-            upper_bound: resource.scale().upper_bound(peak),
+            values: ValueRange::new(style, resource.scale(), &segments),
             segments,
             colors: parts.iter().map(|part| theme.series(part.series)).collect(),
             lane_groups,
@@ -284,15 +375,18 @@ impl Drawing {
 
     fn paint_grid(&self, areas: &PlotAreas, window: &mut Window) {
         let chart = areas.chart;
-        let labels = match self.style {
-            ChartStyle::Stacked => [self.upper_bound, self.upper_bound / 2., 0.],
-            ChartStyle::Mirrored => [self.upper_bound, 0., self.upper_bound],
-        };
-        for (index, value) in labels.into_iter().enumerate() {
-            let y = chart.top() + chart.size.height * (index as f32 / 2.);
+        let middle = self.values.middle(self.style);
+        let middle_y = self.values.y(middle, chart);
+        let middle_distance = (middle_y - chart.top()).min(chart.bottom() - middle_y);
+        let has_middle_label = middle_distance >= MIN_VALUE_LABEL_DISTANCE;
+        for (index, value) in [self.values.top, middle, self.values.bottom]
+            .into_iter()
+            .enumerate()
+        {
+            let y = self.values.y(value, chart);
             let line = Bounds::new(point(chart.left(), y), size(chart.size.width, px(1.)));
             window.paint_quad(fill(line, self.theme.grid));
-            if !areas.has_values {
+            if !areas.has_values || (index == 1 && !has_middle_label) {
                 continue;
             }
             // The outer labels stay inside the chart to avoid the neighbors.
@@ -302,7 +396,8 @@ impl Drawing {
                 _ => y - LABEL_LINE_HEIGHT,
             };
             self.paint_label(
-                self.scale.label(value).into(),
+                // The direction shows the sign.
+                self.scale.label(value.abs()).into(),
                 point(chart.right() + px(8.), label_y),
                 TextAlign::Left,
                 window,
@@ -318,13 +413,10 @@ impl Drawing {
         window: &mut Window,
     ) {
         let chart = areas.chart;
-        let y = |value: f32| {
-            chart.bottom() - chart.size.height * (value / self.upper_bound).clamp(0., 1.)
-        };
         let boundary = |parts: usize| {
             outline(segment.iter().map(|sample| {
                 let sum: f32 = sample.values[..parts].iter().sum();
-                point(areas.x(time, sample.time), y(sum))
+                point(areas.x(time, sample.time), self.values.y(sum, chart))
             }))
         };
         // The lower parts come last. An upper part without a value lies on the
@@ -345,12 +437,10 @@ impl Drawing {
         window: &mut Window,
     ) {
         let chart = areas.chart;
-        let baseline = chart.center().y;
-        let half = chart.size.height / 2.;
-        let line = |offset: &dyn Fn(&ChartPoint) -> f32| {
+        let line = |value: &dyn Fn(&ChartPoint) -> f32| {
             outline(segment.iter().map(|sample| {
-                let share = (offset(sample) / self.upper_bound).clamp(-1., 1.);
-                point(areas.x(time, sample.time), baseline - half * share)
+                let y = self.values.y(value(sample), chart);
+                point(areas.x(time, sample.time), y)
             }))
         };
         let middle = line(&|_| 0.);
@@ -364,7 +454,7 @@ impl Drawing {
     fn paint_lanes(&self, areas: &PlotAreas, time: TimeWindow, window: &mut Window) {
         let lanes = areas.lanes;
         let lane_count: usize = self.lane_groups.iter().map(|group| group.lanes.len()).sum();
-        if lane_count == 0 {
+        if lane_count == 0 || lanes.size.height == px(0.) {
             return;
         }
         let gaps = CLUSTER_GAP * self.lane_groups.len() as f32;
@@ -439,11 +529,11 @@ impl Drawing {
         let tick = self.range.tick().as_millis() as Millis;
         let distance =
             content.size.width * (tick as f32 / self.range.duration().as_millis() as f32);
-        let tick = tick * (MIN_TIME_LABEL_DISTANCE / distance).ceil().max(1.) as Millis;
-        let label: fn(std::time::SystemTime) -> String = match self.range {
-            TimeRange::OneMinute => format::clock,
-            _ => format::short_clock,
+        let (label, min_distance): (fn(SystemTime) -> String, _) = match self.range {
+            TimeRange::OneMinute => (format::clock, MIN_LONG_TIME_LABEL_DISTANCE),
+            _ => (format::short_clock, MIN_TIME_LABEL_DISTANCE),
         };
+        let tick = tick * (min_distance / distance).ceil().max(1.) as Millis;
         let first = visible.start.div_euclid(tick) + 1;
         for time in (first..).map(|index| index * tick) {
             if time > visible.end {
@@ -685,6 +775,20 @@ mod tests {
     }
 
     #[test]
+    fn a_unit_has_the_same_length_in_both_directions() {
+        let mut peak = sample(0, 9e6);
+        peak.values[1] = 2e6;
+        let values = ValueRange::new(ChartStyle::Mirrored, Scale::Rate, &[vec![peak]]);
+        let chart = Bounds::new(point(px(0.), px(50.)), size(px(100.), px(125.)));
+        let baseline = values.y(0., chart);
+        assert_eq!(baseline, px(150.));
+        assert_eq!(baseline - values.y(1e6, chart), px(10.));
+        assert_eq!(values.y(-1e6, chart) - baseline, px(10.));
+        assert_eq!(values.y(20e6, chart), chart.top());
+        assert_eq!(values.y(-20e6, chart), chart.bottom());
+    }
+
+    #[test]
     fn a_curve_stays_between_the_values_of_its_ends() {
         let points = [(0., 0.), (1., 10.), (2., 10.), (3., 0.), (5., 1.), (6., 9.)]
             .map(|(x, y)| point(px(x), px(y)));
@@ -706,10 +810,14 @@ mod tests {
     #[test]
     fn reserves_space_for_core_lanes() {
         let bounds = Bounds::new(point(px(10.), px(20.)), size(px(600.), px(270.)));
-        let without = PlotAreas::new(bounds, &[]);
+        let without = PlotAreas::new(bounds, Resource::Cpu, LaneCount::default());
         assert_eq!(without.lanes.size.height, px(0.));
 
-        let with = PlotAreas::new(bounds, &[0..6, 6..10]);
+        let lanes = LaneCount {
+            groups: 2,
+            cores: 10,
+        };
+        let with = PlotAreas::new(bounds, Resource::Cpu, lanes);
         assert_eq!(with.lanes.size.height, px(10. * 10. + 2. * 7.));
         assert_eq!(with.content(), without.content());
     }
@@ -717,20 +825,37 @@ mod tests {
     #[test]
     fn many_cores_leave_half_of_the_height_to_the_chart() {
         let bounds = Bounds::new(point(px(0.), px(0.)), size(px(600.), px(200.)));
-        let areas = PlotAreas::new(bounds, &[0..24, 24..32]);
-        assert!(areas.lanes.size.height <= areas.chart.size.height);
+        let lanes = LaneCount {
+            groups: 2,
+            cores: 24,
+        };
+        let areas = PlotAreas::new(bounds, Resource::Cpu, lanes);
+        assert_eq!(areas.lanes.size.height, areas.chart.size.height);
+    }
+
+    #[test]
+    fn a_low_plot_has_no_unreadable_lanes() {
+        let lanes = LaneCount {
+            groups: 2,
+            cores: 10,
+        };
+        // The lanes take half of the height: 10 lanes of 3 points and the gaps.
+        let lowest = px(2. * (10. * 3. + 2. * 7.));
+        assert_eq!(lanes.height(lowest), lowest / 2.);
+        assert_eq!(lanes.height(lowest - px(1.)), px(0.));
     }
 
     #[test]
     fn a_small_chart_uses_the_space_of_the_labels() {
         let bounds = Bounds::new(point(px(0.), px(0.)), size(px(150.), px(80.)));
-        assert_eq!(PlotAreas::new(bounds, &[]).content(), bounds);
+        let areas = PlotAreas::new(bounds, Resource::Cpu, LaneCount::default());
+        assert_eq!(areas.content(), bounds);
     }
 
     #[test]
     fn places_times_inside_the_chart() {
-        let bounds = Bounds::new(point(px(100.), px(0.)), size(px(1_068.), px(200.)));
-        let areas = PlotAreas::new(bounds, &[]);
+        let bounds = Bounds::new(point(px(100.), px(0.)), size(px(1_072.), px(200.)));
+        let areas = PlotAreas::new(bounds, Resource::Cpu, LaneCount::default());
         let window = TimeWindow {
             start: 0,
             end: 10_000,

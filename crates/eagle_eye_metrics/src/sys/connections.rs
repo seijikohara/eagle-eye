@@ -19,7 +19,7 @@ use dispatch2::{DispatchQueue, DispatchRetained};
 use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CFString, CFType};
 
 use super::dynamic_library::DynamicLibrary;
-use crate::rate::ByteCounters;
+use crate::rate::Counters;
 
 const LIBRARY: &CStr =
     c"/System/Library/PrivateFrameworks/NetworkStatistics.framework/NetworkStatistics";
@@ -37,8 +37,9 @@ type Connection = NonNull<c_void>;
 #[repr(transparent)]
 struct Manager(NonNull<c_void>);
 
-// SAFETY: The framework accepts calls from any thread and synchronizes them with
-// its queue.
+// SAFETY: Apple does not document the rules for threads. The code assumes that
+// the framework accepts calls from any thread, because the framework receives a
+// queue for its own work.
 unsafe impl Send for Manager {}
 
 type AddedBlock = Block<dyn Fn(Connection, *mut c_void)>;
@@ -128,9 +129,10 @@ unsafe impl Sync for Shared {}
 struct ConnectionState {
     /// The latest counters. `None` before the first counters of a connection
     /// that is older than the monitor.
-    previous: Cell<Option<ByteCounters>>,
-    /// Whether the connection used an interface other than loopback.
-    is_external: Cell<bool>,
+    previous: Cell<Option<Counters>>,
+    /// Whether the connection used an interface other than loopback. `None`
+    /// before the framework reported the interface.
+    is_external: Cell<Option<bool>>,
 }
 
 #[derive(Default)]
@@ -139,7 +141,19 @@ struct Collected {
     has_baseline: bool,
     /// The bytes that each process transferred since the last call of
     /// [`ConnectionMonitor::take_traffic`].
-    traffic: HashMap<i32, ByteCounters>,
+    traffic: HashMap<i32, Counters>,
+}
+
+impl ConnectionState {
+    /// Returns the state of a connection without a report. A new connection
+    /// starts at zero. For a connection that is older than the monitor, the
+    /// first counters are the baseline.
+    fn unreported(is_new: bool) -> Self {
+        Self {
+            previous: Cell::new(is_new.then(Counters::default)),
+            is_external: Cell::new(None),
+        }
+    }
 }
 
 impl Shared {
@@ -154,6 +168,18 @@ impl Shared {
         // SAFETY: The framework uses string keys and `CFType` values.
         let values = unsafe { values.cast_unchecked::<CFString, CFType>() };
         let number = |key: &CFString| values.get(key)?.downcast::<CFNumber>().ok()?.as_i64();
+        let bytes = |key: &CFString| number(key).and_then(|bytes| u64::try_from(bytes).ok());
+        let (Some(inbound), Some(outbound)) = (bytes(&self.keys.received), bytes(&self.keys.sent))
+        else {
+            return;
+        };
+        let current = Counters { inbound, outbound };
+        if connection.is_external.get().is_some() && connection.previous.get() == Some(current) {
+            // Many connections transfer nothing between two queries. The code
+            // then misses a change of the interface, but the next counters with
+            // new bytes report it, unless they are the final ones.
+            return;
+        }
         // The first counters of a connection can arrive before its owner. The
         // next counters then contain the complete increase.
         let Some(pid) = number(&self.keys.pid)
@@ -162,17 +188,13 @@ impl Shared {
         else {
             return;
         };
-        let bytes = |key: &CFString| number(key).and_then(|bytes| u64::try_from(bytes).ok());
-        let (Some(inbound), Some(outbound)) = (bytes(&self.keys.received), bytes(&self.keys.sent))
-        else {
-            return;
-        };
-        let current = ByteCounters { inbound, outbound };
         // The totals of the network adapters do not contain the traffic inside
         // the Mac either.
         match number(&self.keys.interface) {
             Some(index) if index != NO_INTERFACE => {
-                connection.is_external.set(index != self.loopback_index);
+                connection
+                    .is_external
+                    .set(Some(index != self.loopback_index));
             }
             // The final counters of a connection do not contain the interface.
             _ => {
@@ -182,25 +204,19 @@ impl Shared {
                     .iter()
                     .any(|key| bytes(key).is_some_and(|bytes| bytes > 0))
                 {
-                    connection.is_external.set(true);
+                    connection.is_external.set(Some(true));
                 }
             }
         }
-        if !connection.is_external.get() && !self.includes_loopback {
+        if connection.is_external.get() != Some(true) && !self.includes_loopback {
             return;
         }
         let Some(previous) = connection.previous.replace(Some(current)) else {
             return;
         };
-        let increase = ByteCounters {
-            inbound: current.inbound.saturating_sub(previous.inbound),
-            outbound: current.outbound.saturating_sub(previous.outbound),
-        };
-        if increase != ByteCounters::default() {
-            let mut collected = self.collected();
-            let traffic = collected.traffic.entry(pid).or_default();
-            traffic.inbound += increase.inbound;
-            traffic.outbound += increase.outbound;
+        let increase = current.increase_since(previous);
+        if increase != Counters::default() {
+            *self.collected().traffic.entry(pid).or_default() += increase;
         }
     }
 }
@@ -235,13 +251,7 @@ impl ConnectionMonitor {
             let shared = Arc::clone(&shared);
             RcBlock::new(move |connection: Connection, _: *mut c_void| {
                 let shared = Arc::clone(&shared);
-                // A new connection starts at zero. For an older connection, the
-                // first counters are the baseline.
-                let has_baseline = shared.collected().has_baseline;
-                let state = ConnectionState {
-                    previous: Cell::new(has_baseline.then(ByteCounters::default)),
-                    is_external: Cell::new(false),
-                };
+                let state = ConnectionState::unreported(shared.collected().has_baseline);
                 let record = RcBlock::new(move |values: NonNull<CFDictionary>| {
                     // SAFETY: The dictionary is valid during the call.
                     shared.record(unsafe { values.as_ref() }, &state);
@@ -272,12 +282,11 @@ impl ConnectionMonitor {
             (functions.add_udp)(manager);
         }
         monitor.query();
-        monitor.shared.collected().has_baseline = true;
         Some(monitor)
     }
 
     /// Returns the bytes that each process transferred since the last call.
-    pub(crate) fn take_traffic(&self) -> HashMap<i32, ByteCounters> {
+    pub(crate) fn take_traffic(&self) -> HashMap<i32, Counters> {
         self.query();
         mem::take(&mut self.shared.collected().traffic)
     }
@@ -285,7 +294,12 @@ impl ConnectionMonitor {
     /// Requests the counters of all connections and waits for them.
     fn query(&self) {
         let (sender, receiver) = mpsc::sync_channel(1);
+        let shared = Arc::clone(&self.shared);
         let done = RcBlock::new(move || {
+            // The framework calls this block after the blocks of all counters,
+            // so every connection that existed at the start has a baseline. The
+            // counters can arrive after the timeout.
+            shared.collected().has_baseline = true;
             // The receiver is gone after a timeout.
             let _ = sender.try_send(());
         });
@@ -339,11 +353,79 @@ mod tests {
         assert_eq!(received.len(), bytes);
     }
 
-    fn own_traffic(monitor: &ConnectionMonitor) -> ByteCounters {
+    fn own_traffic(monitor: &ConnectionMonitor) -> Counters {
         monitor
             .take_traffic()
             .remove(&(std::process::id() as i32))
             .unwrap_or_default()
+    }
+
+    /// Reports `reports` for one connection and returns the traffic. The
+    /// interface with the index 1 is loopback.
+    fn record(is_new: bool, reports: &[&[(&'static str, i64)]]) -> HashMap<i32, Counters> {
+        let shared = Shared {
+            keys: Keys::new(),
+            includes_loopback: false,
+            loopback_index: 1,
+            collected: Mutex::default(),
+        };
+        let connection = ConnectionState::unreported(is_new);
+        for values in reports {
+            let values: Vec<_> = values
+                .iter()
+                .map(|&(key, value)| (CFString::from_static_str(key), CFNumber::new_i64(value)))
+                .collect();
+            let (keys, numbers): (Vec<_>, Vec<_>) =
+                values.iter().map(|(key, value)| (&**key, &**value)).unzip();
+            shared.record(
+                CFDictionary::from_slices(&keys, &numbers).as_opaque(),
+                &connection,
+            );
+        }
+        mem::take(&mut shared.collected().traffic)
+    }
+
+    #[test]
+    fn adds_only_new_bytes() {
+        let report = |received, sent| {
+            [
+                ("processID", 7),
+                ("interface", 5),
+                ("rxBytes", received),
+                ("txBytes", sent),
+            ]
+        };
+        let traffic = |is_new| {
+            let reports = [report(300, 20), report(300, 20), report(310, 25)];
+            record(is_new, &reports.each_ref().map(|report| &report[..]))
+        };
+        let expected = |inbound, outbound| HashMap::from([(7, Counters { inbound, outbound })]);
+        assert_eq!(traffic(true), expected(310, 25));
+        // The older bytes of a connection do not belong to the first sample.
+        assert_eq!(traffic(false), expected(10, 5));
+    }
+
+    #[test]
+    fn remembers_the_interface_from_before_the_first_byte() {
+        // The final counters of a connection do not contain the interface.
+        let last = [("processID", 7), ("rxBytes", 300), ("txBytes", 20)];
+        let first = |interface| {
+            [
+                ("processID", 7),
+                ("interface", interface),
+                ("rxBytes", 0),
+                ("txBytes", 0),
+            ]
+        };
+        let expected = Counters {
+            inbound: 300,
+            outbound: 20,
+        };
+        assert_eq!(
+            record(true, &[&first(5), &last]),
+            HashMap::from([(7, expected)])
+        );
+        assert_eq!(record(true, &[&first(1), &last]), HashMap::new());
     }
 
     #[test]
@@ -365,7 +447,7 @@ mod tests {
     fn ignores_traffic_inside_the_mac() {
         let monitor = ConnectionMonitor::start().unwrap();
         exchange(1_000);
-        assert_eq!(own_traffic(&monitor), ByteCounters::default());
+        assert_eq!(own_traffic(&monitor), Counters::default());
     }
 
     #[test]

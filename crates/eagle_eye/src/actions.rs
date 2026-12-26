@@ -4,9 +4,13 @@ use gpui::{
     Action, App, ClickEvent, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, Window, actions,
 };
 
-use crate::{monitor::Monitor, process_list::Column, ui::text_input};
+use crate::{
+    monitor::Monitor,
+    process_list::Column,
+    ui::{information, text_input},
+};
 
-/// The key context of the window.
+/// The key context of every window.
 pub const WINDOW_CONTEXT: &str = "EagleEye";
 
 /// The website of the project.
@@ -17,6 +21,8 @@ actions!(
     [
         /// Shows the version of the app.
         About,
+        /// Shows the window with facts about the hardware and macOS.
+        SystemInformation,
         /// Closes the app.
         Quit,
         /// Hides all windows of the app.
@@ -35,18 +41,6 @@ actions!(
         ResetWindow,
         /// Opens the website of the project.
         OpenWebsite,
-        /// Sorts the processes by CPU use.
-        SortByCpu,
-        /// Sorts the processes by memory use.
-        SortByMemory,
-        /// Sorts the processes by GPU use.
-        SortByGpu,
-        /// Sorts the processes by network traffic.
-        SortByNetwork,
-        /// Sorts the processes by disk use.
-        SortByDisk,
-        /// Sorts the processes by power use.
-        SortByPower,
         /// Pauses the window, or returns to live data.
         TogglePause,
         /// Returns to live data.
@@ -92,6 +86,11 @@ actions!(
     ]
 );
 
+/// Sorts the processes by a column.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Action)]
+#[action(namespace = eagle_eye, no_json)]
+pub struct SortBy(pub Column);
+
 /// Registers the commands that work without a window.
 pub fn init(cx: &mut App) {
     text_input::init(cx);
@@ -111,15 +110,16 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-h", Hide, None),
         KeyBinding::new("alt-cmd-h", HideOthers, None),
-        KeyBinding::new("cmd-,", ToggleSettings, window),
+        KeyBinding::new("cmd-i", SystemInformation, None),
+        KeyBinding::new("cmd-,", ToggleSettings, None),
         KeyBinding::new("cmd-w", CloseWindow, window),
         KeyBinding::new("cmd-m", Minimize, window),
-        KeyBinding::new("cmd-1", SortByCpu, window),
-        KeyBinding::new("cmd-2", SortByMemory, window),
-        KeyBinding::new("cmd-3", SortByGpu, window),
-        KeyBinding::new("cmd-4", SortByNetwork, window),
-        KeyBinding::new("cmd-5", SortByDisk, window),
-        KeyBinding::new("cmd-6", SortByPower, window),
+        KeyBinding::new("cmd-1", SortBy(Column::Cpu), window),
+        KeyBinding::new("cmd-2", SortBy(Column::Memory), window),
+        KeyBinding::new("cmd-3", SortBy(Column::Gpu), window),
+        KeyBinding::new("cmd-4", SortBy(Column::Network), window),
+        KeyBinding::new("cmd-5", SortBy(Column::Disk), window),
+        KeyBinding::new("cmd-6", SortBy(Column::Power), window),
         KeyBinding::new("space", TogglePause, outside_controls),
         KeyBinding::new("cmd-l", ReturnToLive, window),
         KeyBinding::new("left", StepBack, outside_text),
@@ -141,6 +141,9 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("tab", FocusNextControl, window),
         KeyBinding::new("shift-tab", FocusPreviousControl, window),
     ]);
+    // The window with the facts uses some of these keys for scrolling, so its
+    // key bindings come later.
+    information::init(cx);
 }
 
 /// Returns a click handler that runs `action`. Buttons, menus, and keys
@@ -151,43 +154,23 @@ pub fn dispatch(
     move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx)
 }
 
-/// Returns the command that sorts the processes by `column`, or `None` for a
-/// column that does not measure resource use.
-pub fn sort_by(column: Column) -> Option<Box<dyn Action>> {
-    match column {
-        Column::Cpu => Some(Box::new(SortByCpu)),
-        Column::Memory => Some(Box::new(SortByMemory)),
-        Column::Gpu => Some(Box::new(SortByGpu)),
-        Column::Network => Some(Box::new(SortByNetwork)),
-        Column::Disk => Some(Box::new(SortByDisk)),
-        Column::Power => Some(Box::new(SortByPower)),
-        Column::Name | Column::Pid | Column::User | Column::Path => None,
-    }
-}
-
 /// The state that determines the check marks in the menus.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MenuState {
     sort: Column,
     is_paused: bool,
-    is_shortest_range: bool,
-    is_longest_range: bool,
-    is_fullscreen: bool,
 }
 
 impl MenuState {
-    pub fn new(monitor: &Monitor, sort: Column, is_fullscreen: bool) -> Self {
-        let range = monitor.range();
+    pub fn new(monitor: &Monitor, sort: Column) -> Self {
         Self {
             sort,
             is_paused: monitor.pinned_time().is_some(),
-            is_shortest_range: range.shorter() == range,
-            is_longest_range: range.longer() == range,
-            is_fullscreen,
         }
     }
 
-    /// Creates the menu bar.
+    /// Creates the menu bar. macOS dims the items of commands that have no
+    /// handler in the active window.
     pub fn menus(self) -> Vec<Menu> {
         let sort = |column: Column| {
             let name = match column {
@@ -195,30 +178,24 @@ impl MenuState {
                 Column::Gpu => "GPU",
                 _ => column.label(),
             };
-            let item = match column {
-                Column::Cpu => MenuItem::action(name, SortByCpu),
-                Column::Memory => MenuItem::action(name, SortByMemory),
-                Column::Gpu => MenuItem::action(name, SortByGpu),
-                Column::Network => MenuItem::action(name, SortByNetwork),
-                Column::Disk => MenuItem::action(name, SortByDisk),
-                _ => MenuItem::action(name, SortByPower),
-            };
-            item.checked(column == self.sort)
+            MenuItem::action(name, SortBy(column)).checked(column == self.sort)
         };
         let view = [
             MenuItem::action("Pause", TogglePause).checked(self.is_paused),
-            MenuItem::action("Return to Live", ReturnToLive).disabled(!self.is_paused),
+            MenuItem::action("Return to Live", ReturnToLive),
             MenuItem::action("Previous Sample", StepBack),
-            MenuItem::action("Next Sample", StepForward).disabled(!self.is_paused),
+            MenuItem::action("Next Sample", StepForward),
             MenuItem::separator(),
-            MenuItem::action("Shorter Time Range", ShorterRange).disabled(self.is_shortest_range),
-            MenuItem::action("Longer Time Range", LongerRange).disabled(self.is_longest_range),
+            MenuItem::action("Shorter Time Range", ShorterRange),
+            MenuItem::action("Longer Time Range", LongerRange),
             MenuItem::separator(),
             MenuItem::action("Show Alerts", ToggleAlerts),
         ];
         vec![
             Menu::new("Eagle Eye").items([
                 MenuItem::action("About Eagle Eye", About),
+                MenuItem::separator(),
+                MenuItem::action("System Information", SystemInformation),
                 MenuItem::separator(),
                 MenuItem::action("Settings…", ToggleSettings),
                 MenuItem::separator(),
@@ -248,13 +225,68 @@ impl MenuState {
             Menu::new("Window").items([
                 MenuItem::action("Minimize", Minimize),
                 MenuItem::action("Zoom", Zoom),
-                MenuItem::action("Reset Window Size and Position", ResetWindow)
-                    .disabled(self.is_fullscreen),
+                MenuItem::action("Reset Window Size and Position", ResetWindow),
                 MenuItem::action("Reset Panel Sizes", ResetPanels),
                 MenuItem::separator(),
                 MenuItem::action("Close", CloseWindow),
             ]),
             Menu::new("Help").items([MenuItem::action("Eagle Eye on GitHub", OpenWebsite)]),
         ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Returns the names of the items with a check mark.
+    fn checked(items: &[MenuItem]) -> Vec<&str> {
+        items
+            .iter()
+            .filter_map(|item| match item {
+                MenuItem::Action {
+                    name,
+                    checked: true,
+                    ..
+                } => Some(name.as_ref()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn menu(name: &str, menus: Vec<Menu>) -> Menu {
+        let menu = menus.into_iter().find(|menu| menu.name == name);
+        menu.unwrap_or_else(|| panic!("no menu with the name {name:?}"))
+    }
+
+    #[test]
+    fn the_sort_menu_marks_the_sorted_column() {
+        let names = ["CPU", "Memory", "GPU", "Network", "Disk", "Power"];
+        for (sort, name) in Column::MEASUREMENTS.into_iter().zip(names) {
+            let state = MenuState {
+                sort,
+                is_paused: false,
+            };
+            let submenus = menu("Process", state.menus())
+                .items
+                .into_iter()
+                .filter_map(|item| match item {
+                    MenuItem::Submenu(menu) => Some(menu),
+                    _ => None,
+                });
+            let sort_by = menu("Sort By", submenus.collect());
+            assert_eq!(checked(&sort_by.items), [name]);
+        }
+    }
+
+    #[test]
+    fn the_view_menu_marks_a_paused_window() {
+        let marks = |is_paused| {
+            let sort = Column::Cpu;
+            let view = menu("View", MenuState { sort, is_paused }.menus());
+            checked(&view.items).contains(&"Pause")
+        };
+        assert!(marks(true));
+        assert!(!marks(false));
     }
 }

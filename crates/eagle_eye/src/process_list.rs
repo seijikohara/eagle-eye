@@ -51,12 +51,22 @@ impl Column {
         Self::Power,
     ];
 
+    /// Returns the header of the column. Its cells contain no percent sign.
     pub fn label(self) -> &'static str {
         match self {
-            Self::Name => "Name",
             Self::Cpu => "CPU %",
-            Self::Memory => "Memory",
             Self::Gpu => "GPU %",
+            _ => self.name(),
+        }
+    }
+
+    /// Returns what the column contains.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Name => "Name",
+            Self::Cpu => "CPU",
+            Self::Memory => "Memory",
+            Self::Gpu => "GPU",
             Self::Network => "Network",
             Self::Disk => "Disk",
             Self::Power => "Power",
@@ -101,7 +111,7 @@ impl Column {
 
     /// Returns the function that reads the column's value. The value is `None`
     /// if macOS does not report it.
-    fn measure(self) -> Option<fn(&ProcessSample) -> Option<f64>> {
+    pub fn measure(self) -> Option<fn(&ProcessSample) -> Option<f64>> {
         fn usage(process: &ProcessSample, read: fn(ProcessUsage) -> f64) -> Option<f64> {
             process.usage.map(read)
         }
@@ -122,6 +132,17 @@ impl Column {
         self.measure()?(process)
     }
 
+    /// Returns the smallest value that a cell does not show as zero.
+    pub fn smallest_shown_value(self) -> f64 {
+        match self {
+            Self::Cpu => 0.05,
+            Self::Gpu => 0.000_5,
+            Self::Power => 0.005,
+            Self::Memory | Self::Network | Self::Disk => 0.5,
+            Self::Name | Self::Pid | Self::User | Self::Path => 0.0,
+        }
+    }
+
     /// Returns the text of a cell with its unit, for use outside the table.
     pub fn text_with_unit(self, process: &ProcessSample) -> String {
         let text = self.text(process);
@@ -136,7 +157,7 @@ impl Column {
         let identity = &process.identity;
         let format: fn(f64) -> String = match self {
             Self::Name => return identity.name.clone(),
-            Self::Pid => return identity.id.pid.to_string(),
+            Self::Pid => return identity.id.pid().to_string(),
             Self::User => return identity.user.to_string(),
             Self::Path => return identity.path.clone().unwrap_or_default(),
             Self::Cpu => |percent| format::process_percent(percent as f32),
@@ -191,7 +212,7 @@ impl Sort {
             Direction::Ascending => ordering,
             Direction::Descending => ordering.reverse(),
         };
-        let pid = |process: &ProcessSample| process.identity.id.pid;
+        let pid = |process: &ProcessSample| process.identity.id.pid();
         let ordering = match self.column.measure() {
             Some(measure) => match (measure(a), measure(b)) {
                 (Some(a), Some(b)) => directed(a.total_cmp(&b)),
@@ -296,7 +317,7 @@ impl Filter {
         self.is_empty()
             || identity.name.to_lowercase().contains(&self.text)
             || identity.user.to_lowercase().contains(&self.text)
-            || identity.id.pid.to_string() == self.text
+            || identity.id.pid().to_string() == self.text
     }
 }
 
@@ -313,7 +334,7 @@ impl<'a> Tree<'a> {
         let indices: HashMap<i32, usize> = processes
             .iter()
             .enumerate()
-            .map(|(index, process)| (process.identity.id.pid, index))
+            .map(|(index, process)| (process.identity.id.pid(), index))
             .collect();
         let mut tree = Self {
             processes,
@@ -367,6 +388,7 @@ impl<'a> Tree<'a> {
                 (Some(total), Some(child)) => Some(ProcessUsage {
                     cpu_percent: total.cpu_percent + child.cpu_percent,
                     memory: total.memory + child.memory,
+                    neural_engine_memory: total.neural_engine_memory + child.neural_engine_memory,
                     disk_read_rate: total.disk_read_rate + child.disk_read_rate,
                     disk_write_rate: total.disk_write_rate + child.disk_write_rate,
                     watts: total.watts + child.watts,
@@ -524,6 +546,32 @@ mod tests {
         assert_eq!(first, [(0, "editor"), (0, "Browser Tab")]);
         let last = &rows.last().unwrap().process;
         assert_eq!(Column::Network.text(last), format::UNAVAILABLE);
+    }
+
+    #[test]
+    fn the_smallest_shown_value_separates_zeros_from_low_values() {
+        let text = |column: Column, value: f64| {
+            let mut process = process(1, 0, "idle", Some(0.0));
+            let usage = process.usage.as_mut().unwrap();
+            match column {
+                Column::Cpu => usage.cpu_percent = value as f32,
+                Column::Gpu => process.gpu = value as f32,
+                Column::Network => process.network.as_mut().unwrap().send_rate = value,
+                Column::Disk => usage.disk_read_rate = value,
+                Column::Power => usage.watts = value as f32,
+                _ => unreachable!("{column:?} does not measure a fraction"),
+            }
+            column.text(&process)
+        };
+        let is_zero = |text: &str| !text.contains(|digit| ('1'..='9').contains(&digit));
+        for column in Column::MEASUREMENTS {
+            // The memory use is a whole number of bytes.
+            if column != Column::Memory {
+                let limit = column.smallest_shown_value();
+                assert!(is_zero(&text(column, limit * 0.99)), "{column:?}");
+                assert!(!is_zero(&text(column, limit * 1.01)), "{column:?}");
+            }
+        }
     }
 
     #[test]

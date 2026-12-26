@@ -2,9 +2,11 @@
 
 use std::time::SystemTime;
 
-use eagle_eye_metrics::{CpuLoad, HostInfo, MemoryPressure, Snapshot, ThermalPressure};
+use eagle_eye_metrics::{
+    CpuLoad, HostInfo, MemoryPressure, ProcessSample, Snapshot, ThermalPressure,
+};
 
-use crate::{format, resource::Resource};
+use crate::{format, process_list::Column, resource::Resource};
 
 /// The number of network interfaces to list.
 const INTERFACES: usize = 4;
@@ -47,6 +49,62 @@ impl Fact {
     }
 }
 
+/// One of the processes that use a resource most.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Leader {
+    pub name: String,
+    /// The use of the resource with its unit.
+    pub value: String,
+}
+
+/// Returns the process with the highest use of `resource`, or `None` if no
+/// process uses it.
+pub fn leader(resource: Resource, snapshot: &Snapshot) -> Option<Leader> {
+    leaders(resource, snapshot, 1).pop()
+}
+
+/// Returns up to `count` processes that use `resource`, highest use first. A
+/// use that the app shows as zero does not count.
+pub fn leaders(resource: Resource, snapshot: &Snapshot, count: usize) -> Vec<Leader> {
+    let column = Column::for_resource(resource);
+    let mut users: Vec<_> = snapshot
+        .processes
+        .iter()
+        .filter_map(|process| Some((process, column.value(process)?)))
+        .filter(|&(_, value)| value >= column.smallest_shown_value())
+        .collect();
+    // Without the process ID, processes with equal values could change their
+    // places with each sample.
+    let order = |&(a, a_value): &(&ProcessSample, f64), &(b, b_value): &(&ProcessSample, f64)| {
+        let ids = a.identity.id.pid().cmp(&b.identity.id.pid());
+        b_value.total_cmp(&a_value).then(ids)
+    };
+    // Most of the many processes do not appear, so only the first ones need an
+    // order.
+    if users.len() > count {
+        users.select_nth_unstable_by(count, order);
+        users.truncate(count);
+    }
+    users.sort_unstable_by(order);
+    users
+        .into_iter()
+        .map(|(process, _)| Leader {
+            name: process.identity.name.clone(),
+            value: column.text_with_unit(process),
+        })
+        .collect()
+}
+
+/// Describes the hardware and the system in one line.
+pub fn host_summary(host: &HostInfo) -> String {
+    let cores = match host.gpu_cores {
+        Some(gpu_cores) => format!("{} CPU and {gpu_cores} GPU cores", host.core_count()),
+        None => format!("{} CPU cores", host.core_count()),
+    };
+    let memory = format::memory_component(host.memory);
+    format!("{cores}, {memory} memory, macOS {}", host.os_version)
+}
+
 /// Returns the readings for `resource`, most important first.
 pub fn facts(resource: Resource, snapshot: &Snapshot, host: &HostInfo) -> Vec<Fact> {
     match resource {
@@ -78,11 +136,9 @@ fn cpu(snapshot: &Snapshot, host: &HostInfo) -> Vec<Fact> {
     });
     let [one, five, fifteen] = snapshot.cpu.load_average;
     clusters
-        .chain([
-            Fact::new("Load average", format!("{one:.2}"))
-                .detail(format!("{five:.2} over 5 min, {fifteen:.2} over 15 min")),
-            Fact::new("Uptime", uptime(host, snapshot.taken_at)),
-        ])
+        .chain([Fact::new("Load average", format!("{one:.2}"))
+            .detail(format!("{five:.2} over 5 min, {fifteen:.2} over 15 min"))])
+        .chain(uptime(host, snapshot.taken_at).map(|uptime| Fact::new("Uptime", uptime)))
         .collect()
 }
 
@@ -90,28 +146,28 @@ fn average_load(cores: &[CpuLoad]) -> f32 {
     cores.iter().map(|core| core.busy()).sum::<f32>() / cores.len().max(1) as f32
 }
 
-fn uptime(host: &HostInfo, now: SystemTime) -> String {
-    format::duration(now.duration_since(host.started_at).unwrap_or_default())
+fn uptime(host: &HostInfo, now: SystemTime) -> Option<String> {
+    let uptime = now.duration_since(host.started_at?).ok()?;
+    Some(format::duration(uptime))
 }
 
 fn memory(snapshot: &Snapshot) -> Vec<Fact> {
     let memory = &snapshot.memory;
-    let pressure = match memory.pressure {
+    let pressure = memory.pressure.map(|pressure| match pressure {
         MemoryPressure::Normal => "Normal",
         MemoryPressure::Warning => "High",
         MemoryPressure::Critical => "Critical",
-    };
-    vec![
+    });
+    let mut facts = vec![
         Fact::new(
             "In use",
             format!(
                 "{} of {}",
                 format::percent(memory.used_fraction()),
-                format::memory(memory.total)
+                format::memory_component(memory.total)
             ),
         )
         .level(memory.used_fraction()),
-        Fact::new("Pressure", pressure),
         Fact::new("Cached files", format::memory(memory.cached))
             .detail("macOS can free this memory"),
         Fact::new("Swap in use", format::memory(memory.swap_used)).detail(
@@ -121,7 +177,11 @@ fn memory(snapshot: &Snapshot) -> Vec<Fact> {
                 format!("{} allocated", format::memory(memory.swap_total))
             },
         ),
-    ]
+    ];
+    if let Some(pressure) = pressure {
+        facts.insert(1, Fact::new("Pressure", pressure));
+    }
+    facts
 }
 
 fn gpu(snapshot: &Snapshot, host: &HostInfo) -> Vec<Fact> {
@@ -201,19 +261,21 @@ fn disk(snapshot: &Snapshot) -> Vec<Fact> {
 
 fn energy(snapshot: &Snapshot) -> Vec<Fact> {
     let power = &snapshot.power;
-    let thermal = match power.thermal_pressure {
+    let thermal = power.thermal_pressure.map(|pressure| match pressure {
         ThermalPressure::Nominal => "No throttling",
         ThermalPressure::Moderate => "Slightly warm",
         ThermalPressure::Heavy => "Throttled by heat",
         ThermalPressure::Critical => "Strongly throttled by heat",
-    };
+    });
     let mut facts = vec![
         Fact::new("Whole Mac", optional(power.system, format::watts)),
-        Fact::new(
-            "Chip temperature",
-            optional(power.chip_celsius, format::celsius),
-        )
-        .detail(thermal),
+        Fact {
+            detail: thermal.map(str::to_owned),
+            ..Fact::new(
+                "Chip temperature",
+                optional(power.chip_celsius, format::celsius),
+            )
+        },
     ];
     if let Some(battery) = &power.battery {
         let remaining = battery.time_remaining.map(format::duration);
@@ -257,6 +319,73 @@ mod tests {
     }
 
     #[test]
+    fn the_leader_has_the_highest_use() {
+        let mut snapshot = fixtures::snapshot(0);
+        let mut leader_of = |processes: &[(&str, Option<f32>)]| {
+            snapshot.processes = processes
+                .iter()
+                .zip(1..)
+                .map(|(&(name, cpu), pid)| fixtures::process(pid, 0, name, cpu))
+                .collect();
+            leader(Resource::Cpu, &snapshot)
+        };
+        let expected = Leader {
+            name: "busy".to_owned(),
+            value: "40.0%".to_owned(),
+        };
+        // macOS hides the use of some processes.
+        let processes = [("quiet", Some(2.5)), ("hidden", None), ("busy", Some(40.0))];
+        assert_eq!(leader_of(&processes), Some(expected));
+        assert_eq!(leader_of(&[("idle", Some(0.0)), ("hidden", None)]), None);
+        assert_eq!(leader_of(&[]), None);
+    }
+
+    #[test]
+    fn the_leaders_are_in_a_stable_order() {
+        let mut snapshot = fixtures::snapshot(0);
+        let mut names = |processes: &[(i32, &str, f32)], count| {
+            snapshot.processes = processes
+                .iter()
+                .map(|&(pid, name, cpu)| fixtures::process(pid, 0, name, Some(cpu)))
+                .collect();
+            let leaders = leaders(Resource::Cpu, &snapshot, count);
+            assert_eq!(leader(Resource::Cpu, &snapshot), leaders.first().cloned());
+            leaders
+                .into_iter()
+                .map(|leader| leader.name)
+                .collect::<Vec<_>>()
+        };
+        let mut processes = [
+            (4, "equal 4", 20.0),
+            (1, "idle", 0.04),
+            (3, "equal 3", 20.0),
+            (2, "busy", 40.0),
+            (5, "quiet", 2.5),
+        ];
+        assert_eq!(names(&processes, 2), ["busy", "equal 3"]);
+        processes.reverse();
+        assert_eq!(names(&processes, 2), ["busy", "equal 3"]);
+        assert_eq!(
+            names(&processes, 10),
+            ["busy", "equal 3", "equal 4", "quiet"]
+        );
+    }
+
+    #[test]
+    fn the_summary_omits_an_unknown_number_of_gpu_cores() {
+        let mut host = fixtures::host();
+        assert_eq!(
+            host_summary(&host),
+            "10 CPU and 16 GPU cores, 32 GB memory, macOS 26.7"
+        );
+        host.gpu_cores = None;
+        assert_eq!(
+            host_summary(&host),
+            "10 CPU cores, 32 GB memory, macOS 26.7"
+        );
+    }
+
+    #[test]
     fn averages_each_core_cluster() {
         let mut snapshot = fixtures::snapshot(0);
         for (index, core) in snapshot.cpu.cores.iter_mut().enumerate() {
@@ -292,6 +421,28 @@ mod tests {
         snapshot.power.battery = None;
         let facts = facts(Resource::Energy, &snapshot, &fixtures::host());
         assert!(facts.iter().all(|fact| !fact.label.contains("Battery")));
+    }
+
+    #[test]
+    fn omits_states_that_macos_does_not_report() {
+        let mut snapshot = fixtures::snapshot(0);
+        snapshot.memory.pressure = None;
+        snapshot.power.thermal_pressure = None;
+        let mut host = fixtures::host();
+        host.started_at = None;
+        let labels = |resource| {
+            facts(resource, &snapshot, &host)
+                .into_iter()
+                .map(|fact| fact.label)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            labels(Resource::Memory),
+            ["In use", "Cached files", "Swap in use"]
+        );
+        assert!(!labels(Resource::Cpu).contains(&"Uptime".to_owned()));
+        let energy = facts(Resource::Energy, &snapshot, &host);
+        assert_eq!(find(&energy, "Chip temperature").detail, None);
     }
 
     #[test]

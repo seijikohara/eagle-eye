@@ -14,6 +14,7 @@ pub mod assets;
 pub mod facts;
 pub mod format;
 pub mod history;
+pub mod information;
 pub mod monitor;
 pub mod process_list;
 pub mod resource;
@@ -30,6 +31,7 @@ use gpui::{
 };
 
 use crate::{
+    actions::{SystemInformation, ToggleSettings},
     assets::Assets,
     monitor::Monitor,
     settings::Settings,
@@ -46,10 +48,12 @@ pub fn run() {
     }
     gpui_platform::application()
         .with_assets(Assets)
-        .with_quit_mode(QuitMode::LastWindowClosed)
+        .with_quit_mode(QuitMode::Explicit)
         .run(|cx: &mut App| {
             cx.set_global(Theme::for_appearance(cx.window_appearance()));
             actions::init(cx);
+            handle_commands_of_every_window(cx);
+            on_main_window_closed(cx, App::quit);
             let window = cx.open_window(window_options(cx), |window, cx| {
                 let monitor = cx.new(Monitor::new);
                 keep_settings(&monitor, cx);
@@ -70,6 +74,30 @@ pub fn run() {
             .detach_and_log_err(cx);
             cx.activate(true);
         });
+}
+
+/// Handles the commands of the app menu that open a window or a part of one.
+fn handle_commands_of_every_window(cx: &mut App) {
+    cx.on_action(|_: &SystemInformation, cx| ui::information::show(information::read, cx));
+    // The main window handles this command itself while it is active.
+    cx.on_action(|_: &ToggleSettings, cx| ui::show_settings(cx));
+}
+
+/// Calls `quit` when the main window closes. No command opens the main window
+/// again, so the app must not continue with only another window.
+fn on_main_window_closed(cx: &App, quit: impl Fn(&App) + 'static) {
+    cx.on_window_closed(move |cx, _| {
+        if !has_main_window(cx) {
+            quit(cx);
+        }
+    })
+    .detach();
+}
+
+fn has_main_window(cx: &App) -> bool {
+    cx.windows()
+        .iter()
+        .any(|window| window.downcast::<Workspace>().is_some())
 }
 
 /// Restores the settings of the previous start, and saves all later changes.
@@ -111,5 +139,52 @@ fn window_options(cx: &App) -> WindowOptions {
         }),
         app_owns_titlebar_drag: true,
         ..WindowOptions::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::Cell, rc::Rc};
+
+    use gpui::{Task, TestAppContext, px, size};
+
+    use super::*;
+    use crate::ui::information::InformationWindow;
+
+    #[gpui::test]
+    fn the_app_quits_with_its_main_window(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Theme::dark());
+            actions::init(cx);
+        });
+        let quits = Rc::new(Cell::new(0));
+        cx.update(|cx| {
+            let quits = quits.clone();
+            on_main_window_closed(cx, move |_| quits.set(quits.get() + 1));
+        });
+        let window_size = size(px(1_440.), px(900.));
+        let monitor = cx.new(|_| Monitor::with_recording(fixtures::host(), []));
+        let weak_monitor = monitor.downgrade();
+        let main = cx.open_window(window_size, |window, cx| {
+            Workspace::new(monitor, window, cx)
+        });
+        let [closed_first, other] = [(); 2].map(|()| {
+            cx.open_window(window_size, |window, cx| {
+                InformationWindow::new(|_| Task::ready(fixtures::readings()), window, cx)
+            })
+        });
+        cx.run_until_parked();
+
+        cx.simulate_keystrokes(closed_first.into(), "cmd-w");
+        assert_eq!(cx.windows().len(), 2);
+        assert_eq!(quits.get(), 0);
+
+        cx.simulate_keystrokes(main.into(), "cmd-w");
+        assert_eq!(cx.windows(), [other.into()]);
+        assert_eq!(quits.get(), 1);
+        assert!(
+            weak_monitor.upgrade().is_none(),
+            "the measurement must stop"
+        );
     }
 }

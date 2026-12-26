@@ -8,6 +8,8 @@ use std::{
 
 use eagle_eye_metrics::{ProcessSample, Snapshot};
 
+use crate::process_list::Column;
+
 /// The age of the oldest sample. The longest time range is one hour. The
 /// additional minute fills the left edge of a chart that shows the past.
 const RETENTION: Millis = 61 * 60 * 1_000;
@@ -49,8 +51,6 @@ pub enum Series {
     MemoryWired,
     MemoryCompressed,
     Gpu,
-    GpuRenderer,
-    GpuTiler,
     NetworkReceive,
     NetworkSend,
     DiskRead,
@@ -58,11 +58,10 @@ pub enum Series {
     PowerCpu,
     PowerGpu,
     PowerNeuralEngine,
-    ChipTemperature,
 }
 
 impl Series {
-    const COUNT: usize = Self::ChipTemperature as usize + 1;
+    const COUNT: usize = Self::PowerNeuralEngine as usize + 1;
 
     const ALL: [Self; Self::COUNT] = [
         Self::CpuUser,
@@ -71,8 +70,6 @@ impl Series {
         Self::MemoryWired,
         Self::MemoryCompressed,
         Self::Gpu,
-        Self::GpuRenderer,
-        Self::GpuTiler,
         Self::NetworkReceive,
         Self::NetworkSend,
         Self::DiskRead,
@@ -80,33 +77,28 @@ impl Series {
         Self::PowerCpu,
         Self::PowerGpu,
         Self::PowerNeuralEngine,
-        Self::ChipTemperature,
     ];
 
-    /// Reads the plotted value. An unavailable reading plots as zero.
-    pub fn value(self, snapshot: &Snapshot) -> f32 {
+    /// Reads the plotted value. `None` if the sample has no reading.
+    pub fn value(self, snapshot: &Snapshot) -> Option<f32> {
         let memory = &snapshot.memory;
         let memory_share = |bytes: u64| bytes as f32 / memory.total.max(1) as f32;
-        let gpu = snapshot.gpu.unwrap_or_default();
         let power = &snapshot.power;
-        match self {
+        Some(match self {
             Self::CpuUser => snapshot.cpu.total.user,
             Self::CpuSystem => snapshot.cpu.total.system,
             Self::MemoryApp => memory_share(memory.app),
             Self::MemoryWired => memory_share(memory.wired),
             Self::MemoryCompressed => memory_share(memory.compressed),
-            Self::Gpu => gpu.device,
-            Self::GpuRenderer => gpu.renderer,
-            Self::GpuTiler => gpu.tiler,
+            Self::Gpu => snapshot.gpu?.device,
             Self::NetworkReceive => snapshot.network.receive_rate as f32,
             Self::NetworkSend => snapshot.network.send_rate as f32,
             Self::DiskRead => snapshot.disk.read_rate as f32,
             Self::DiskWrite => snapshot.disk.write_rate as f32,
-            Self::PowerCpu => power.cpu.unwrap_or(0.0),
-            Self::PowerGpu => power.gpu.unwrap_or(0.0),
-            Self::PowerNeuralEngine => power.neural_engine.unwrap_or(0.0),
-            Self::ChipTemperature => power.chip_celsius.unwrap_or(0.0),
-        }
+            Self::PowerCpu => power.cpu?,
+            Self::PowerGpu => power.gpu?,
+            Self::PowerNeuralEngine => power.neural_engine?,
+        })
     }
 }
 
@@ -148,7 +140,7 @@ impl TimeWindow {
 
 /// One horizontal position in a chart and the value of each series.
 ///
-/// Values without a series are zero.
+/// Values without a series are zero. A sample without a reading has no point.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ChartPoint {
     pub time: Millis,
@@ -171,8 +163,8 @@ pub type Segment = Vec<ChartPoint>;
 #[derive(Debug, Default)]
 pub struct History {
     times: VecDeque<Millis>,
-    columns: [VecDeque<f32>; Series::COUNT],
-    cores: Vec<VecDeque<f32>>,
+    columns: [VecDeque<Option<f32>>; Series::COUNT],
+    cores: Vec<VecDeque<Option<f32>>>,
     snapshots: VecDeque<Arc<Snapshot>>,
 }
 
@@ -204,8 +196,7 @@ impl History {
                 .resize_with(snapshot.cpu.cores.len(), VecDeque::new);
         }
         for (core, column) in self.cores.iter_mut().enumerate() {
-            let load = snapshot.cpu.cores.get(core).copied().unwrap_or_default();
-            column.push_back(load.busy());
+            column.push_back(snapshot.cpu.cores.get(core).map(|load| load.busy()));
         }
         self.snapshots.push_back(snapshot);
     }
@@ -265,6 +256,8 @@ impl History {
     /// If several samples share a `bucket`, the sample with the largest total
     /// represents them. Short peaks stay visible in long windows. The point is
     /// at the time of the latest of these samples.
+    ///
+    /// The line breaks at a sample that lacks the reading of a series.
     pub fn points(
         &self,
         series: impl IntoIterator<Item = Series>,
@@ -278,10 +271,6 @@ impl History {
         self.segments(columns, window, bucket)
     }
 
-    pub fn core_count(&self) -> usize {
-        self.cores.len()
-    }
-
     /// Returns the busy share of one processor core inside `window`.
     pub fn core_points(&self, core: usize, window: TimeWindow, bucket: Millis) -> Vec<Segment> {
         let mut columns = [None; MAX_SERIES];
@@ -291,7 +280,7 @@ impl History {
 
     fn segments(
         &self,
-        columns: [Option<&VecDeque<f32>>; MAX_SERIES],
+        columns: [Option<&VecDeque<Option<f32>>>; MAX_SERIES],
         window: TimeWindow,
         bucket: Millis,
     ) -> Vec<Segment> {
@@ -315,9 +304,16 @@ impl History {
         let mut segments = Vec::new();
         let mut segment = Segment::new();
         for index in first..last {
+            let values = columns.map(|column| column.map_or(Some(0.0), |column| column[index]));
+            let [Some(a), Some(b), Some(c)] = values else {
+                if !segment.is_empty() {
+                    segments.push(std::mem::take(&mut segment));
+                }
+                continue;
+            };
             let point = ChartPoint {
                 time: self.times[index],
-                values: columns.map(|column| column.map_or(0.0, |column| column[index])),
+                values: [a, b, c],
             };
             match segment.last_mut() {
                 Some(last) if point.time - last.time > LONGEST_GAP => {
@@ -333,7 +329,9 @@ impl History {
                 _ => segment.push(point),
             }
         }
-        segments.push(segment);
+        if !segment.is_empty() {
+            segments.push(segment);
+        }
         segments
     }
 }
@@ -354,22 +352,11 @@ fn busiest(processes: &[ProcessSample]) -> Vec<ProcessSample> {
     if processes.len() <= RECORDED_PER_MEASUREMENT {
         return processes.to_vec();
     }
-    let measurements: [fn(&ProcessSample) -> f64; 6] = [
-        |process| {
-            process
-                .usage
-                .map_or(0.0, |usage| f64::from(usage.cpu_percent))
-        },
-        |process| process.usage.map_or(0.0, |usage| usage.memory as f64),
-        |process| process.usage.map_or(0.0, |usage| usage.disk_rate()),
-        |process| process.usage.map_or(0.0, |usage| f64::from(usage.watts)),
-        |process| f64::from(process.gpu),
-        |process| process.network.map_or(0.0, |traffic| traffic.rate()),
-    ];
     let mut order: Vec<usize> = (0..processes.len()).collect();
     let mut selected: Vec<usize> =
-        Vec::with_capacity(measurements.len() * RECORDED_PER_MEASUREMENT);
-    for measure in measurements {
+        Vec::with_capacity(Column::MEASUREMENTS.len() * RECORDED_PER_MEASUREMENT);
+    for measure in Column::MEASUREMENTS.into_iter().filter_map(Column::measure) {
+        let measure = |process: &ProcessSample| measure(process).unwrap_or(0.0);
         order.select_nth_unstable_by(RECORDED_PER_MEASUREMENT, |&a, &b| {
             measure(&processes[b]).total_cmp(&measure(&processes[a]))
         });
@@ -390,7 +377,7 @@ fn busiest(processes: &[ProcessSample]) -> Vec<ProcessSample> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixtures;
+    use crate::{fixtures, resource::Resource};
 
     fn history(times: &[Millis], user: impl Fn(usize) -> f32) -> History {
         let mut history = History::default();
@@ -402,6 +389,14 @@ mod tests {
             history.push(Arc::new(snapshot));
         }
         history
+    }
+
+    #[test]
+    fn a_chart_shows_each_recorded_series() {
+        for series in Series::ALL {
+            let mut parts = Resource::ALL.into_iter().flat_map(Resource::parts);
+            assert!(parts.any(|part| part.series == series), "{series:?}");
+        }
     }
 
     #[test]
@@ -509,6 +504,40 @@ mod tests {
     }
 
     #[test]
+    fn breaks_the_line_at_a_missing_reading() {
+        let mut history = History::default();
+        for second in 0..6 {
+            let mut snapshot = fixtures::snapshot(second);
+            if second == 3 {
+                snapshot.gpu = None;
+                snapshot.power.neural_engine = None;
+            }
+            history.push(Arc::new(snapshot));
+        }
+        let end = history.latest_time().unwrap();
+        let window = TimeWindow::ending_at(end, Duration::from_secs(60));
+        let lengths = |resource: Resource| -> Vec<usize> {
+            let series = resource.parts().iter().map(|part| part.series);
+            let segments = history.points(series, window, 1);
+            segments.iter().map(Vec::len).collect()
+        };
+        assert_eq!(lengths(Resource::Gpu), [3, 2]);
+        assert_eq!(lengths(Resource::Energy), [3, 2]);
+        assert_eq!(lengths(Resource::Cpu), [6]);
+    }
+
+    #[test]
+    fn a_resource_without_readings_has_no_line() {
+        let mut snapshot = fixtures::snapshot(0);
+        snapshot.gpu = None;
+        let time = millis(snapshot.taken_at);
+        let mut history = History::default();
+        history.push(Arc::new(snapshot));
+        let window = TimeWindow::ending_at(time, Duration::from_secs(60));
+        assert!(history.points([Series::Gpu], window, 1).is_empty());
+    }
+
+    #[test]
     fn breaks_the_line_at_a_gap_that_is_shorter_than_a_shared_point() {
         let history = history(&[1_000, 2_000, 30_000, 31_000], |_| 0.5);
         let window = TimeWindow::ending_at(31_000, Duration::from_secs(60));
@@ -533,18 +562,14 @@ mod tests {
     fn records_the_busiest_process_of_each_measurement() {
         let processes = fixtures::snapshot(0).processes;
         let recorded = busiest(&processes);
-        let by = |measure: fn(&ProcessSample) -> f64| {
-            processes
+        for column in Column::MEASUREMENTS {
+            let value = |process: &ProcessSample| column.value(process).unwrap_or(0.0);
+            let busiest = processes
                 .iter()
-                .max_by(|a, b| measure(a).total_cmp(&measure(b)))
-                .unwrap()
-        };
-        let gpu = by(|process| f64::from(process.gpu));
-        let memory = by(|process| process.usage.map_or(0.0, |usage| usage.memory as f64));
-        let network = by(|process| process.network.map_or(0.0, |traffic| traffic.rate()));
-        assert!(recorded.contains(gpu));
-        assert!(recorded.contains(network));
-        assert!(recorded.contains(memory));
+                .max_by(|a, b| value(a).total_cmp(&value(b)))
+                .unwrap();
+            assert!(recorded.contains(busiest), "{column:?}");
+        }
     }
 
     #[test]

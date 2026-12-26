@@ -5,6 +5,7 @@ use std::{
     io,
     mem::{self, MaybeUninit},
     ptr, slice,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 /// Extra room for list-style queries. The list can grow between the call that
@@ -34,7 +35,7 @@ unsafe impl PlainData for libc::ifmibdata {}
 /// Splits the result of a list-style query into its records.
 ///
 /// The iterator ignores an incomplete record at the end.
-pub(crate) fn records<T: PlainData>(bytes: &[u8]) -> impl Iterator<Item = T> {
+pub(crate) fn records<T: PlainData>(bytes: &[u8]) -> impl ExactSizeIterator<Item = T> {
     let count = bytes.len() / size_of::<T>();
     (0..count).map(move |index| {
         let record = &bytes[index * size_of::<T>()..][..size_of::<T>()];
@@ -55,6 +56,13 @@ pub(crate) fn text(characters: &[c_char]) -> &[u8] {
         .map_or(bytes, |end| &bytes[..end])
 }
 
+/// Converts a time of the kernel.
+pub(crate) fn system_time(time: libc::timeval) -> SystemTime {
+    let seconds = u64::try_from(time.tv_sec).unwrap_or(0);
+    let microseconds = u64::try_from(time.tv_usec).unwrap_or(0);
+    UNIX_EPOCH + Duration::from_secs(seconds) + Duration::from_micros(microseconds)
+}
+
 /// Reads a fixed-size value by name.
 ///
 /// Returns `None` if the name is unknown or if the kernel reports a different
@@ -68,7 +76,7 @@ pub(crate) fn read<T: PlainData>(name: &CStr) -> Option<T> {
         libc::sysctlbyname(
             name.as_ptr(),
             value.as_mut_ptr().cast::<c_void>(),
-            &mut length,
+            &raw mut length,
             ptr::null_mut(),
             0,
         )
@@ -88,7 +96,7 @@ pub(crate) fn read_string(name: &CStr) -> Option<String> {
         libc::sysctlbyname(
             name.as_ptr(),
             ptr::null_mut(),
-            &mut length,
+            &raw mut length,
             ptr::null_mut(),
             0,
         )
@@ -103,7 +111,7 @@ pub(crate) fn read_string(name: &CStr) -> Option<String> {
         libc::sysctlbyname(
             name.as_ptr(),
             bytes.as_mut_ptr().cast::<c_void>(),
-            &mut length,
+            &raw mut length,
             ptr::null_mut(),
             0,
         )
@@ -129,7 +137,7 @@ pub(crate) fn read_list<'a>(mib: &mut [c_int], buffer: &'a mut Vec<u8>) -> io::R
                 mib.as_mut_ptr(),
                 mib.len() as u32,
                 ptr::null_mut(),
-                &mut required,
+                &raw mut required,
                 ptr::null_mut(),
                 0,
             )

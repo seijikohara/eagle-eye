@@ -28,6 +28,7 @@ mach2 = "0.8"
 image = { version = "0.25", default-features = false }
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "NSGraphics",
     "NSGraphicsContext",
     "NSImage",
     "NSImageRep",
@@ -45,27 +46,40 @@ objc2-core-graphics = { version = "0.3", default-features = false, features = [
     "CGBitmapContext",
     "CGColorSpace",
     "CGContext",
+    "CGDirectDisplay",
+    "CGDisplayConfiguration",
     "CGImage",
+    "libc",
 ] }
 objc2-foundation = { version = "0.3", default-features = false, features = [
     "NSArray",
     "NSBundle",
+    "NSDictionary",
     "NSGeometry",
+    "NSProcessInfo",
     "NSString",
     "NSURL",
     "NSUserDefaults",
+    "NSValue",
 ] }
 objc2-io-kit = "0.3"
+objc2-metal = { version = "0.3", default-features = false, features = ["MTLDevice"] }
 raw-window-handle = "0.6"
 unicode-segmentation = "1"
 
 [workspace.lints.rust]
+missing_debug_implementations = "warn"
 missing_docs = "warn"
 unsafe_op_in_unsafe_fn = "deny"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+borrow_as_ptr = "warn"
 dbg_macro = "warn"
+missing_errors_doc = "warn"
+ptr_as_ptr = "warn"
+ptr_cast_constness = "warn"
+ref_as_ptr = "warn"
 todo = "warn"
 undocumented_unsafe_blocks = "warn"
 
