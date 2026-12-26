@@ -223,8 +223,8 @@ impl Resource {
     /// Formats the value of one chart part.
     pub fn part_value(self, part: Part, snapshot: &Snapshot) -> PartValue {
         let value = part.series.value(snapshot);
-        let (text, common_unit) = match self {
-            Self::Memory => {
+        let (text, common_unit) = match (self, value) {
+            (Self::Memory, _) => {
                 let memory = &snapshot.memory;
                 let bytes = match part.series {
                     Series::MemoryApp => memory.app,
@@ -233,9 +233,10 @@ impl Resource {
                 };
                 (format::memory(bytes), None)
             }
-            Self::Energy if snapshot.power.chip().is_none() => (unavailable(), None),
-            Self::Energy => (format::watts_without_unit(value), Some(format::WATT)),
-            _ => (self.scale().label(value), None),
+            (Self::Energy, _) if snapshot.power.chip().is_none() => (unavailable(), None),
+            (_, None) => (unavailable(), None),
+            (Self::Energy, Some(watts)) => (format::watts_without_unit(watts), Some(format::WATT)),
+            (_, Some(value)) => (self.scale().label(value), None),
         };
         PartValue { text, common_unit }
     }
@@ -366,6 +367,12 @@ mod tests {
         snapshot.power.cpu = None;
         assert_eq!(Resource::Gpu.headline(&snapshot), format::UNAVAILABLE);
         assert_eq!(Resource::Energy.headline(&snapshot), format::UNAVAILABLE);
+        for resource in [Resource::Gpu, Resource::Energy] {
+            for &part in resource.parts() {
+                let value = resource.part_value(part, &snapshot);
+                assert_eq!(value.to_string(), format::UNAVAILABLE);
+            }
+        }
     }
 
     #[test]
