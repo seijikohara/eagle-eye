@@ -3,11 +3,11 @@
 use std::{ops::Range, ptr};
 
 use mach2::{
-    kern_return::KERN_SUCCESS, mach_init::mach_host_self, mach_port::mach_port_deallocate,
-    traps::mach_task_self, vm::mach_vm_deallocate,
+    kern_return::KERN_SUCCESS, mach_host::host_processor_info, traps::mach_task_self,
+    vm::mach_vm_deallocate,
 };
 
-use crate::sys::{registry::Entry, sysctl};
+use crate::sys::{self, registry::Entry, sysctl};
 
 /// `PROCESSOR_CPU_LOAD_INFO` from `mach/processor_info.h`.
 const PROCESSOR_CPU_LOAD_INFO: i32 = 2;
@@ -144,20 +144,18 @@ fn read_ticks() -> Vec<Ticks> {
     let mut processor_count = 0;
     let mut info = ptr::null_mut();
     let mut info_count = 0;
-    // SAFETY: Every output pointer is writable. The host port is released
-    // right after the call.
-    let status = unsafe {
-        let host = mach_host_self();
-        let status = mach2::mach_host::host_processor_info(
-            host,
-            PROCESSOR_CPU_LOAD_INFO,
-            &mut processor_count,
-            &mut info,
-            &mut info_count,
-        );
-        mach_port_deallocate(mach_task_self(), host);
-        status
-    };
+    let status = sys::with_host_port(|host| {
+        // SAFETY: The port is valid, and every output pointer is writable.
+        unsafe {
+            host_processor_info(
+                host,
+                PROCESSOR_CPU_LOAD_INFO,
+                &mut processor_count,
+                &mut info,
+                &mut info_count,
+            )
+        }
+    });
     if status != KERN_SUCCESS || info.is_null() {
         log::warn!("Cannot read the processor load: Mach error {status}");
         return Vec::new();

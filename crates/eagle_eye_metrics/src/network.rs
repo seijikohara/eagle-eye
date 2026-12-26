@@ -2,20 +2,17 @@
 
 use std::{
     collections::HashMap,
-    ffi::c_void,
     mem,
     net::Ipv4Addr,
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
-    ptr::{self, NonNull},
+    ptr,
     sync::Arc,
     time::Duration,
 };
 
-use objc2_core_foundation::{CFArray, CFRetained, CFString, CFType};
-
 use crate::{
     rate::{ByteCounters, ByteRates},
-    sys::sysctl,
+    sys::{network_names, sysctl},
 };
 
 /// The interface name prefix for built-in and external network adapters.
@@ -78,7 +75,7 @@ impl NetworkCollector {
         Self {
             buffer: Vec::new(),
             interfaces: Vec::new(),
-            display_names: display_names(),
+            display_names: network_names::display_names(),
             socket: open_socket(),
         }
     }
@@ -215,42 +212,6 @@ fn address(socket: &OwnedFd, name: &str) -> Option<Ipv4Addr> {
         ptr::read_unaligned((&raw const request.ifr_ifru.ifru_addr).cast::<libc::sockaddr_in>())
     };
     Some(Ipv4Addr::from(u32::from_be(address.sin_addr.s_addr)))
-}
-
-#[link(name = "SystemConfiguration", kind = "framework")]
-unsafe extern "C" {
-    fn SCNetworkInterfaceCopyAll() -> *mut CFArray<CFType>;
-    fn SCNetworkInterfaceGetBSDName(interface: *const c_void) -> *const CFString;
-    fn SCNetworkInterfaceGetLocalizedDisplayName(interface: *const c_void) -> *const CFString;
-}
-
-/// Returns the names that System Settings shows, keyed by kernel name.
-fn display_names() -> HashMap<String, Arc<str>> {
-    // SAFETY: The function returns an owned array or null.
-    let Some(interfaces) = NonNull::new(unsafe { SCNetworkInterfaceCopyAll() })
-        .map(|interfaces| unsafe { CFRetained::from_raw(interfaces) })
-    else {
-        return HashMap::new();
-    };
-    interfaces
-        .iter()
-        .filter_map(|interface| {
-            let interface: *const CFType = &*interface;
-            // SAFETY: The interface is alive for the whole closure. Both
-            // functions return a borrowed string or null.
-            unsafe {
-                Some((
-                    SCNetworkInterfaceGetBSDName(interface.cast())
-                        .as_ref()?
-                        .to_string(),
-                    SCNetworkInterfaceGetLocalizedDisplayName(interface.cast())
-                        .as_ref()?
-                        .to_string()
-                        .into(),
-                ))
-            }
-        })
-        .collect()
 }
 
 #[cfg(test)]

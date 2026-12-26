@@ -125,7 +125,7 @@ mod tests {
     use std::{thread, time::Duration};
 
     use super::*;
-    use crate::process::Timebase;
+    use crate::sys::process_info::{Timebase, read_usage};
 
     fn assert_send<T: Send>() {}
 
@@ -138,7 +138,7 @@ mod tests {
     /// The processor work of this process, including the threads of the
     /// system frameworks.
     fn own_work() -> (Duration, u64) {
-        let usage = crate::process::read_usage(std::process::id() as i32).unwrap();
+        let usage = read_usage(std::process::id() as i32).unwrap();
         let time =
             Timebase::read().to_nanoseconds(usage.base.ri_user_time + usage.base.ri_system_time);
         (Duration::from_nanos(time), usage.base.ri_instructions)

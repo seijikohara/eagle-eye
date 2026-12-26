@@ -1,15 +1,13 @@
 //! Power draw, battery state, temperature, and thermal pressure.
 
-use std::{
-    ffi::c_char,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 use crate::sys::{
     self,
     energy_report::{ChipPower, EnergyReport},
     registry::{self, Entry},
     temperature::TemperatureSensors,
+    thermal::ThermalMonitor,
 };
 
 const BATTERY_CLASS: &std::ffi::CStr = c"AppleSmartBattery";
@@ -117,7 +115,11 @@ impl PowerCollector {
             memory: chip.map(|chip| chip.memory),
             system: supply.and_then(|supply| supply.system_watts),
             chip_celsius: self.sensors.as_mut().and_then(TemperatureSensors::hottest),
-            thermal_pressure: self.thermal.as_ref().and_then(ThermalMonitor::pressure),
+            thermal_pressure: self
+                .thermal
+                .as_ref()
+                .and_then(ThermalMonitor::level)
+                .map(thermal_pressure),
             battery: supply.and_then(|supply| supply.battery),
         }
     }
@@ -223,45 +225,6 @@ fn minutes_to_duration(minutes: i64) -> Option<Duration> {
         return None;
     }
     Some(Duration::from_secs(u64::try_from(minutes).ok()? * 60))
-}
-
-unsafe extern "C" {
-    fn notify_register_check(name: *const c_char, token: *mut i32) -> u32;
-    fn notify_get_state(token: i32, state: *mut u64) -> u32;
-    fn notify_cancel(token: i32) -> u32;
-}
-
-/// Reads `kOSThermalNotificationPressureLevelName`.
-struct ThermalMonitor {
-    token: i32,
-}
-
-impl ThermalMonitor {
-    fn new() -> Option<Self> {
-        let mut token = 0;
-        // SAFETY: The name is NUL-terminated, and `token` is writable.
-        let status = unsafe {
-            notify_register_check(
-                c"com.apple.system.thermalpressurelevel".as_ptr(),
-                &mut token,
-            )
-        };
-        (status == 0).then_some(Self { token })
-    }
-
-    fn pressure(&self) -> Option<ThermalPressure> {
-        let mut level = 0;
-        // SAFETY: The token is registered, and `level` is writable.
-        let status = unsafe { notify_get_state(self.token, &mut level) };
-        (status == 0).then(|| thermal_pressure(level))
-    }
-}
-
-impl Drop for ThermalMonitor {
-    fn drop(&mut self) {
-        // SAFETY: The token is registered and is not used again.
-        unsafe { notify_cancel(self.token) };
-    }
 }
 
 /// Maps `OSThermalPressureLevel` for macOS.

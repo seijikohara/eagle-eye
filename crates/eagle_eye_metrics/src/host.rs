@@ -1,6 +1,6 @@
 //! Facts about the Mac that do not change while it runs.
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 use crate::{
     cpu::CoreCluster,
@@ -39,7 +39,7 @@ impl HostInfo {
                 .next()
                 .and_then(|accelerator| accelerator.integer("gpu-core-count"))
                 .and_then(|cores| u32::try_from(cores).ok()),
-            started_at: sysctl::read(c"kern.boottime").map(system_time),
+            started_at: sysctl::read(c"kern.boottime").map(sysctl::system_time),
         }
     }
 
@@ -50,10 +50,4 @@ impl HostInfo {
             .map(|cluster| cluster.cores.len())
             .sum()
     }
-}
-
-pub(crate) fn system_time(time: libc::timeval) -> SystemTime {
-    let seconds = u64::try_from(time.tv_sec).unwrap_or(0);
-    let microseconds = u64::try_from(time.tv_usec).unwrap_or(0);
-    UNIX_EPOCH + Duration::from_secs(seconds) + Duration::from_micros(microseconds)
 }
