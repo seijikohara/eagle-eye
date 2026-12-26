@@ -4,12 +4,11 @@ use std::{collections::HashMap, time::Duration};
 
 use crate::{
     process::ProcessSample,
-    sys::registry::{self, Entry, KnownEntries},
+    sys::registry::{self, Entry, KnownEntries, SERVICE_PLANE},
 };
 
 /// The I/O Registry class that every GPU driver inherits from.
 const ACCELERATOR_CLASS: &std::ffi::CStr = c"IOAccelerator";
-const SERVICE_PLANE: &std::ffi::CStr = c"IOService";
 
 /// Returns the number of GPU cores.
 pub(crate) fn core_count() -> Option<u32> {
