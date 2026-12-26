@@ -414,8 +414,9 @@ fn battery(battery: &Battery) -> impl Iterator<Item = Fact> + use<> {
 
 /// Describes the interfaces of the Mac, the active ones first.
 ///
-/// An inactive bridge or modem is missing, because macOS creates some of them
-/// on every Mac.
+/// A Mac can have many Ethernet adapters without a cable, so they share one
+/// row. An inactive bridge or modem is missing, because macOS creates some of
+/// them on every Mac.
 fn network(interfaces: &[InterfaceInfo]) -> Vec<Fact> {
     let mut interfaces: Vec<_> = interfaces
         .iter()
@@ -424,49 +425,63 @@ fn network(interfaces: &[InterfaceInfo]) -> Vec<Fact> {
                 interface.kind,
                 InterfaceKind::WiFi | InterfaceKind::Ethernet
             );
-            is_adapter || interface.is_active == Some(true)
+            is_adapter || interface.is_active != Some(false)
         })
         .collect();
+    // With the length, "en10" follows "en9".
     interfaces.sort_by_key(|interface| {
-        (
-            interface.is_active != Some(true),
-            &interface.display_name,
-            &interface.name,
-        )
+        let name = &interface.name;
+        (interface.is_active != Some(true), name.len(), name)
     });
     let mut same_names = HashMap::<&str, usize>::new();
     for interface in &interfaces {
         *same_names.entry(&interface.display_name).or_default() += 1;
     }
-    interfaces
-        .into_iter()
-        .map(|interface| {
-            let (display_name, name) = (&interface.display_name, &interface.name);
-            let label = if same_names[&**display_name] > 1 {
-                format!("{display_name} ({name})")
-            } else {
-                display_name.to_string()
-            };
-            interface_state(label, interface)
-        })
-        .collect()
+    let label = |display_name: &str, names: &[&str]| {
+        if same_names[display_name] > 1 {
+            format!("{display_name} ({})", names.join(", "))
+        } else {
+            display_name.to_owned()
+        }
+    };
+
+    let mut facts = Vec::new();
+    let mut inactive_ethernet: Vec<(&str, Vec<&str>)> = Vec::new();
+    for interface in interfaces {
+        let (display_name, name) = (&*interface.display_name, &*interface.name);
+        if interface.kind != InterfaceKind::Ethernet || interface.is_active != Some(false) {
+            facts.push(interface_state(label(display_name, &[name]), interface));
+        } else if let Some((_, names)) = inactive_ethernet
+            .iter_mut()
+            .find(|(other, _)| *other == display_name)
+        {
+            names.push(name);
+        } else {
+            inactive_ethernet.push((display_name, vec![name]));
+        }
+    }
+    let inactive_ethernet = inactive_ethernet
+        .iter()
+        .map(|(display_name, names)| Some(label(display_name, names)));
+    facts.extend(join(inactive_ethernet).map(|names| Fact::new("Inactive Ethernet", names)));
+    facts
 }
 
 fn interface_state(label: String, interface: &InterfaceInfo) -> Fact {
-    let kind = match interface.kind {
-        InterfaceKind::WiFi => "Wi-Fi",
-        InterfaceKind::Ethernet => "Ethernet",
-        InterfaceKind::Bridge => "Bridge",
-        InterfaceKind::Other => "Other",
-    };
     let state = match interface.is_active {
         Some(true) => "Connected",
         Some(false) => "Not connected",
-        None => return Fact::new(label, kind),
+        None => "Unknown state",
+    };
+    let kind = match interface.kind {
+        InterfaceKind::WiFi => Some("Wi-Fi"),
+        InterfaceKind::Ethernet => Some("Ethernet"),
+        InterfaceKind::Bridge => Some("Bridge"),
+        InterfaceKind::Other => None,
     };
     // The name "Wi-Fi" already tells the kind.
-    let kind = (*interface.display_name != *kind).then(|| kind.to_owned());
-    Fact::new(label, state).detail([kind])
+    let kind = kind.filter(|kind| *kind != &*interface.display_name);
+    Fact::new(label, state).detail([kind.map(str::to_owned)])
 }
 
 #[cfg(test)]
@@ -544,11 +559,9 @@ Health: 91%
 Cycles: 128
 
 Network
-USB Ethernet: Connected, Ethernet
 Wi-Fi: Connected
-Thunderbolt 1: Not connected, Ethernet
-Thunderbolt 2: Not connected, Ethernet
-Thunderbolt 3: Not connected, Ethernet
+USB Ethernet: Connected, Ethernet
+Inactive Ethernet: Thunderbolt 1, Thunderbolt 2, Thunderbolt 3
 "
         );
         assert_eq!(Information::new(&readings).to_string(), expected);
@@ -638,32 +651,59 @@ Thunderbolt 3: Not connected, Ethernet
         );
     }
 
+    /// Returns the rows for interfaces with a kernel name, a display name, a
+    /// kind, and a state.
+    fn network_rows(interfaces: &[(&str, &str, InterfaceKind, Option<bool>)]) -> Vec<String> {
+        let interfaces: Vec<_> = interfaces
+            .iter()
+            .map(|&(name, display_name, kind, is_active)| InterfaceInfo {
+                name: name.into(),
+                display_name: display_name.into(),
+                kind,
+                is_active,
+            })
+            .collect();
+        network(&interfaces).iter().map(Fact::to_string).collect()
+    }
+
     #[test]
     fn interfaces_with_the_same_name_show_the_kernel_name() {
-        let interface = |name: &str, display_name: &str, kind, is_active| InterfaceInfo {
-            name: name.into(),
-            display_name: display_name.into(),
-            kind,
-            is_active,
-        };
-        let lines: Vec<_> = network(&[
-            interface("en9", "USB LAN", InterfaceKind::Ethernet, Some(false)),
-            interface("en8", "USB LAN", InterfaceKind::Ethernet, Some(true)),
-            interface("en5", "Adapter", InterfaceKind::Ethernet, None),
-            interface("bridge0", "Bridge", InterfaceKind::Bridge, Some(true)),
-            interface("bridge1", "USB LAN", InterfaceKind::Bridge, Some(false)),
-            interface("ppp0", "Modem", InterfaceKind::Other, None),
-        ])
-        .iter()
-        .map(ToString::to_string)
-        .collect();
+        use InterfaceKind::{Bridge, Ethernet, WiFi};
+        let rows = network_rows(&[
+            ("en10", "USB LAN", Ethernet, Some(false)),
+            ("en9", "USB LAN", Ethernet, Some(false)),
+            ("en8", "USB LAN", Ethernet, Some(true)),
+            ("en1", "Thunderbolt 1", Ethernet, Some(false)),
+            ("en0", "Wi-Fi", WiFi, Some(false)),
+            ("bridge0", "Bridge", Bridge, Some(true)),
+        ]);
         assert_eq!(
-            lines,
+            rows,
             [
-                "Bridge: Connected",
                 "USB LAN (en8): Connected, Ethernet",
-                "Adapter: Ethernet",
-                "USB LAN (en9): Not connected, Ethernet",
+                "Bridge: Connected",
+                "Wi-Fi: Not connected",
+                "Inactive Ethernet: Thunderbolt 1, USB LAN (en9, en10)",
+            ]
+        );
+    }
+
+    #[test]
+    fn only_an_inactive_bridge_or_modem_has_no_row() {
+        use InterfaceKind::{Bridge, Ethernet, Other, WiFi};
+        let rows = network_rows(&[
+            ("en0", "Wi-Fi", WiFi, None),
+            ("en5", "Adapter", Ethernet, None),
+            ("ppp0", "Modem", Other, None),
+            ("ppp1", "Second Modem", Other, Some(false)),
+            ("bridge0", "Thunderbolt Bridge", Bridge, Some(false)),
+        ]);
+        assert_eq!(
+            rows,
+            [
+                "Wi-Fi: Unknown state",
+                "Adapter: Unknown state, Ethernet",
+                "Modem: Unknown state",
             ]
         );
     }
