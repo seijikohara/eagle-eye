@@ -3,7 +3,8 @@
 use gpui::{
     Action, AnyWindowHandle, App, ClipboardItem, Context, Div, FocusHandle, FontWeight, Global,
     IntoElement, KeyBinding, Pixels, Render, Role, ScrollHandle, Size, Stateful, Subscription,
-    Task, TitlebarOptions, Window, WindowBounds, WindowOptions, div, point, prelude::*, px, size,
+    Task, TitlebarOptions, Window, WindowBounds, WindowOptions, canvas, div, fill,
+    linear_color_stop, linear_gradient, point, prelude::*, px, size,
 };
 
 use crate::{
@@ -22,15 +23,20 @@ const TITLE: &str = "System Information";
 const KEY_CONTEXT: &str = "SystemInformation";
 
 /// At this size, the window shows every fact about a MacBook with one external
-/// display. With its title bar, it also fits a display of 1440 x 900 points.
-pub const PREFERRED_SIZE: Size<Pixels> = size(px(880.), px(736.));
+/// display and a dock. Further displays and drives can need scrolling. With its
+/// title bar, the window also fits a display of 1440 x 900 points.
+pub const PREFERRED_SIZE: Size<Pixels> = size(px(880.), px(760.));
 const MIN_SIZE: Size<Pixels> = size(px(400.), px(320.));
 /// A narrower window shows the sections in one column.
 const MIN_WIDTH_FOR_COLUMNS: Pixels = px(760.);
 const LABEL_WIDTH: Pixels = px(130.);
+/// The space above and below the content of a section.
+const SECTION_PADDING: Pixels = px(12.);
 /// GPUI aligns the lower edges of two texts. This space below the smaller text
 /// puts both on the same baseline.
 const DETAIL_BASELINE: Pixels = px(0.5);
+/// The height of the area at the lower edge where hidden content fades out.
+const FADE_HEIGHT: Pixels = px(40.);
 /// The distance that an arrow key scrolls.
 const SCROLL_STEP: Pixels = px(40.);
 
@@ -231,7 +237,8 @@ impl Render for InformationWindow {
                         .overflow_y_scroll()
                         .track_scroll(&self.scroll_handle)
                         .child(render_columns(&information.columns, has_columns, theme)),
-                ),
+                )
+                .child(render_fade(self.scroll_handle.clone(), theme)),
             None => content,
         })
     }
@@ -275,11 +282,49 @@ fn render_header(information: &Information, theme: &Theme) -> Div {
         .child(Button::new("copy", "Copy").on_click(actions::dispatch(Copy)))
 }
 
+/// Fades out the lower edge of the window while the facts continue below it.
+fn render_fade(scroll_handle: ScrollHandle, theme: &Theme) -> impl IntoElement {
+    let background = theme.panel;
+    canvas(
+        |_, _, _| (),
+        // The facts have their size only after the layout, so the check cannot
+        // run earlier.
+        move |bounds, (), window, _| {
+            if has_facts_below(&scroll_handle) {
+                let gradient = linear_gradient(
+                    0.,
+                    linear_color_stop(background, 0.),
+                    linear_color_stop(background.opacity(0.), 1.),
+                );
+                window.paint_quad(fill(bounds, gradient));
+            }
+        },
+    )
+    .absolute()
+    .bottom_0()
+    .left_0()
+    .w_full()
+    .h(FADE_HEIGHT)
+}
+
+/// Returns whether the lower edge hides more than the space below the last fact.
+fn has_facts_below(scroll_handle: &ScrollHandle) -> bool {
+    scroll_handle.max_offset().y + scroll_handle.offset().y > SECTION_PADDING
+}
+
 fn render_columns(columns: &[Vec<Section>; 2], has_columns: bool, theme: &Theme) -> Div {
     let [left, right] = columns;
     let column = |sections: &[Section]| {
         div()
-            .flex_1()
+            // A single column must not divide the free space of a high window
+            // between the two lists.
+            .map(|this| {
+                if has_columns {
+                    this.flex_1()
+                } else {
+                    this.flex_none()
+                }
+            })
             .min_w_0()
             .border_color(theme.border)
             .children(sections.iter().enumerate().map(|(index, section)| {
@@ -300,13 +345,14 @@ fn render_columns(columns: &[Vec<Section>; 2], has_columns: bool, theme: &Theme)
 fn render_section(section: &Section, theme: &Theme) -> Stateful<Div> {
     div()
         .id(section.title)
+        .debug_selector(|| section.title.to_owned())
         .role(Role::List)
         .aria_label(section.title)
         .flex()
         .flex_col()
         .gap_1p5()
         .px(PANEL_PADDING)
-        .py_3()
+        .py(SECTION_PADDING)
         .border_color(theme.border)
         .child(div().font_weight(FontWeight::SEMIBOLD).child(section.title))
         .children(
@@ -579,5 +625,33 @@ mod tests {
         let two_columns = hidden_height(MIN_WIDTH_FOR_COLUMNS);
         let one_column = hidden_height(MIN_WIDTH_FOR_COLUMNS - px(1.));
         assert!(one_column > two_columns + PREFERRED_SIZE.height / 2.);
+    }
+
+    #[gpui::test]
+    fn a_single_column_has_no_gap_in_a_high_window(cx: &mut TestAppContext) {
+        let window = open(cx);
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.simulate_resize(size(px(600.), px(2_000.)));
+        cx.run_until_parked();
+        let above = cx.debug_bounds("Displays").unwrap();
+        let below = cx.debug_bounds("macOS").unwrap();
+        assert!(below.top() - above.bottom() <= px(1.));
+    }
+
+    #[gpui::test]
+    fn the_lower_edge_fades_only_above_hidden_facts(cx: &mut TestAppContext) {
+        let window = open(cx);
+        let mut fades = |height, keys| {
+            cx.simulate_window_resize(window.into(), size(MIN_SIZE.width, height));
+            cx.simulate_keystrokes(window.into(), keys);
+            cx.run_until_parked();
+            window
+                .read_with(cx, |this, _| has_facts_below(&this.scroll_handle))
+                .unwrap()
+        };
+        assert!(fades(MIN_SIZE.height, "home"));
+        assert!(!fades(MIN_SIZE.height, "end"));
+        assert!(fades(MIN_SIZE.height, "end up"));
+        assert!(!fades(px(4_000.), "home"));
     }
 }
