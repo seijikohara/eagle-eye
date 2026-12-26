@@ -78,11 +78,9 @@ fn cpu(snapshot: &Snapshot, host: &HostInfo) -> Vec<Fact> {
     });
     let [one, five, fifteen] = snapshot.cpu.load_average;
     clusters
-        .chain([
-            Fact::new("Load average", format!("{one:.2}"))
-                .detail(format!("{five:.2} over 5 min, {fifteen:.2} over 15 min")),
-            Fact::new("Uptime", uptime(host, snapshot.taken_at)),
-        ])
+        .chain([Fact::new("Load average", format!("{one:.2}"))
+            .detail(format!("{five:.2} over 5 min, {fifteen:.2} over 15 min"))])
+        .chain(uptime(host, snapshot.taken_at).map(|uptime| Fact::new("Uptime", uptime)))
         .collect()
 }
 
@@ -90,18 +88,19 @@ fn average_load(cores: &[CpuLoad]) -> f32 {
     cores.iter().map(|core| core.busy()).sum::<f32>() / cores.len().max(1) as f32
 }
 
-fn uptime(host: &HostInfo, now: SystemTime) -> String {
-    format::duration(now.duration_since(host.started_at).unwrap_or_default())
+fn uptime(host: &HostInfo, now: SystemTime) -> Option<String> {
+    let uptime = now.duration_since(host.started_at?).ok()?;
+    Some(format::duration(uptime))
 }
 
 fn memory(snapshot: &Snapshot) -> Vec<Fact> {
     let memory = &snapshot.memory;
-    let pressure = match memory.pressure {
+    let pressure = memory.pressure.map(|pressure| match pressure {
         MemoryPressure::Normal => "Normal",
         MemoryPressure::Warning => "High",
         MemoryPressure::Critical => "Critical",
-    };
-    vec![
+    });
+    let mut facts = vec![
         Fact::new(
             "In use",
             format!(
@@ -111,7 +110,6 @@ fn memory(snapshot: &Snapshot) -> Vec<Fact> {
             ),
         )
         .level(memory.used_fraction()),
-        Fact::new("Pressure", pressure),
         Fact::new("Cached files", format::memory(memory.cached))
             .detail("macOS can free this memory"),
         Fact::new("Swap in use", format::memory(memory.swap_used)).detail(
@@ -121,7 +119,11 @@ fn memory(snapshot: &Snapshot) -> Vec<Fact> {
                 format!("{} allocated", format::memory(memory.swap_total))
             },
         ),
-    ]
+    ];
+    if let Some(pressure) = pressure {
+        facts.insert(1, Fact::new("Pressure", pressure));
+    }
+    facts
 }
 
 fn gpu(snapshot: &Snapshot, host: &HostInfo) -> Vec<Fact> {
@@ -201,19 +203,21 @@ fn disk(snapshot: &Snapshot) -> Vec<Fact> {
 
 fn energy(snapshot: &Snapshot) -> Vec<Fact> {
     let power = &snapshot.power;
-    let thermal = match power.thermal_pressure {
+    let thermal = power.thermal_pressure.map(|pressure| match pressure {
         ThermalPressure::Nominal => "No throttling",
         ThermalPressure::Moderate => "Slightly warm",
         ThermalPressure::Heavy => "Throttled by heat",
         ThermalPressure::Critical => "Strongly throttled by heat",
-    };
+    });
     let mut facts = vec![
         Fact::new("Whole Mac", optional(power.system, format::watts)),
-        Fact::new(
-            "Chip temperature",
-            optional(power.chip_celsius, format::celsius),
-        )
-        .detail(thermal),
+        Fact {
+            detail: thermal.map(str::to_owned),
+            ..Fact::new(
+                "Chip temperature",
+                optional(power.chip_celsius, format::celsius),
+            )
+        },
     ];
     if let Some(battery) = &power.battery {
         let remaining = battery.time_remaining.map(format::duration);
@@ -292,6 +296,28 @@ mod tests {
         snapshot.power.battery = None;
         let facts = facts(Resource::Energy, &snapshot, &fixtures::host());
         assert!(facts.iter().all(|fact| !fact.label.contains("Battery")));
+    }
+
+    #[test]
+    fn omits_states_that_macos_does_not_report() {
+        let mut snapshot = fixtures::snapshot(0);
+        snapshot.memory.pressure = None;
+        snapshot.power.thermal_pressure = None;
+        let mut host = fixtures::host();
+        host.started_at = None;
+        let labels = |resource| {
+            facts(resource, &snapshot, &host)
+                .into_iter()
+                .map(|fact| fact.label)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            labels(Resource::Memory),
+            ["In use", "Cached files", "Swap in use"]
+        );
+        assert!(!labels(Resource::Cpu).contains(&"Uptime".to_owned()));
+        let energy = facts(Resource::Energy, &snapshot, &host);
+        assert_eq!(find(&energy, "Chip temperature").detail, None);
     }
 
     #[test]

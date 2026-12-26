@@ -91,7 +91,7 @@ impl Condition {
                 .map(|severity| (severity, "High CPU load".to_owned())),
             Self::GpuLoad => (snapshot.gpu?.device >= GPU_WARNING)
                 .then(|| (Severity::Warning, "High GPU load".to_owned())),
-            Self::MemoryPressure => match snapshot.memory.pressure {
+            Self::MemoryPressure => match snapshot.memory.pressure? {
                 MemoryPressure::Normal => None,
                 MemoryPressure::Warning => {
                     Some((Severity::Warning, "Memory is running low".to_owned()))
@@ -113,7 +113,7 @@ impl Condition {
                     (severity, format!("{available} left on {}", volume.name))
                 })
             }
-            Self::Heat => match snapshot.power.thermal_pressure {
+            Self::Heat => match snapshot.power.thermal_pressure? {
                 ThermalPressure::Nominal | ThermalPressure::Moderate => None,
                 ThermalPressure::Heavy => {
                     Some((Severity::Warning, "Heat reduces performance".to_owned()))

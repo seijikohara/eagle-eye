@@ -10,10 +10,9 @@ use mach2::{
 use crate::sys::sysctl;
 
 /// How much the kernel struggles to satisfy memory requests.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum MemoryPressure {
     /// Memory is available.
-    #[default]
     Normal,
     /// The kernel compresses or swaps memory to free space.
     Warning,
@@ -41,7 +40,7 @@ pub struct MemorySample {
     /// Swap space that the kernel has allocated.
     pub swap_total: u64,
     /// The kernel's own assessment of memory availability.
-    pub pressure: MemoryPressure,
+    pub pressure: Option<MemoryPressure>,
 }
 
 impl MemorySample {
@@ -80,7 +79,7 @@ impl MemoryCollector {
             total: self.total,
             swap_used: swap.map_or(0, |swap| swap.xsu_used),
             swap_total: swap.map_or(0, |swap| swap.xsu_total),
-            pressure: pressure(sysctl::read(c"kern.memorystatus_vm_pressure_level")),
+            pressure: sysctl::read(c"kern.memorystatus_vm_pressure_level").and_then(pressure),
             ..MemorySample::default()
         };
         if let Some(pages) = read_pages() {
@@ -97,11 +96,12 @@ impl MemoryCollector {
     }
 }
 
-fn pressure(level: Option<i32>) -> MemoryPressure {
+fn pressure(level: i32) -> Option<MemoryPressure> {
     match level {
-        Some(4) => MemoryPressure::Critical,
-        Some(2) => MemoryPressure::Warning,
-        _ => MemoryPressure::Normal,
+        1 => Some(MemoryPressure::Normal),
+        2 => Some(MemoryPressure::Warning),
+        4 => Some(MemoryPressure::Critical),
+        _ => None,
     }
 }
 
@@ -121,8 +121,12 @@ fn read_pages() -> Option<libc::vm_statistics64> {
         mach_port_deallocate(mach_task_self(), host);
         status
     };
+    if status != KERN_SUCCESS {
+        log::warn!("Cannot read the memory statistics: Mach error {status}");
+        return None;
+    }
     // SAFETY: The buffer started zeroed, and every field is an integer.
-    (status == KERN_SUCCESS).then(|| unsafe { pages.assume_init() })
+    Some(unsafe { pages.assume_init() })
 }
 
 #[cfg(test)]
@@ -140,9 +144,9 @@ mod tests {
 
     #[test]
     fn maps_kernel_pressure_levels() {
-        assert_eq!(pressure(Some(1)), MemoryPressure::Normal);
-        assert_eq!(pressure(Some(2)), MemoryPressure::Warning);
-        assert_eq!(pressure(Some(4)), MemoryPressure::Critical);
-        assert_eq!(pressure(None), MemoryPressure::Normal);
+        assert_eq!(pressure(1), Some(MemoryPressure::Normal));
+        assert_eq!(pressure(2), Some(MemoryPressure::Warning));
+        assert_eq!(pressure(4), Some(MemoryPressure::Critical));
+        assert_eq!(pressure(0), None);
     }
 }

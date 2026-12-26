@@ -96,8 +96,12 @@ impl CpuCollector {
     pub(crate) fn sample(&mut self) -> CpuSample {
         let current = read_ticks();
         if current.len() != self.previous.len() {
-            // The kernel did not answer. Keep the previous reading so that the
-            // next sample covers the gap.
+            // The kernel did not answer now, or it did not answer at the start.
+            // In the first case, the previous reading stays so that the next
+            // sample covers the gap.
+            if !current.is_empty() {
+                self.previous = current;
+            }
             return CpuSample {
                 cores: vec![CpuLoad::default(); self.order.len()],
                 load_average: load_average(),
@@ -155,6 +159,7 @@ fn read_ticks() -> Vec<Ticks> {
         status
     };
     if status != KERN_SUCCESS || info.is_null() {
+        log::warn!("Cannot read the processor load: Mach error {status}");
         return Vec::new();
     }
 
@@ -357,5 +362,14 @@ mod tests {
         assert_eq!(sample.cores.len(), expected);
         assert_eq!(clusters.last().unwrap().cores.end, expected);
         assert!((0.0..=1.0001).contains(&sample.total.busy()));
+    }
+
+    #[test]
+    fn recovers_from_a_missing_first_reading() {
+        let (mut collector, _) = CpuCollector::new();
+        let cores = collector.previous.len();
+        collector.previous.clear();
+        assert_eq!(collector.sample().cores.len(), cores);
+        assert_eq!(collector.previous.len(), cores);
     }
 }

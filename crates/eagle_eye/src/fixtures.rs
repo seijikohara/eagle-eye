@@ -106,7 +106,7 @@ pub fn host() -> HostInfo {
             },
         ],
         gpu_cores: Some(16),
-        started_at: UNIX_EPOCH + START - Duration::from_secs(293_000),
+        started_at: Some(UNIX_EPOCH + START - Duration::from_secs(293_000)),
     }
 }
 
@@ -139,7 +139,7 @@ pub fn snapshot(seconds: u64) -> Snapshot {
             cached: 7 * GIB + 200 * MIB,
             swap_used: 740 * MIB,
             swap_total: 2 * GIB,
-            pressure: MemoryPressure::Normal,
+            pressure: Some(MemoryPressure::Normal),
         },
         gpu: Some(GpuSample {
             device: gpu,
@@ -178,7 +178,7 @@ pub fn snapshot(seconds: u64) -> Snapshot {
             memory: Some(0.8 + 2.0 * load),
             system: Some(9.5 + 27.0 * load + 11.0 * gpu),
             chip_celsius: Some(46.0 + 30.0 * load),
-            thermal_pressure: ThermalPressure::Nominal,
+            thermal_pressure: Some(ThermalPressure::Nominal),
             battery: Some(Battery {
                 charge: 0.77,
                 is_charging: false,
