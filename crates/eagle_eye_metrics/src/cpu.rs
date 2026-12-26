@@ -111,7 +111,12 @@ impl CpuCollector {
     }
 
     pub(crate) fn sample(&mut self) -> CpuSample {
-        let current = read_ticks();
+        self.measure(read_ticks())
+    }
+
+    /// Returns the load since the previous reading. `current` is empty if the
+    /// kernel did not answer.
+    fn measure(&mut self, current: Vec<Ticks>) -> CpuSample {
         if current.len() != self.previous.len() {
             // The kernel did not answer now, or it did not answer at the start.
             // In the first case, the previous reading stays so that the next
@@ -432,6 +437,40 @@ mod tests {
         // One cache of a chip with disabled cores serves fewer cores.
         assert_eq!(cache_count(7, 4), Some(2));
         assert_eq!(cache_count(4, 0), None);
+    }
+
+    fn ticks(user: u32, idle: u32) -> Ticks {
+        Ticks {
+            user,
+            idle,
+            ..Ticks::default()
+        }
+    }
+
+    fn busy_shares(sample: &CpuSample) -> Vec<f32> {
+        sample.cores.iter().map(|core| core.busy()).collect()
+    }
+
+    #[test]
+    fn a_sample_has_the_cores_in_display_order() {
+        let mut collector = CpuCollector {
+            order: vec![2, 0, 1],
+            previous: vec![Ticks::default(); 3],
+        };
+        let sample = collector.measure(vec![ticks(0, 100), ticks(25, 75), ticks(50, 50)]);
+        assert_eq!(busy_shares(&sample), [0.5, 0.0, 0.25]);
+        assert_eq!(sample.total.busy(), 0.25);
+    }
+
+    #[test]
+    fn the_next_sample_covers_a_missing_reading() {
+        let mut collector = CpuCollector {
+            order: vec![0],
+            previous: vec![ticks(1_000, 1_000)],
+        };
+        assert_eq!(busy_shares(&collector.measure(Vec::new())), [0.0]);
+        let sample = collector.measure(vec![ticks(1_020, 1_180)]);
+        assert_eq!(busy_shares(&sample), [0.1]);
     }
 
     #[test]

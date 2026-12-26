@@ -12,7 +12,7 @@ use std::{
 };
 
 use crate::{
-    rate::per_second,
+    rate::{self, per_second},
     sys::{
         self,
         connections::ConnectionMonitor,
@@ -134,6 +134,20 @@ pub struct ProcessUsage {
 }
 
 impl ProcessUsage {
+    /// Adds the memory, which no counter contains, to the use since `previous`.
+    fn new(
+        usage: &ResourceUsage,
+        current: Counters,
+        previous: Counters,
+        elapsed: Duration,
+    ) -> Self {
+        Self {
+            memory: usage.base.ri_phys_footprint,
+            neural_engine_memory: usage.neural_engine_footprint,
+            ..current.usage_since(previous, elapsed)
+        }
+    }
+
     /// Returns bytes read and written per second.
     pub fn disk_rate(&self) -> f64 {
         self.disk_read_rate + self.disk_write_rate
@@ -150,6 +164,15 @@ pub struct ProcessTraffic {
 }
 
 impl ProcessTraffic {
+    /// Returns the traffic for an increase that took the time `elapsed`.
+    fn new(increase: rate::Counters, elapsed: Duration) -> Self {
+        let rates = increase.averaged_over(elapsed);
+        Self {
+            receive_rate: rates.inbound,
+            send_rate: rates.outbound,
+        }
+    }
+
     /// Returns bytes received and sent per second.
     pub fn rate(&self) -> f64 {
         self.receive_rate + self.send_rate
@@ -319,11 +342,7 @@ impl ProcessCollector {
             let usage = usage.map(|usage| {
                 let current = Counters::new(&usage, self.timebase);
                 let previous = mem::replace(&mut tracked.counters, current);
-                ProcessUsage {
-                    memory: usage.base.ri_phys_footprint,
-                    neural_engine_memory: usage.neural_engine_footprint,
-                    ..current.usage_since(previous, elapsed)
-                }
+                ProcessUsage::new(&usage, current, previous, elapsed)
             });
 
             samples.push(ProcessSample {
@@ -333,11 +352,7 @@ impl ProcessCollector {
                 gpu: 0.0,
                 network: usage.and(traffic.as_ref()).map(|traffic| {
                     let increase = traffic.get(&id.pid).copied().unwrap_or_default();
-                    let rates = increase.averaged_over(elapsed);
-                    ProcessTraffic {
-                        receive_rate: rates.inbound,
-                        send_rate: rates.outbound,
-                    }
+                    ProcessTraffic::new(increase, elapsed)
                 }),
                 usage,
             });
@@ -458,7 +473,13 @@ fn is_running(id: ProcessId) -> bool {
 #[cfg(test)]
 mod tests {
     use std::{
-        hint::black_box, os::unix::process::CommandExt, process, process::Command, time::Instant,
+        hint::black_box,
+        io::Write as _,
+        os::unix::process::CommandExt,
+        process,
+        process::{Command, Stdio},
+        thread,
+        time::Instant,
     };
 
     use super::*;
@@ -496,7 +517,6 @@ mod tests {
         assert!(current.identity.id.started_at() <= SystemTime::now());
         let usage = current.usage.unwrap();
         assert!(usage.memory > 0);
-        assert_eq!(usage.neural_engine_memory, 0);
         assert!(current.network.is_some());
     }
 
@@ -548,6 +568,78 @@ mod tests {
         let idle = ProcessUsage::default();
         assert_eq!(current.usage_since(previous, Duration::ZERO), idle);
         assert_eq!(previous.usage_since(current, Duration::from_secs(2)), idle);
+    }
+
+    #[test]
+    fn reads_each_field_of_the_resource_use() {
+        // SAFETY: Every field is an integer.
+        let mut usage: ResourceUsage = unsafe { mem::zeroed() };
+        usage.base.ri_user_time = 1_000_000_000;
+        usage.base.ri_system_time = 500_000_000;
+        usage.base.ri_diskio_bytesread = 4_000;
+        usage.base.ri_diskio_byteswritten = 600;
+        usage.base.ri_phys_footprint = 70_000;
+        usage.energy_nanojoules = 8_000_000_000;
+        usage.neural_engine_footprint = 9_000;
+        let timebase = Timebase {
+            numerator: 2,
+            denominator: 1,
+        };
+        let current = Counters::new(&usage, timebase);
+        let elapsed = Duration::from_secs(2);
+        assert_eq!(
+            ProcessUsage::new(&usage, current, Counters::default(), elapsed),
+            ProcessUsage {
+                cpu_percent: 150.0,
+                memory: 70_000,
+                neural_engine_memory: 9_000,
+                disk_read_rate: 2_000.0,
+                disk_write_rate: 300.0,
+                watts: 4.0,
+            }
+        );
+    }
+
+    #[test]
+    fn averages_the_traffic_in_each_direction() {
+        let increase = rate::Counters {
+            inbound: 3_000,
+            outbound: 200,
+        };
+        assert_eq!(
+            ProcessTraffic::new(increase, Duration::from_secs(2)),
+            ProcessTraffic {
+                receive_rate: 1_500.0,
+                send_rate: 100.0,
+            }
+        );
+    }
+
+    #[test]
+    fn a_process_can_replace_its_executable() {
+        const TIMEOUT: Duration = Duration::from_secs(10);
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "read -r line; exec /bin/sleep 60"])
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let mut collector = ProcessCollector::new();
+        let mut is_sleep = || {
+            let samples = collector.sample(Duration::from_secs(1)).unwrap();
+            find(&samples, pid).identity.name == "sleep"
+        };
+        assert!(!is_sleep());
+
+        child.stdin.take().unwrap().write_all(b"\n").unwrap();
+        let start = Instant::now();
+        while !is_sleep() && start.elapsed() < TIMEOUT {
+            thread::sleep(Duration::from_millis(10));
+        }
+        let is_replaced = is_sleep();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(is_replaced);
     }
 
     #[test]

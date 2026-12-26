@@ -144,6 +144,18 @@ struct Collected {
     traffic: HashMap<i32, Counters>,
 }
 
+impl ConnectionState {
+    /// Returns the state of a connection without a report. A new connection
+    /// starts at zero. For a connection that is older than the monitor, the
+    /// first counters are the baseline.
+    fn unreported(is_new: bool) -> Self {
+        Self {
+            previous: Cell::new(is_new.then(Counters::default)),
+            is_external: Cell::new(None),
+        }
+    }
+}
+
 impl Shared {
     fn collected(&self) -> MutexGuard<'_, Collected> {
         self.collected
@@ -239,13 +251,7 @@ impl ConnectionMonitor {
             let shared = Arc::clone(&shared);
             RcBlock::new(move |connection: Connection, _: *mut c_void| {
                 let shared = Arc::clone(&shared);
-                // A new connection starts at zero. For an older connection, the
-                // first counters are the baseline.
-                let has_baseline = shared.collected().has_baseline;
-                let state = ConnectionState {
-                    previous: Cell::new(has_baseline.then(Counters::default)),
-                    is_external: Cell::new(None),
-                };
+                let state = ConnectionState::unreported(shared.collected().has_baseline);
                 let record = RcBlock::new(move |values: NonNull<CFDictionary>| {
                     // SAFETY: The dictionary is valid during the call.
                     shared.record(unsafe { values.as_ref() }, &state);
@@ -354,19 +360,16 @@ mod tests {
             .unwrap_or_default()
     }
 
-    /// Reports `reports` for one new connection and returns the traffic. The
+    /// Reports `reports` for one connection and returns the traffic. The
     /// interface with the index 1 is loopback.
-    fn record(reports: &[&[(&'static str, i64)]]) -> HashMap<i32, Counters> {
+    fn record(is_new: bool, reports: &[&[(&'static str, i64)]]) -> HashMap<i32, Counters> {
         let shared = Shared {
             keys: Keys::new(),
             includes_loopback: false,
             loopback_index: 1,
             collected: Mutex::default(),
         };
-        let connection = ConnectionState {
-            previous: Cell::new(Some(Counters::default())),
-            is_external: Cell::new(None),
-        };
+        let connection = ConnectionState::unreported(is_new);
         for values in reports {
             let values: Vec<_> = values
                 .iter()
@@ -392,12 +395,14 @@ mod tests {
                 ("txBytes", sent),
             ]
         };
-        let traffic = record(&[&report(300, 20), &report(300, 20), &report(310, 20)]);
-        let expected = Counters {
-            inbound: 310,
-            outbound: 20,
+        let traffic = |is_new| {
+            let reports = [report(300, 20), report(300, 20), report(310, 25)];
+            record(is_new, &reports.each_ref().map(|report| &report[..]))
         };
-        assert_eq!(traffic, HashMap::from([(7, expected)]));
+        let expected = |inbound, outbound| HashMap::from([(7, Counters { inbound, outbound })]);
+        assert_eq!(traffic(true), expected(310, 25));
+        // The older bytes of a connection do not belong to the first sample.
+        assert_eq!(traffic(false), expected(10, 5));
     }
 
     #[test]
@@ -416,8 +421,11 @@ mod tests {
             inbound: 300,
             outbound: 20,
         };
-        assert_eq!(record(&[&first(5), &last]), HashMap::from([(7, expected)]));
-        assert_eq!(record(&[&first(1), &last]), HashMap::new());
+        assert_eq!(
+            record(true, &[&first(5), &last]),
+            HashMap::from([(7, expected)])
+        );
+        assert_eq!(record(true, &[&first(1), &last]), HashMap::new());
     }
 
     #[test]

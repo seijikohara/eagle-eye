@@ -119,6 +119,24 @@ pub(crate) struct ChipPower {
     pub(crate) memory: f32,
 }
 
+impl ChipPower {
+    /// Adds the energy that a channel counted during `seconds`. Ignores channels
+    /// with an unknown name or unit.
+    fn add(&mut self, name: &str, unit: &str, value: i64, seconds: f64) {
+        let Some(joules_per_unit) = joules_per_unit(unit.trim()) else {
+            return;
+        };
+        let watts = (value as f64 * joules_per_unit / seconds) as f32;
+        match Component::from_channel(name) {
+            Some(Component::Cpu) => self.cpu += watts,
+            Some(Component::Gpu) => self.gpu += watts,
+            Some(Component::NeuralEngine) => self.neural_engine += watts,
+            Some(Component::Memory) => self.memory += watts,
+            None => {}
+        }
+    }
+}
+
 pub(crate) struct EnergyReport {
     functions: Functions,
     subscription: CFRetained<CFType>,
@@ -198,17 +216,7 @@ impl EnergyReport {
                     (self.functions.channel_value)(&channel, ptr::null_mut()),
                 )
             };
-            let Some(joules_per_unit) = joules_per_unit(unit.trim()) else {
-                continue;
-            };
-            let watts = (value as f64 * joules_per_unit / seconds) as f32;
-            match Component::from_channel(&name) {
-                Some(Component::Cpu) => power.cpu += watts,
-                Some(Component::Gpu) => power.gpu += watts,
-                Some(Component::NeuralEngine) => power.neural_engine += watts,
-                Some(Component::Memory) => power.memory += watts,
-                None => {}
-            }
+            power.add(&name, &unit, value, seconds);
         }
         Some(power)
     }
@@ -281,6 +289,30 @@ mod tests {
         );
         assert_eq!(Component::from_channel("DRAM"), Some(Component::Memory));
         assert_eq!(Component::from_channel("PACC0_CPU3"), None);
+    }
+
+    #[test]
+    fn converts_the_energy_of_each_channel_into_power() {
+        let mut power = ChipPower::default();
+        for (name, unit, value) in [
+            ("DIE_0_CPU Energy", "mJ", 5_000),
+            ("DIE_1_CPU Energy", "mJ", 1_000),
+            ("GPU Energy", "nJ", 4_000_000_000),
+            // The library can add spaces to a unit.
+            ("ANE0", "uJ ", 500_000),
+            ("DRAM", "mJ", 250),
+            ("PACC0_CPU3", "mJ", 9_000),
+            ("CPU Energy", "events", 9_000),
+        ] {
+            power.add(name, unit, value, 2.0);
+        }
+        let expected = ChipPower {
+            cpu: 3.0,
+            gpu: 2.0,
+            neural_engine: 0.25,
+            memory: 0.125,
+        };
+        assert_eq!(power, expected);
     }
 
     #[test]
