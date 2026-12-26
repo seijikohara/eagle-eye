@@ -12,7 +12,8 @@ use crate::{
 /// The hardware and the system software of the Mac at one moment.
 ///
 /// The configuration contains no serial numbers, network addresses, or account
-/// names.
+/// names. The user can choose the names of volumes and of some network
+/// interfaces, so these names can contain any text.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SystemConfiguration {
     /// Facts that do not change while the Mac runs.
@@ -41,6 +42,9 @@ pub struct SystemConfiguration {
 
 impl SystemConfiguration {
     /// Reads the configuration.
+    ///
+    /// The call takes a few milliseconds, and the first call takes longer. Call
+    /// it on a background thread if the current thread draws a user interface.
     pub fn read() -> Self {
         let (_, clusters) = CpuCollector::new();
         Self {
