@@ -79,27 +79,26 @@ impl Series {
         Self::PowerNeuralEngine,
     ];
 
-    /// Reads the plotted value. An unavailable reading plots as zero.
-    pub fn value(self, snapshot: &Snapshot) -> f32 {
+    /// Reads the plotted value. `None` if the sample has no reading.
+    pub fn value(self, snapshot: &Snapshot) -> Option<f32> {
         let memory = &snapshot.memory;
         let memory_share = |bytes: u64| bytes as f32 / memory.total.max(1) as f32;
-        let gpu = snapshot.gpu.unwrap_or_default();
         let power = &snapshot.power;
-        match self {
+        Some(match self {
             Self::CpuUser => snapshot.cpu.total.user,
             Self::CpuSystem => snapshot.cpu.total.system,
             Self::MemoryApp => memory_share(memory.app),
             Self::MemoryWired => memory_share(memory.wired),
             Self::MemoryCompressed => memory_share(memory.compressed),
-            Self::Gpu => gpu.device,
+            Self::Gpu => snapshot.gpu?.device,
             Self::NetworkReceive => snapshot.network.receive_rate as f32,
             Self::NetworkSend => snapshot.network.send_rate as f32,
             Self::DiskRead => snapshot.disk.read_rate as f32,
             Self::DiskWrite => snapshot.disk.write_rate as f32,
-            Self::PowerCpu => power.cpu.unwrap_or(0.0),
-            Self::PowerGpu => power.gpu.unwrap_or(0.0),
-            Self::PowerNeuralEngine => power.neural_engine.unwrap_or(0.0),
-        }
+            Self::PowerCpu => power.cpu?,
+            Self::PowerGpu => power.gpu?,
+            Self::PowerNeuralEngine => power.neural_engine?,
+        })
     }
 }
 
@@ -141,7 +140,7 @@ impl TimeWindow {
 
 /// One horizontal position in a chart and the value of each series.
 ///
-/// Values without a series are zero.
+/// Values without a series are zero. A sample without a reading has no point.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ChartPoint {
     pub time: Millis,
@@ -164,8 +163,8 @@ pub type Segment = Vec<ChartPoint>;
 #[derive(Debug, Default)]
 pub struct History {
     times: VecDeque<Millis>,
-    columns: [VecDeque<f32>; Series::COUNT],
-    cores: Vec<VecDeque<f32>>,
+    columns: [VecDeque<Option<f32>>; Series::COUNT],
+    cores: Vec<VecDeque<Option<f32>>>,
     snapshots: VecDeque<Arc<Snapshot>>,
 }
 
@@ -197,8 +196,7 @@ impl History {
                 .resize_with(snapshot.cpu.cores.len(), VecDeque::new);
         }
         for (core, column) in self.cores.iter_mut().enumerate() {
-            let load = snapshot.cpu.cores.get(core).copied().unwrap_or_default();
-            column.push_back(load.busy());
+            column.push_back(snapshot.cpu.cores.get(core).map(|load| load.busy()));
         }
         self.snapshots.push_back(snapshot);
     }
@@ -258,6 +256,8 @@ impl History {
     /// If several samples share a `bucket`, the sample with the largest total
     /// represents them. Short peaks stay visible in long windows. The point is
     /// at the time of the latest of these samples.
+    ///
+    /// The line breaks at a sample that lacks the reading of a series.
     pub fn points(
         &self,
         series: impl IntoIterator<Item = Series>,
@@ -280,7 +280,7 @@ impl History {
 
     fn segments(
         &self,
-        columns: [Option<&VecDeque<f32>>; MAX_SERIES],
+        columns: [Option<&VecDeque<Option<f32>>>; MAX_SERIES],
         window: TimeWindow,
         bucket: Millis,
     ) -> Vec<Segment> {
@@ -304,9 +304,16 @@ impl History {
         let mut segments = Vec::new();
         let mut segment = Segment::new();
         for index in first..last {
+            let values = columns.map(|column| column.map_or(Some(0.0), |column| column[index]));
+            let [Some(a), Some(b), Some(c)] = values else {
+                if !segment.is_empty() {
+                    segments.push(std::mem::take(&mut segment));
+                }
+                continue;
+            };
             let point = ChartPoint {
                 time: self.times[index],
-                values: columns.map(|column| column.map_or(0.0, |column| column[index])),
+                values: [a, b, c],
             };
             match segment.last_mut() {
                 Some(last) if point.time - last.time > LONGEST_GAP => {
@@ -322,7 +329,9 @@ impl History {
                 _ => segment.push(point),
             }
         }
-        segments.push(segment);
+        if !segment.is_empty() {
+            segments.push(segment);
+        }
         segments
     }
 }
@@ -492,6 +501,40 @@ mod tests {
         let segments = history.points([Series::CpuUser], window, window.bucket(450));
         assert_eq!(segments.len(), 2);
         assert_eq!(segments[1][0].time, 60_000);
+    }
+
+    #[test]
+    fn breaks_the_line_at_a_missing_reading() {
+        let mut history = History::default();
+        for second in 0..6 {
+            let mut snapshot = fixtures::snapshot(second);
+            if second == 3 {
+                snapshot.gpu = None;
+                snapshot.power.neural_engine = None;
+            }
+            history.push(Arc::new(snapshot));
+        }
+        let end = history.latest_time().unwrap();
+        let window = TimeWindow::ending_at(end, Duration::from_secs(60));
+        let lengths = |resource: Resource| -> Vec<usize> {
+            let series = resource.parts().iter().map(|part| part.series);
+            let segments = history.points(series, window, 1);
+            segments.iter().map(Vec::len).collect()
+        };
+        assert_eq!(lengths(Resource::Gpu), [3, 2]);
+        assert_eq!(lengths(Resource::Energy), [3, 2]);
+        assert_eq!(lengths(Resource::Cpu), [6]);
+    }
+
+    #[test]
+    fn a_resource_without_readings_has_no_line() {
+        let mut snapshot = fixtures::snapshot(0);
+        snapshot.gpu = None;
+        let time = millis(snapshot.taken_at);
+        let mut history = History::default();
+        history.push(Arc::new(snapshot));
+        let window = TimeWindow::ending_at(time, Duration::from_secs(60));
+        assert!(history.points([Series::Gpu], window, 1).is_empty());
     }
 
     #[test]
