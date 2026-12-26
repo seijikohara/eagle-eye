@@ -18,7 +18,7 @@ use crate::{
 };
 
 const ICON_SIZE: Pixels = px(32.);
-const LABEL_WIDTH: Pixels = px(84.);
+const LABEL_WIDTH: Pixels = px(88.);
 
 /// Announces that the user closed the details.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -138,6 +138,11 @@ impl Inspector {
         if let Some(usage) = process.usage {
             facts.push(("Disk read", format::rate(usage.disk_read_rate)));
             facts.push(("Disk written", format::rate(usage.disk_write_rate)));
+            // Few processes use the Neural Engine.
+            if usage.neural_engine_memory > 0 {
+                let memory = format::memory(usage.neural_engine_memory);
+                facts.push(("Neural Engine memory", memory));
+            }
         }
         facts
     }
@@ -278,8 +283,30 @@ impl Render for Inspector {
 
 #[cfg(test)]
 mod tests {
+    use gpui::TestAppContext;
+
     use super::*;
     use crate::fixtures;
+
+    #[gpui::test]
+    fn only_a_process_that_uses_the_neural_engine_has_its_memory(cx: &mut TestAppContext) {
+        let icons = cx.new(|_| AppIcons::default());
+        let inspector = cx.new(|cx| Inspector::new(icons, cx));
+        let memory = |name: &str| {
+            let processes = fixtures::snapshot(0).processes;
+            let process = processes
+                .iter()
+                .find(|process| process.identity.name == name)
+                .unwrap();
+            let facts = inspector.read_with(cx, |inspector, _| inspector.facts(process));
+            facts
+                .into_iter()
+                .find(|(label, _)| *label == "Neural Engine memory")
+                .map(|(_, value)| value)
+        };
+        assert_eq!(memory("photoanalysisd").as_deref(), Some("148 MB"));
+        assert_eq!(memory("Photos"), None);
+    }
 
     #[test]
     fn the_parent_has_a_name_only_if_the_sample_contains_it() {

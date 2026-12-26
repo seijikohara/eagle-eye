@@ -65,6 +65,9 @@ const PROCESSES: &[ProcessTemplate] = &[
     ("AirPlayUIAgent", 426, 1, 0.0, 28, 0.0, 0.0),
 ];
 
+/// The process that uses the Neural Engine, and its memory there in MiB.
+const NEURAL_ENGINE_USER: (&str, u64) = ("photoanalysisd", 148);
+
 /// System processes, whose resource use macOS hides from other users.
 const SYSTEM_PROCESSES: &[(&str, i32, f32)] = &[
     ("launchd", 1, 0.0),
@@ -294,7 +297,11 @@ fn processes(load: f32, gpu: f32, receive: f64, send: f64, seconds: u64) -> Vec<
                 usage: Some(ProcessUsage {
                     cpu_percent: cpu * variation,
                     memory: memory * MIB,
-                    neural_engine_memory: 0,
+                    neural_engine_memory: if name == NEURAL_ENGINE_USER.0 {
+                        NEURAL_ENGINE_USER.1 * MIB
+                    } else {
+                        0
+                    },
                     disk_read_rate: f64::from(cpu * variation) * 21_000.0,
                     disk_write_rate: f64::from(cpu * variation) * 34_000.0,
                     watts: watts * variation,
