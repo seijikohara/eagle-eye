@@ -13,6 +13,9 @@ use objc2_io_kit::{
     kIORegistryIterateRecursively,
 };
 
+/// The plane that shows which driver serves which device.
+pub(crate) const SERVICE_PLANE: &CStr = c"IOService";
+
 /// A registry dictionary with string keys.
 pub(crate) type Properties = CFDictionary<CFString, CFType>;
 
@@ -108,7 +111,7 @@ impl Entry {
     /// Returns a dictionary of this entry or of its closest ancestor.
     pub(crate) fn inherited_dictionary(&self, key: &'static str) -> Option<CFRetained<Properties>> {
         let mut plane = [0; 128];
-        copy_name(c"IOService", &mut plane)?;
+        copy_name(SERVICE_PLANE, &mut plane)?;
         let key = CFString::from_static_str(key);
         // SAFETY: `plane` is a NUL-terminated `io_name_t`. A missing allocator
         // selects the default allocator.

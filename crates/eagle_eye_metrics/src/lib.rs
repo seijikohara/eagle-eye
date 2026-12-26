@@ -40,7 +40,7 @@ mod sys;
 
 pub use configuration::SystemConfiguration;
 pub use cpu::{CoreCluster, CoreGroup, CpuLoad, CpuSample};
-pub use disk::{DiskSample, Volume};
+pub use disk::{DiskSample, Drive, Volume};
 pub use gpu::GpuSample;
 pub use host::HostInfo;
 pub use memory::{MemoryPressure, MemorySample};

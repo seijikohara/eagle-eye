@@ -1,16 +1,18 @@
 //! Storage throughput and volume capacity.
 
-use std::{ffi::CStr, fs, path::Path, sync::Arc, time::Duration};
+use std::{borrow::Cow, ffi::CStr, fs, path::Path, sync::Arc, time::Duration};
 
 use crate::{
     rate::Counters,
     sys::{
-        registry::{self, Entry, KnownEntries},
+        registry::{self, Entry, KnownEntries, SERVICE_PLANE},
         sysctl,
     },
 };
 
 const DRIVER_CLASS: &CStr = c"IOBlockStorageDriver";
+const DEVICE_KEY: &str = "Device Characteristics";
+const PROTOCOL_KEY: &str = "Protocol Characteristics";
 const FALLBACK_SYSTEM_VOLUME_NAME: &str = "Macintosh HD";
 
 /// Storage activity since the previous sample.
@@ -39,6 +41,9 @@ pub struct Volume {
     pub name: Arc<str>,
     /// The folder where the volume is mounted.
     pub mount_point: Arc<str>,
+    /// The name that Disk Utility shows for the file system, such as "APFS".
+    /// For a less common file system, the name that the kernel uses.
+    pub file_system: Cow<'static, str>,
     /// Capacity in bytes.
     pub total: u64,
     /// Bytes available to the current user.
@@ -57,6 +62,46 @@ impl Volume {
             return 0.0;
         }
         self.total.saturating_sub(self.available) as f32 / self.total as f32
+    }
+}
+
+/// A physical storage drive.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Drive {
+    /// The product name, such as "APPLE SSD AP0512Z".
+    pub name: Option<String>,
+    /// What stores the data, such as "Solid State".
+    pub medium: Option<String>,
+    /// How the drive is connected, such as "Apple Fabric" or "USB".
+    pub connection: Option<String>,
+    /// Whether the drive is inside the Mac.
+    pub is_internal: Option<bool>,
+    /// Whether the medium can leave the drive, as a memory card can.
+    pub is_removable: Option<bool>,
+    /// Capacity in bytes. `None` if the drive contains no medium.
+    pub capacity: Option<u64>,
+}
+
+impl Drive {
+    /// The dictionaries also hold the serial number of the drive. Never read
+    /// all of their values.
+    fn read(driver: &Entry) -> Self {
+        let device = driver.inherited_dictionary(DEVICE_KEY);
+        let protocol = driver.inherited_dictionary(PROTOCOL_KEY);
+        let device = |key| non_empty(registry::string(device.as_deref()?, key)?);
+        let protocol = |key| non_empty(registry::string(protocol.as_deref()?, key)?);
+        let medium = driver.children(SERVICE_PLANE).next();
+        Self {
+            name: device("Product Name"),
+            medium: device("Medium Type"),
+            connection: protocol("Physical Interconnect"),
+            is_internal: protocol("Physical Interconnect Location")
+                .and_then(|location| is_internal(&location)),
+            is_removable: medium
+                .as_ref()
+                .and_then(|medium| medium.boolean("Removable")),
+            capacity: medium.as_ref().and_then(|medium| medium.integer("Size")),
+        }
     }
 }
 
@@ -131,9 +176,47 @@ fn read_counters(drivers: &mut KnownEntries<bool>) -> DriverCounters {
 /// Returns whether a driver serves a disk image.
 fn is_disk_image(driver: &Entry) -> bool {
     driver
-        .inherited_dictionary("Protocol Characteristics")
+        .inherited_dictionary(PROTOCOL_KEY)
         .and_then(|protocol| registry::string(&protocol, "Physical Interconnect"))
         .is_some_and(|interconnect| interconnect == "Virtual Interface")
+}
+
+/// Returns the physical drives. A disk image is a file on one of them.
+pub(crate) fn drives() -> Vec<Drive> {
+    Entry::matching(DRIVER_CLASS)
+        .filter(|driver| !is_disk_image(driver))
+        .map(|driver| Drive::read(&driver))
+        .collect()
+}
+
+/// The firmware of a drive can return an empty name.
+fn non_empty(text: String) -> Option<String> {
+    (!text.is_empty()).then_some(text)
+}
+
+/// Returns `None` for a connector that is neither inside nor outside only.
+fn is_internal(location: &str) -> Option<bool> {
+    match location {
+        "Internal" => Some(true),
+        "External" => Some(false),
+        _ => None,
+    }
+}
+
+/// Returns the volumes that Finder shows.
+pub(crate) fn volumes() -> Vec<Volume> {
+    VolumeReader::new().read()
+}
+
+/// Returns the name that Disk Utility shows for a file system of the kernel.
+fn file_system_name(kernel_name: &[u8]) -> Cow<'static, str> {
+    match kernel_name {
+        b"apfs" => "APFS".into(),
+        b"hfs" => "Mac OS Extended".into(),
+        b"exfat" => "ExFAT".into(),
+        b"msdos" => "MS-DOS (FAT)".into(),
+        _ => String::from_utf8_lossy(kernel_name).into_owned().into(),
+    }
 }
 
 /// Finds the name of the startup volume.
@@ -189,6 +272,7 @@ impl VolumeReader {
                         && &*mount_point != "/",
                     name,
                     mount_point,
+                    file_system: file_system_name(sysctl::text(&file_system.f_fstypename)),
                     total: file_system.f_blocks * block_size,
                     available: file_system.f_bavail * block_size,
                 }
@@ -253,6 +337,7 @@ mod tests {
         assert!(!startup.name.is_empty());
         assert!(startup.available < startup.total);
         assert!(!startup.is_read_only);
+        assert_eq!(startup.file_system, "APFS");
         assert!(sample.read_total > 0);
     }
 
@@ -261,5 +346,19 @@ mod tests {
         assert!(is_visible(libc::MNT_LOCAL as u32));
         assert!(!is_visible((libc::MNT_LOCAL | libc::MNT_DONTBROWSE) as u32));
         assert!(!is_visible(0));
+    }
+
+    #[test]
+    fn names_a_file_system_as_disk_utility_does() {
+        assert_eq!(file_system_name(b"hfs"), "Mac OS Extended");
+        assert_eq!(file_system_name(b"msdos"), "MS-DOS (FAT)");
+        assert_eq!(file_system_name(b"udf"), "udf");
+    }
+
+    #[test]
+    fn locates_only_a_drive_with_a_clear_position() {
+        assert_eq!(is_internal("Internal"), Some(true));
+        assert_eq!(is_internal("External"), Some(false));
+        assert_eq!(is_internal("Internal/External"), None);
     }
 }

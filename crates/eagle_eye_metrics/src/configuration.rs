@@ -2,6 +2,7 @@
 
 use crate::{
     cpu::{self, CoreGroup, CpuCollector},
+    disk::{self, Drive, Volume},
     host::{self, HostInfo},
     memory,
 };
@@ -22,6 +23,10 @@ pub struct SystemConfiguration {
     pub core_groups: Vec<CoreGroup>,
     /// Number of Neural Engine cores.
     pub neural_engine_cores: Option<u32>,
+    /// Physical drives. The list contains no disk images.
+    pub drives: Vec<Drive>,
+    /// Volumes that Finder shows.
+    pub volumes: Vec<Volume>,
     /// The version of the kernel, such as `25.6.0`.
     pub kernel_version: Option<String>,
     /// Size of a memory page, in bytes.
@@ -38,6 +43,8 @@ impl SystemConfiguration {
             memory_type: memory::memory_type(),
             core_groups: cpu::core_groups(),
             neural_engine_cores: host::neural_engine_cores(),
+            drives: disk::drives(),
+            volumes: disk::volumes(),
             kernel_version: host::kernel_version(),
             page_size: memory::page_size(),
         }
@@ -80,6 +87,16 @@ mod tests {
                     .is_none_or(|count| (1..=group.cores).contains(&count))
             );
         }
+        assert!(
+            configuration
+                .volumes
+                .iter()
+                .any(|volume| &*volume.mount_point == "/")
+        );
+        assert!(configuration.drives.iter().all(|drive| {
+            drive.capacity.is_none_or(|capacity| capacity > 0)
+                && drive.name.as_ref().is_none_or(|name| !name.is_empty())
+        }));
         // A virtual machine does not provide these facts.
         assert!(configuration.model_name.is_none_or(|name| !name.is_empty()));
         assert!(
