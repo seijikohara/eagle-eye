@@ -17,7 +17,7 @@ use crate::{
     resource::Resource,
     theme::ActiveTheme as _,
     ui::{
-        components::{PANEL_PADDING, Reading, Tooltip, control, icon},
+        components::{PANEL_PADDING, Reading, control, icon, tooltip},
         crosshair::Crosshair,
         fact_list::FactList,
         layout::Layout,
@@ -129,10 +129,7 @@ impl Readings {
                     .px_1()
                     .rounded(px(5.))
                     .hover(move |style| style.bg(hover))
-                    .tooltip(move |_, cx| {
-                        let hint = hint.clone();
-                        cx.new(|_| Tooltip(hint)).into()
-                    })
+                    .tooltip(tooltip(hint))
                     .on_click(actions::dispatch(SortBy(column)))
                     .child(name),
             )

@@ -1,13 +1,13 @@
 //! Stateless building blocks that several views use.
 
 use gpui::{
-    App, ClickEvent, Div, ElementId, Hsla, MouseButton, Pixels, Role, SharedString, Stateful,
-    Toggled, Window, canvas, div, prelude::*, px, svg,
+    AnyView, App, ClickEvent, Div, ElementId, Hsla, MouseButton, Pixels, Role, SharedString,
+    Stateful, Toggled, Window, canvas, div, prelude::*, px, svg,
 };
 
 use crate::{
     assets::Icon,
-    theme::{ActiveTheme as _, NUMERAL_FONT, Theme},
+    theme::{ActiveTheme as _, NUMERAL_FONT, Theme, tabular_digits},
     ui::text::TextFormat,
 };
 
@@ -132,7 +132,7 @@ impl RenderOnce for Button {
             theme.text_muted
         };
         let (background, hover) = (theme.control, theme.hover);
-        let tooltip = (!self.shows_label).then(|| self.label.clone());
+        let hint = (!self.shows_label).then(|| self.label.clone());
         control(self.id, Role::Button, self.label.clone(), theme)
             .when_some(self.toggled, |this, toggled| {
                 this.aria_toggled(Toggled::from(toggled))
@@ -155,9 +155,7 @@ impl RenderOnce for Button {
                 this.child(icon(name, color.unwrap_or(text_color)))
             })
             .when(self.shows_label, |this| this.child(self.label))
-            .when_some(tooltip, |this, label| {
-                this.tooltip(move |_, cx| cx.new(|_| Tooltip(label.clone())).into())
-            })
+            .when_some(hint, |this, hint| this.tooltip(tooltip(hint)))
             .when_some(self.on_click, |this, handler| this.on_click(handler))
     }
 }
@@ -206,8 +204,42 @@ pub fn radio_group<T: Copy + PartialEq + 'static>(
         }))
 }
 
+/// Creates a line with a label and its value. A long value ends with an
+/// ellipsis.
+pub fn fact_row(
+    label: impl Into<SharedString>,
+    value: impl Into<SharedString>,
+    label_width: Pixels,
+    theme: &Theme,
+) -> Div {
+    div()
+        .flex()
+        .gap_2()
+        .child(
+            div()
+                .flex_none()
+                .w(label_width)
+                .text_color(theme.text_muted)
+                .child(label.into()),
+        )
+        .child(
+            div()
+                .flex_1()
+                .truncate()
+                .font_features(tabular_digits())
+                .child(value.into()),
+        )
+}
+
+/// Returns the content for the `tooltip` method of an element, which shows
+/// `text` next to the pointer.
+pub fn tooltip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView {
+    let text = text.into();
+    move |_, cx| cx.new(|_| Tooltip(text.clone())).into()
+}
+
 /// A short explanation next to the pointer.
-pub struct Tooltip(pub SharedString);
+struct Tooltip(SharedString);
 
 impl Render for Tooltip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

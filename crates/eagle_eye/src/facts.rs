@@ -71,6 +71,16 @@ pub fn leader(resource: Resource, snapshot: &Snapshot) -> Option<Leader> {
         })
 }
 
+/// Describes the hardware and the system in one line.
+pub fn host_summary(host: &HostInfo) -> String {
+    let cores = match host.gpu_cores {
+        Some(gpu_cores) => format!("{} CPU and {gpu_cores} GPU cores", host.core_count()),
+        None => format!("{} CPU cores", host.core_count()),
+    };
+    let memory = format::memory(host.memory);
+    format!("{cores}, {memory} memory, macOS {}", host.os_version)
+}
+
 /// Returns the readings for `resource`, most important first.
 pub fn facts(resource: Resource, snapshot: &Snapshot, host: &HostInfo) -> Vec<Fact> {
     match resource {
@@ -304,6 +314,20 @@ mod tests {
         assert_eq!(leader_of(&processes), Some(expected));
         assert_eq!(leader_of(&[("idle", Some(0.0)), ("hidden", None)]), None);
         assert_eq!(leader_of(&[]), None);
+    }
+
+    #[test]
+    fn the_summary_omits_an_unknown_number_of_gpu_cores() {
+        let mut host = fixtures::host();
+        assert_eq!(
+            host_summary(&host),
+            "10 CPU and 16 GPU cores, 32.0 GB memory, macOS 26.7"
+        );
+        host.gpu_cores = None;
+        assert_eq!(
+            host_summary(&host),
+            "10 CPU cores, 32.0 GB memory, macOS 26.7"
+        );
     }
 
     #[test]
