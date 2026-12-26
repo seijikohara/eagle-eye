@@ -12,6 +12,7 @@ use crate::{
     },
     alerts::Alert,
     assets::Icon,
+    facts::host_summary,
     format,
     history::system_time,
     monitor::Monitor,
@@ -107,15 +108,6 @@ impl TitleBar {
 
     fn render_host(host: &HostInfo, has_details: bool, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let cores = match host.gpu_cores {
-            Some(gpu_cores) => format!("{} CPU and {gpu_cores} GPU cores", host.core_count()),
-            None => format!("{} CPU cores", host.core_count()),
-        };
-        let details = format!(
-            "{cores}, {} memory, macOS {}",
-            format::memory(host.memory),
-            host.os_version
-        );
         div()
             .flex()
             .items_baseline()
@@ -133,7 +125,7 @@ impl TitleBar {
                         .truncate()
                         .text_size(px(11.5))
                         .text_color(theme.text_muted)
-                        .child(details),
+                        .child(host_summary(host)),
                 )
             })
     }

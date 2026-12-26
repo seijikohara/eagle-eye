@@ -23,7 +23,7 @@ use crate::{
     trends::Trend,
     ui::{
         app_icons::{AppIcons, ProcessIcon},
-        components::{Button, PANEL_PADDING, Tooltip, control, icon},
+        components::{Button, PANEL_PADDING, control, fact_row, icon, tooltip},
         layout::Layout,
         process_row::{
             Cell, Placement, ROW_HEIGHT, RowContent, VALUE_PADDING, is_right_aligned, place,
@@ -40,6 +40,7 @@ const TOGGLE_WIDTH: Pixels = px(14.);
 /// The space between a toggle and the icon of the process.
 const TOGGLE_GAP: Pixels = px(6.);
 const INSPECTOR_ICON_SIZE: Pixels = px(32.);
+const FACT_LABEL_WIDTH: Pixels = px(84.);
 /// The charts of the other columns are weaker than the charts of the sorted
 /// column.
 const UNSORTED_CHART_OPACITY: f32 = 0.6;
@@ -638,25 +639,7 @@ impl ProcessTable {
         let facts = self
             .process_facts(process, cx)
             .into_iter()
-            .map(|(label, value)| {
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(px(84.))
-                            .text_color(theme.text_muted)
-                            .child(label),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .truncate()
-                            .font_features(tabular_digits())
-                            .child(value),
-                    )
-            });
+            .map(|(label, value)| fact_row(label, value, FACT_LABEL_WIDTH, theme));
         let arguments = self
             .details
             .as_ref()
@@ -714,10 +697,7 @@ impl ProcessTable {
                             .line_clamp(6)
                             .text_ellipsis()
                             .child(full.clone())
-                            .tooltip(move |_, cx| {
-                                let label = full.clone();
-                                cx.new(|_| Tooltip(label)).into()
-                            }),
+                            .tooltip(tooltip(full)),
                     )
                 }),
         )
