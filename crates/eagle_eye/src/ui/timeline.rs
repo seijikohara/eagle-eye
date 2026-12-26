@@ -201,7 +201,7 @@ impl Timeline {
             row(
                 Some(theme.series(part.series)),
                 part.label.to_owned(),
-                resource.part_value(part, &snapshot),
+                resource.part_value(part, &snapshot).to_string(),
             )
         });
         let readout = floating(theme)
