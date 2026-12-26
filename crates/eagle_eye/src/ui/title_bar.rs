@@ -63,6 +63,11 @@ impl TitleBar {
         cx.notify();
     }
 
+    pub fn show(&mut self, popover: Popover, cx: &mut Context<Self>) {
+        self.popover = Some(popover);
+        cx.notify();
+    }
+
     /// Returns whether a popover was visible.
     pub fn hide_popover(&mut self, cx: &mut Context<Self>) -> bool {
         let was_visible = self.popover.take().is_some();

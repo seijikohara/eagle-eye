@@ -111,7 +111,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-h", Hide, None),
         KeyBinding::new("alt-cmd-h", HideOthers, None),
         KeyBinding::new("cmd-i", SystemInformation, None),
-        KeyBinding::new("cmd-,", ToggleSettings, window),
+        KeyBinding::new("cmd-,", ToggleSettings, None),
         KeyBinding::new("cmd-w", CloseWindow, window),
         KeyBinding::new("cmd-m", Minimize, window),
         KeyBinding::new("cmd-1", SortBy(Column::Cpu), window),

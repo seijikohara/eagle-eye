@@ -424,7 +424,7 @@ mod tests {
     use crate::{
         actions::{
             About, CloseWindow, Minimize, StepBack, StepForward, SystemInformation, TogglePause,
-            ToggleSettings, Zoom,
+            Zoom,
         },
         fixtures,
     };
@@ -564,8 +564,7 @@ mod tests {
             assert!(is_available(action, window, cx), "{}", action.name());
         }
         // These commands belong to the main window.
-        let ineffective: [&dyn Action; 4] =
-            [&StepBack, &StepForward, &TogglePause, &ToggleSettings];
+        let ineffective: [&dyn Action; 3] = [&StepBack, &StepForward, &TogglePause];
         for action in ineffective {
             assert!(!is_available(action, window, cx), "{}", action.name());
         }
