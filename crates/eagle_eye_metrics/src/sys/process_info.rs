@@ -70,13 +70,19 @@ pub(crate) struct ResourceUsage {
     _flags: u64,
     _performance_core_counters: [u64; 4],
     pub(crate) energy_nanojoules: u64,
-    _reserved: [u64; 15],
+    _performance_core_energy: u64,
+    _secure_times: [u64; 2],
+    /// `ri_neural_footprint`. The field is reserved, and thus zero, before
+    /// macOS 15.
+    pub(crate) neural_engine_footprint: u64,
+    _reserved: [u64; 11],
 }
 
 const _: () = {
     // 16 identifier bytes followed by 56 counters.
     assert!(size_of::<ResourceUsage>() == 16 + 56 * 8);
     assert!(offset_of!(ResourceUsage, energy_nanojoules) == 16 + 40 * 8);
+    assert!(offset_of!(ResourceUsage, neural_engine_footprint) == 16 + 44 * 8);
 };
 
 /// Converts Mach time units.

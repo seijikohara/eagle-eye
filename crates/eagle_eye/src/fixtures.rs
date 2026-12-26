@@ -251,6 +251,7 @@ fn processes(load: f32, gpu: f32, receive: f64, send: f64, seconds: u64) -> Vec<
                 usage: Some(ProcessUsage {
                     cpu_percent: cpu * variation,
                     memory: memory * MIB,
+                    neural_engine_memory: 0,
                     disk_read_rate: f64::from(cpu * variation) * 21_000.0,
                     disk_write_rate: f64::from(cpu * variation) * 34_000.0,
                     watts: watts * variation,
