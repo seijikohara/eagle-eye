@@ -4,7 +4,6 @@ use eagle_eye_metrics::{ProcessDetails, ProcessId, ProcessSample, ProcessState, 
 use gpui::{
     Bounds, Context, Div, Entity, EventEmitter, FontWeight, Hsla, IntoElement, Pixels, Render,
     Role, SharedString, Subscription, Task, Window, canvas, div, fill, img, point, prelude::*, px,
-    size,
 };
 
 use crate::{
@@ -18,7 +17,6 @@ use crate::{
     ui::{
         app_icons::{AppIcons, ProcessIcon},
         components::{Button, PANEL_PADDING, TITLE_BAND_HEIGHT, fact_row, icon, tooltip},
-        process_row::bars,
     },
 };
 
@@ -232,8 +230,71 @@ impl Chart {
     }
 }
 
+/// A level part of the line in a chart.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Level {
+    left: Pixels,
+    right: Pixels,
+    /// The height above the baseline. It is zero only without any use.
+    height: Pixels,
+}
+
+/// Returns the level parts of the line in `area`. A missing sample leaves a gap
+/// between two parts.
+///
+/// `pixel` is the size of a device pixel. All positions are multiples of it, so
+/// the edges of the shapes are sharp.
+fn levels(shares: &RecentUse, area: Bounds<Pixels>, pixel: Pixels) -> Vec<Level> {
+    let pitch = area.size.width / shares.len() as f32;
+    let round = |length: Pixels| pixel * (length / pixel).round();
+    let height = |share: f32| {
+        if share > 0. {
+            round(area.size.height * share).max(LINE_THICKNESS)
+        } else {
+            px(0.)
+        }
+    };
+    let mut levels: Vec<Level> = Vec::new();
+    for (index, share) in shares.iter().enumerate() {
+        let &Some(share) = share else {
+            continue;
+        };
+        let edge = |index: usize| round(area.left() + pitch * index as f32);
+        let level = Level {
+            left: edge(index),
+            right: edge(index + 1),
+            height: height(share),
+        };
+        match levels.last_mut() {
+            Some(last) if last.right == level.left && last.height == level.height => {
+                last.right = level.right;
+            }
+            _ => levels.push(level),
+        }
+    }
+    levels
+}
+
+/// Returns the vertical line between two neighbors. It is above the area of the
+/// higher one.
+fn step(before: Level, after: Level, baseline: Pixels) -> Bounds<Pixels> {
+    let edge = after.left;
+    let left = if before.height > after.height {
+        edge - LINE_THICKNESS
+    } else {
+        edge
+    };
+    let top = baseline - before.height.max(after.height);
+    // The step ends at the lower edge of the other line. A neighbor without any
+    // use has only the baseline.
+    let bottom = (baseline - before.height.min(after.height) + LINE_THICKNESS).min(baseline);
+    Bounds::from_corners(point(left, top), point(left + LINE_THICKNESS, bottom))
+}
+
 /// Draws a line above a translucent area, as the charts of the panels do. A
 /// constant value then does not become a heavy block.
+///
+/// Neither the line nor the baseline covers a missing sample.
 fn paint_chart(
     shares: &RecentUse,
     bounds: Bounds<Pixels>,
@@ -241,21 +302,33 @@ fn paint_chart(
     grid: Hsla,
     window: &mut Window,
 ) {
-    let line = |origin, width| Bounds::new(origin, size(width, LINE_THICKNESS));
-    let baseline = point(bounds.left(), bounds.bottom() - LINE_THICKNESS);
-    let area = Bounds::from_corners(bounds.origin, point(bounds.right(), baseline.y));
-    let pixel = px(1. / window.scale_factor());
-    // The shapes do not overlap, so they can share one layer.
+    let baseline = bounds.bottom() - LINE_THICKNESS;
+    let area = Bounds::from_corners(bounds.origin, point(bounds.right(), baseline));
+    let levels = levels(shares, area, px(1. / window.scale_factor()));
+    let level_line = |left, right, top| {
+        Bounds::from_corners(point(left, top), point(right, top + LINE_THICKNESS))
+    };
     window.paint_layer(|window| {
-        window.paint_quad(fill(line(baseline, bounds.size.width), grid));
-        for bar in bars(shares, area, pixel) {
-            let below_line = bar.origin + point(px(0.), LINE_THICKNESS);
-            let bottom_right = bar.bottom_right();
-            window.paint_quad(fill(line(bar.origin, bar.size.width), color));
-            window.paint_quad(fill(
-                Bounds::from_corners(below_line, bottom_right),
-                color.opacity(AREA_OPACITY),
-            ));
+        for part in levels.chunk_by(|before, after| before.right == after.left) {
+            let (left, right) = (part[0].left, part[part.len() - 1].right);
+            window.paint_quad(fill(level_line(left, right, baseline), grid));
+        }
+        for level in levels.iter().filter(|level| level.height > px(0.)) {
+            let top_left = point(level.left, baseline - level.height);
+            let below_line = Bounds::from_corners(top_left, point(level.right, baseline));
+            window.paint_quad(fill(below_line, color.opacity(AREA_OPACITY)));
+        }
+    });
+    // The line covers the upper edge of the area, so it needs its own layer.
+    window.paint_layer(|window| {
+        for level in levels.iter().filter(|level| level.height > px(0.)) {
+            let line = level_line(level.left, level.right, baseline - level.height);
+            window.paint_quad(fill(line, color));
+        }
+        for pair in levels.windows(2) {
+            if pair[0].right == pair[1].left {
+                window.paint_quad(fill(step(pair[0], pair[1], baseline), color));
+            }
         }
     });
 }
@@ -417,10 +490,13 @@ impl Render for Inspector {
 
 #[cfg(test)]
 mod tests {
-    use gpui::TestAppContext;
+    use gpui::{TestAppContext, size};
 
     use super::*;
-    use crate::{fixtures, trends::Trends};
+    use crate::{
+        fixtures,
+        trends::{SAMPLES, Trends},
+    };
 
     #[gpui::test]
     fn only_a_process_that_uses_the_neural_engine_has_its_memory(cx: &mut TestAppContext) {
@@ -459,6 +535,83 @@ mod tests {
             .into_iter()
             .map(|chart| (chart.label, chart.value))
             .collect()
+    }
+
+    /// Returns the levels of a chart that ends with `newest`. Each sample is 4
+    /// points wide, and the chart starts at 100 points and is 20 points high.
+    fn newest_levels(newest: &[Option<f32>], pixel: f32) -> Vec<[f32; 3]> {
+        let mut shares = [None; SAMPLES];
+        shares[SAMPLES - newest.len()..].copy_from_slice(newest);
+        let area = Bounds::new(
+            point(px(100.), px(50.)),
+            size(px(4.) * SAMPLES as f32, px(20.)),
+        );
+        levels(&shares, area, px(pixel))
+            .into_iter()
+            .map(|level| [level.left, level.right, level.height].map(Pixels::as_f32))
+            .collect()
+    }
+
+    #[test]
+    fn a_missing_sample_leaves_a_gap_in_the_line() {
+        let shares = [Some(0.5), Some(0.5), None, Some(0.5), Some(0.)];
+        assert_eq!(
+            newest_levels(&shares, 1.),
+            [[320., 328., 10.], [332., 336., 10.], [336., 340., 0.]]
+        );
+    }
+
+    #[test]
+    fn a_very_low_use_has_a_line() {
+        assert_eq!(newest_levels(&[Some(0.001)], 0.5), [[336., 340., 1.]]);
+    }
+
+    #[test]
+    fn the_line_is_aligned_with_the_pixels() {
+        let mut shares = [Some(0.511); SAMPLES];
+        shares[31] = Some(1.);
+        // The width of a sample is not a whole number of pixels.
+        let area = Bounds::new(point(px(7.), px(0.)), size(px(232.), px(23.)));
+        for pixel in [px(1.), px(0.5)] {
+            let levels = levels(&shares, area, pixel);
+            assert_eq!(levels.len(), 3);
+            assert_eq!(levels[0].right, levels[1].left);
+            assert_eq!(levels[1].right, levels[2].left);
+            for level in levels {
+                for length in [level.left, level.right, level.height] {
+                    assert_eq!((length / pixel).fract(), 0.);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_step_connects_two_levels() {
+        let level = |left: f32, height: f32| Level {
+            left: px(left),
+            right: px(left + 4.),
+            height: px(height),
+        };
+        let bounds = |left: f32, top: f32, bottom: f32| {
+            Bounds::from_corners(
+                point(px(left), px(top)),
+                point(px(left) + LINE_THICKNESS, px(bottom)),
+            )
+        };
+        let (low, high) = (3., 12.);
+        let baseline = px(100.);
+        assert_eq!(
+            step(level(0., low), level(4., high), baseline),
+            bounds(4., 88., 98.)
+        );
+        assert_eq!(
+            step(level(0., high), level(4., low), baseline),
+            bounds(3., 88., 98.)
+        );
+        assert_eq!(
+            step(level(0., high), level(4., 0.), baseline),
+            bounds(3., 88., 100.)
+        );
     }
 
     #[test]

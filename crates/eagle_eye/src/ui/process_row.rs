@@ -310,7 +310,7 @@ fn paint_trend(trend: &Trend, area: Bounds<Pixels>, color: Hsla, window: &mut Wi
 /// bar, because a flat chart then needs only one rectangle.
 ///
 /// `pixel` is the size of a device pixel. The heights are multiples of it.
-pub fn bars(
+fn bars(
     shares: &[f32],
     area: Bounds<Pixels>,
     pixel: Pixels,
