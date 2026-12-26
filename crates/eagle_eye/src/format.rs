@@ -66,9 +66,17 @@ pub fn count(count: f64) -> String {
     text
 }
 
+/// The unit of power.
+pub const WATT: &str = "W";
+
 /// Formats power in watts.
 pub fn watts(watts: f32) -> String {
-    format!("{watts:.1} W")
+    format!("{} {WATT}", watts_without_unit(watts))
+}
+
+/// Formats power in watts for a place that shows the unit separately.
+pub fn watts_without_unit(watts: f32) -> String {
+    format!("{watts:.1}")
 }
 
 /// Formats a temperature in degrees Celsius.

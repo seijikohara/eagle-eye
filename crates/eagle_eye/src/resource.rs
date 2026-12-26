@@ -1,6 +1,6 @@
 //! The resources that the app monitors.
 
-use std::time::Duration;
+use std::{fmt, time::Duration};
 
 use eagle_eye_metrics::Snapshot;
 
@@ -93,6 +93,25 @@ fn round_up(value: f32) -> f32 {
 pub struct Part {
     pub label: &'static str,
     pub series: Series,
+}
+
+/// The current value of a [`Part`] as text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PartValue {
+    pub text: String,
+    /// The unit that every part of the resource always has. `text` contains any
+    /// other unit, because the parts can then have different ones.
+    pub common_unit: Option<&'static str>,
+}
+
+impl fmt::Display for PartValue {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.text)?;
+        match self.common_unit {
+            Some(unit) => write!(formatter, " {unit}"),
+            None => Ok(()),
+        }
+    }
 }
 
 impl Resource {
@@ -202,20 +221,23 @@ impl Resource {
     }
 
     /// Formats the value of one chart part.
-    pub fn part_value(self, part: Part, snapshot: &Snapshot) -> String {
-        match self {
+    pub fn part_value(self, part: Part, snapshot: &Snapshot) -> PartValue {
+        let value = part.series.value(snapshot);
+        let (text, common_unit) = match self {
             Self::Memory => {
                 let memory = &snapshot.memory;
-                format::memory(match part.series {
+                let bytes = match part.series {
                     Series::MemoryApp => memory.app,
                     Series::MemoryWired => memory.wired,
                     _ => memory.compressed,
-                })
+                };
+                (format::memory(bytes), None)
             }
-            Self::Energy if snapshot.power.chip().is_none() => unavailable(),
-            Self::Energy => format::watts(part.series.value(snapshot)),
-            _ => self.scale().label(part.series.value(snapshot)),
-        }
+            Self::Energy if snapshot.power.chip().is_none() => (unavailable(), None),
+            Self::Energy => (format::watts_without_unit(value), Some(format::WATT)),
+            _ => (self.scale().label(value), None),
+        };
+        PartValue { text, common_unit }
     }
 }
 
@@ -319,6 +341,22 @@ mod tests {
         assert_eq!(bounds([4e6, 5.5e6]), [4e6, 6e6]);
         assert_eq!(bounds([0.0, 5e6]), [1.5e6, 5e6]);
         assert_eq!(bounds([0.0, 0.0]), [1e5, 1e5]);
+    }
+
+    #[test]
+    fn only_the_parts_of_the_power_share_a_unit() {
+        let snapshot = fixtures::snapshot(0);
+        for resource in Resource::ALL {
+            for &part in resource.parts() {
+                let unit = resource.part_value(part, &snapshot).common_unit;
+                assert_eq!(unit.is_some(), resource == Resource::Energy);
+            }
+        }
+        let value = PartValue {
+            text: "6.4".to_owned(),
+            common_unit: Some("W"),
+        };
+        assert_eq!(value.to_string(), "6.4 W");
     }
 
     #[test]
