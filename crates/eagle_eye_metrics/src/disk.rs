@@ -76,14 +76,16 @@ pub(crate) struct DiskCollector {
 
 impl DiskCollector {
     pub(crate) fn new() -> Self {
-        let mut drivers = KnownEntries::new();
         Self {
-            previous: read_counters(&mut drivers),
-            drivers,
+            drivers: KnownEntries::new(),
+            previous: Counters::default(),
             volumes: VolumeReader::new(),
         }
     }
 
+    /// Returns the storage activity.
+    ///
+    /// The first call sets the baseline, so its rates are not meaningful.
     pub(crate) fn sample(&mut self, elapsed: Duration) -> DiskSample {
         let current = read_counters(&mut self.drivers);
         let previous = std::mem::replace(&mut self.previous, current);
