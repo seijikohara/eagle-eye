@@ -328,7 +328,7 @@ impl ProcessTable {
                     .items_center()
                     .gap_0p5()
                     .w(placement.width)
-                    .pl(placement.padding())
+                    .pl(placement.padding)
                     .when(is_right_aligned(column), |this| {
                         this.justify_end().pr(VALUE_PADDING - px(1.))
                     })
