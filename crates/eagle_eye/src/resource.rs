@@ -42,6 +42,9 @@ impl Scale {
     /// whole chart.
     const MINIMUM_RATE: f32 = 100_000.0;
     const MINIMUM_POWER: f32 = 5.0;
+    /// The smallest ratio between the bounds of two directions. A lower ratio
+    /// would leave too little height for the shape of the smaller direction.
+    const MINIMUM_SHARE: f32 = 0.25;
 
     /// Returns the upper bound for a chart whose highest value is `peak`.
     pub fn upper_bound(self, peak: f32) -> f32 {
@@ -50,6 +53,18 @@ impl Scale {
             Self::Rate => round_up(peak.max(Self::MINIMUM_RATE)),
             Self::Power => round_up(peak.max(Self::MINIMUM_POWER)),
         }
+    }
+
+    /// Returns the upper bounds for a chart with two directions, whose highest
+    /// values are `peaks`.
+    ///
+    /// A bound is at least [`Self::MINIMUM_SHARE`] of the other one, so both
+    /// directions stay visible.
+    pub fn mirrored_bounds(self, peaks: [f32; 2]) -> [f32; 2] {
+        let bounds = peaks.map(|peak| self.upper_bound(peak));
+        let smallest = bounds[0].max(bounds[1]) * Self::MINIMUM_SHARE;
+        // The second rounding keeps the label of a raised bound short.
+        bounds.map(|bound| self.upper_bound(bound.max(smallest)))
     }
 
     /// Formats a value on the axis.
@@ -63,10 +78,10 @@ impl Scale {
     }
 }
 
-/// Rounds up to a number with one significant digit.
+/// Rounds up to a number with at most two significant digits.
 fn round_up(value: f32) -> f32 {
     let magnitude = 10_f32.powf(value.log10().floor());
-    [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0]
+    [1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0]
         .into_iter()
         .map(|step| step * magnitude)
         .find(|&bound| bound >= value * 0.999)
@@ -282,7 +297,8 @@ mod tests {
     #[test]
     fn rounds_axis_bounds_to_short_numbers() {
         assert_eq!(round_up(1.0), 1.0);
-        assert_eq!(round_up(13.0), 20.0);
+        assert_eq!(round_up(13.0), 15.0);
+        assert_eq!(round_up(22.0), 25.0);
         assert_eq!(round_up(36.9), 40.0);
         assert_eq!(round_up(730_000.0), 800_000.0);
         assert_eq!(round_up(830_000.0), 1_000_000.0);
@@ -293,6 +309,16 @@ mod tests {
         assert_eq!(Scale::Rate.upper_bound(12.0), 100_000.0);
         assert_eq!(Scale::Power.upper_bound(0.0), 5.0);
         assert_eq!(Scale::Share.upper_bound(0.1), 1.0);
+    }
+
+    #[test]
+    fn both_directions_of_a_chart_stay_visible() {
+        let bounds = |peaks| Scale::Rate.mirrored_bounds(peaks);
+        assert_eq!(bounds([9e6, 2e6]), [10e6, 2.5e6]);
+        assert_eq!(bounds([9e6, 0.0]), [10e6, 2.5e6]);
+        assert_eq!(bounds([4e6, 5.5e6]), [4e6, 6e6]);
+        assert_eq!(bounds([0.0, 5e6]), [1.5e6, 5e6]);
+        assert_eq!(bounds([0.0, 0.0]), [1e5, 1e5]);
     }
 
     #[test]
