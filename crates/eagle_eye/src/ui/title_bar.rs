@@ -7,7 +7,9 @@ use gpui::{
 };
 
 use crate::{
-    actions::{self, RestoreDefaults, ReturnToLive, ToggleAlerts, TogglePause, ToggleSettings},
+    actions::{
+        self, RestoreDefaults, ReturnToLive, SortBy, ToggleAlerts, TogglePause, ToggleSettings,
+    },
     alerts::Alert,
     assets::Icon,
     format,
@@ -270,7 +272,7 @@ impl TitleBar {
 
     fn render_alert(&self, index: usize, alert: Alert, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let sort = actions::sort_by(Column::for_resource(alert.condition.resource()));
+        let sort = SortBy(Column::for_resource(alert.condition.resource()));
         let hover = theme.hover;
         let (mark, period) = match alert.ended_at {
             None => (
@@ -298,9 +300,7 @@ impl TitleBar {
                 this.monitor
                     .update(cx, |monitor, cx| monitor.pin(alert.started_at, cx));
                 // The table then shows which process caused the alert.
-                if let Some(action) = &sort {
-                    window.dispatch_action(action.boxed_clone(), cx);
-                }
+                window.dispatch_action(Box::new(sort), cx);
             }))
             .child(div().pt(px(2.)).child(mark))
             .child(

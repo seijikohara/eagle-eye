@@ -10,7 +10,6 @@ use gpui::{
 use crate::{
     actions::*,
     monitor::Monitor,
-    process_list::Column,
     resource::Resource,
     settings::Settings,
     theme::{ActiveTheme as _, Theme},
@@ -110,11 +109,6 @@ impl Workspace {
             self.menu_state = Some(state);
             cx.set_menus(state.menus());
         }
-    }
-
-    fn sort_by(&mut self, column: Column, cx: &mut Context<Self>) {
-        self.process_table
-            .update(cx, |table, cx| table.sort_by(column, cx));
     }
 
     fn step(&mut self, offset: isize, cx: &mut Context<Self>) {
@@ -258,16 +252,10 @@ impl Render for Workspace {
             .collect::<Vec<_>>();
         div()
             .key_context(WINDOW_CONTEXT)
-            .on_action(cx.listener(|this, _: &SortByCpu, _, cx| this.sort_by(Column::Cpu, cx)))
-            .on_action(
-                cx.listener(|this, _: &SortByMemory, _, cx| this.sort_by(Column::Memory, cx)),
-            )
-            .on_action(cx.listener(|this, _: &SortByGpu, _, cx| this.sort_by(Column::Gpu, cx)))
-            .on_action(
-                cx.listener(|this, _: &SortByNetwork, _, cx| this.sort_by(Column::Network, cx)),
-            )
-            .on_action(cx.listener(|this, _: &SortByDisk, _, cx| this.sort_by(Column::Disk, cx)))
-            .on_action(cx.listener(|this, _: &SortByPower, _, cx| this.sort_by(Column::Power, cx)))
+            .on_action(cx.listener(|this, &SortBy(column): &SortBy, _, cx| {
+                this.process_table
+                    .update(cx, |table, cx| table.sort_by(column, cx));
+            }))
             .on_action(cx.listener(|this, _: &TogglePause, _, cx| {
                 this.monitor
                     .update(cx, |monitor, cx| monitor.toggle_pause(cx));
