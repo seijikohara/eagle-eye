@@ -13,7 +13,7 @@ use crate::{
     theme::{ActiveTheme as _, Theme},
     ui::{
         app_icons::{AppIcons, ProcessIcon},
-        components::{Button, fact_row, icon, tooltip},
+        components::{Button, PANEL_PADDING, TITLE_BAND_HEIGHT, fact_row, icon, tooltip},
     },
 };
 
@@ -160,19 +160,41 @@ fn parent(process: &ProcessSample, processes: &[ProcessSample]) -> String {
     }
 }
 
-/// Shows the icon of a process in a square.
+/// Shows the icon of a process. The space stays empty until the icon is loaded,
+/// so the name does not move.
 fn render_icon(process_icon: &ProcessIcon, theme: &Theme) -> Div {
-    let square = div()
+    let place = div().flex_none();
+    match process_icon {
+        ProcessIcon::App(app) => place.child(img(app.large.clone()).size(ICON_SIZE)),
+        ProcessIcon::Loading => place.size(ICON_SIZE),
+        ProcessIcon::Generic => place.child(icon(Icon::Command, theme.text_faint)),
+    }
+}
+
+/// Shows the name on the title line of the panels.
+fn render_title(
+    name: String,
+    process_icon: Option<ProcessIcon>,
+    close: Button,
+    theme: &Theme,
+) -> Div {
+    div()
         .flex()
         .flex_none()
         .items_center()
-        .justify_center()
-        .size(ICON_SIZE);
-    match process_icon {
-        ProcessIcon::App(app) => square.child(img(app.large.clone()).size(ICON_SIZE)),
-        ProcessIcon::Loading => square,
-        ProcessIcon::Generic => square.child(icon(Icon::Command, theme.text_faint)),
-    }
+        .gap_2()
+        .min_h(TITLE_BAND_HEIGHT)
+        .children(process_icon.map(|icon| render_icon(&icon, theme)))
+        .child(
+            div()
+                .debug_selector(|| "process-details-title".to_owned())
+                .flex_1()
+                .min_w_0()
+                .text_size(px(14.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(name),
+        )
+        .child(close)
 }
 
 /// Explains why the sample has no readings for the selected process.
@@ -183,10 +205,13 @@ fn render_missing_process(close: Button, theme: &Theme) -> Div {
         .flex()
         .items_start()
         .gap_2()
+        // The button and the first line of the message are on the title line.
+        .pt_3()
         .child(
             div()
                 .flex_1()
                 .min_w_0()
+                .pt_1()
                 .text_color(theme.text_muted)
                 .child(message),
         )
@@ -233,8 +258,7 @@ impl Render for Inspector {
             .flex()
             .flex_col()
             .size_full()
-            .gap_3()
-            .p_4()
+            .px(PANEL_PADDING)
             .border_l_1()
             .border_color(theme.border)
             .overflow_y_scroll();
@@ -247,37 +271,27 @@ impl Render for Inspector {
             .facts(process)
             .into_iter()
             .map(|(label, value)| fact_row(label, value, LABEL_WIDTH, theme));
-        panel
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .children(process_icon.map(|icon| render_icon(&icon, theme)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(14.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(identity.name.clone()),
-                    )
-                    .child(close),
-            )
-            .when(!identity.id.is_kernel(), |this| {
-                this.child(render_buttons())
-            })
-            .child(div().flex().flex_col().gap_1().children(facts))
-            .when(process.usage.is_none(), |this| {
-                this.child(
-                    div().text_size(px(11.)).text_color(theme.text_faint).child(
+        let title = render_title(identity.name.clone(), process_icon, close, theme);
+        let content =
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .gap_3()
+                .pb_4()
+                .when(!identity.id.is_kernel(), |this| {
+                    this.child(render_buttons())
+                })
+                .child(div().flex().flex_col().gap_1().children(facts))
+                .when(process.usage.is_none(), |this| {
+                    this.child(div().text_size(px(11.)).text_color(theme.text_faint).child(
                         "macOS shows the resource use of this process only to administrators.",
-                    ),
-                )
-            })
-            .when_some(self.command(process), |this, command| {
-                this.child(render_command(command.into(), theme))
-            })
+                    ))
+                })
+                .when_some(self.command(process), |this, command| {
+                    this.child(render_command(command.into(), theme))
+                });
+        panel.child(title).child(content)
     }
 }
 

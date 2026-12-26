@@ -20,7 +20,7 @@ use crate::{
     trends::Trend,
     ui::{
         app_icons::{AppIcons, ProcessIcon},
-        components::{Button, PANEL_PADDING, control, icon},
+        components::{Button, PANEL_PADDING, TITLE_BAND_HEIGHT, control, icon},
         inspector::{Closed, Inspector},
         layout::Layout,
         process_row::{
@@ -265,9 +265,14 @@ impl ProcessTable {
             .flex_none()
             .items_center()
             .gap_2()
-            .h(px(40.))
+            .h(TITLE_BAND_HEIGHT)
             .px(PANEL_PADDING)
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("Processes"))
+            .child(
+                div()
+                    .debug_selector(|| "process-table-title".to_owned())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Processes"),
+            )
             .child(
                 div()
                     .text_color(theme.text_muted)

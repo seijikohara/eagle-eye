@@ -30,6 +30,11 @@ pub const CONTROL_HEIGHT: Pixels = px(24.);
 /// The horizontal space between the content and the edge of a panel.
 pub const PANEL_PADDING: Pixels = px(16.);
 
+/// The height of the area for the title at the top of a panel. The titles of
+/// panels side by side are on one line, because each is in the center of its
+/// area.
+pub const TITLE_BAND_HEIGHT: Pixels = px(48.);
+
 /// Prevents a button from passing the Space key to the key bindings of the
 /// window.
 pub const BUTTON_CONTEXT: &str = "Button";
