@@ -38,9 +38,8 @@ pub struct Workspace {
     pub(super) process_table: Entity<ProcessTable>,
     /// The charts only observe the scroller, so the window owns it.
     _scroller: Entity<Scroller>,
-    is_fullscreen: bool,
     menu_state: Option<MenuState>,
-    _subscriptions: [Subscription; 4],
+    _subscriptions: [Subscription; 3],
 }
 
 impl Focusable for Workspace {
@@ -57,10 +56,6 @@ impl Workspace {
         let subscriptions = [
             cx.observe(&monitor, |this, _, cx| this.update_menus(cx)),
             cx.observe(&process_table, |this, _, cx| this.update_menus(cx)),
-            cx.observe_window_bounds(window, |this, window, cx| {
-                this.is_fullscreen = window.is_fullscreen();
-                this.update_menus(cx);
-            }),
             cx.observe_window_appearance(window, |_, window, cx| {
                 cx.set_global(Theme::for_appearance(window.appearance()));
                 // Every window uses the theme, and cached views do not observe it.
@@ -83,7 +78,6 @@ impl Workspace {
             process_table,
             monitor,
             _scroller: scroller,
-            is_fullscreen: window.is_fullscreen(),
             menu_state: None,
             _subscriptions: subscriptions,
         };
@@ -95,7 +89,7 @@ impl Workspace {
     /// Rebuilds the menu bar only if a check mark changed.
     fn update_menus(&mut self, cx: &mut Context<Self>) {
         let sort = self.process_table.read(cx).sort_column();
-        let state = MenuState::new(self.monitor.read(cx), sort, self.is_fullscreen);
+        let state = MenuState::new(self.monitor.read(cx), sort);
         if self.menu_state != Some(state) {
             self.menu_state = Some(state);
             cx.set_menus(state.menus());
@@ -214,8 +208,10 @@ fn reset_window(window: &Window, cx: &App) {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let settings = self.monitor.read(cx).settings();
-        let layout = Layout::new(window.viewport_size(), settings.panels);
+        let monitor = self.monitor.read(cx);
+        let layout = Layout::new(window.viewport_size(), monitor.settings().panels);
+        let is_paused = monitor.pinned_time().is_some();
+        let range = monitor.range();
         let theme = cx.theme();
         let border = theme.border;
         let cached = StyleRefinement::default().size_full();
@@ -243,21 +239,35 @@ impl Render for Workspace {
                 this.monitor
                     .update(cx, |monitor, cx| monitor.toggle_pause(cx));
             }))
-            .on_action(cx.listener(|this, _: &ReturnToLive, _, cx| {
-                this.monitor.update(cx, |monitor, cx| monitor.resume(cx));
-            }))
+            // macOS dims a menu item if its command has no handler. These
+            // commands have a handler only while they can change something.
+            .when(is_paused, |this| {
+                this.on_action(cx.listener(|this, _: &ReturnToLive, _, cx| {
+                    this.monitor.update(cx, |monitor, cx| monitor.resume(cx));
+                }))
+            })
+            .when(range.longer() != range, |this| {
+                this.on_action(cx.listener(|this, _: &LongerRange, _, cx| {
+                    this.monitor.update(cx, |monitor, cx| {
+                        monitor.set_range(monitor.range().longer(), cx);
+                    });
+                }))
+            })
+            .when(range.shorter() != range, |this| {
+                this.on_action(cx.listener(|this, _: &ShorterRange, _, cx| {
+                    this.monitor.update(cx, |monitor, cx| {
+                        monitor.set_range(monitor.range().shorter(), cx);
+                    });
+                }))
+            })
+            .when(!window.is_fullscreen(), |this| {
+                this.on_action(|_: &ResetWindow, window, cx| reset_window(window, cx))
+            })
+            // The arrow keys always have a handler, although a live window has
+            // no next sample. macOS plays the alert sound if a key belongs to
+            // a dimmed menu item.
             .on_action(cx.listener(|this, _: &StepBack, _, cx| this.step(-1, cx)))
             .on_action(cx.listener(|this, _: &StepForward, _, cx| this.step(1, cx)))
-            .on_action(cx.listener(|this, _: &LongerRange, _, cx| {
-                this.monitor.update(cx, |monitor, cx| {
-                    monitor.set_range(monitor.range().longer(), cx);
-                });
-            }))
-            .on_action(cx.listener(|this, _: &ShorterRange, _, cx| {
-                this.monitor.update(cx, |monitor, cx| {
-                    monitor.set_range(monitor.range().shorter(), cx);
-                });
-            }))
             .on_action(cx.listener(|this, _: &ToggleSettings, _, cx| {
                 this.title_bar
                     .update(cx, |title_bar, cx| title_bar.toggle(Popover::Settings, cx));
@@ -321,7 +331,6 @@ impl Render for Workspace {
                 this.end_process(Termination::Force, window, cx);
             }))
             .on_action(cx.listener(Self::cancel))
-            .on_action(|_: &ResetWindow, window, cx| reset_window(window, cx))
             .relative()
             .flex()
             .flex_col()
