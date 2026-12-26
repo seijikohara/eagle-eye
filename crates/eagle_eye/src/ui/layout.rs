@@ -21,7 +21,6 @@ const GPU_SHARE: f32 = 0.2;
 /// The default share of the width that the panels next to the process table
 /// take.
 const COLUMN_SHARE: f32 = 0.44;
-const COLUMN_DEFAULT_LIMIT: Pixels = px(1_100.);
 const COLUMN_MIN_WIDTH: Pixels = px(300.);
 /// The resources next to the process table, from top to bottom.
 pub const COLUMN: [Resource; 3] = [Resource::Memory, Resource::Network, Resource::Disk];
@@ -134,8 +133,7 @@ impl Layout {
         );
 
         let column_width = limit(
-            moved(Divider::ProcessTable, width)
-                .unwrap_or((width * COLUMN_SHARE).min(COLUMN_DEFAULT_LIMIT)),
+            moved(Divider::ProcessTable, width).unwrap_or(width * COLUMN_SHARE),
             COLUMN_MIN_WIDTH,
             width - TABLE_MIN_WIDTH,
         );
@@ -329,10 +327,10 @@ mod tests {
     }
 
     #[test]
-    fn a_large_window_gives_the_space_to_the_processes() {
+    fn a_large_window_keeps_the_shares_of_the_width() {
         let layout = Layout::new(size(px(3_840.), px(2_130.)), Arrangement::default());
         assert_eq!(layout.top_height(), TOP_DEFAULT_LIMIT);
-        assert_eq!(layout.column_width(), COLUMN_DEFAULT_LIMIT);
+        assert_close(layout.column_width(), px(1_689.6));
     }
 
     #[test]

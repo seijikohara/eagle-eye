@@ -557,7 +557,8 @@ fn the_columns_fill_the_table(cx: &mut TestAppContext) {
                 .fold(px(0.), |sum, placement| sum + placement.width)
         });
         let difference = rows.size.width - PANEL_PADDING * 2. - columns;
-        assert!(difference.abs() < px(0.1), "{size:?}: {difference:?}");
+        // GPUI rounds the width of the table to device pixels.
+        assert!(difference.abs() < px(0.5), "{size:?}: {difference:?}");
     }
 }
 
