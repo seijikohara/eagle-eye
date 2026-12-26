@@ -77,7 +77,7 @@ pub fn host_summary(host: &HostInfo) -> String {
         Some(gpu_cores) => format!("{} CPU and {gpu_cores} GPU cores", host.core_count()),
         None => format!("{} CPU cores", host.core_count()),
     };
-    let memory = format::memory(host.memory);
+    let memory = format::memory_component(host.memory);
     format!("{cores}, {memory} memory, macOS {}", host.os_version)
 }
 
@@ -140,7 +140,7 @@ fn memory(snapshot: &Snapshot) -> Vec<Fact> {
             format!(
                 "{} of {}",
                 format::percent(memory.used_fraction()),
-                format::memory(memory.total)
+                format::memory_component(memory.total)
             ),
         )
         .level(memory.used_fraction()),
@@ -321,12 +321,12 @@ mod tests {
         let mut host = fixtures::host();
         assert_eq!(
             host_summary(&host),
-            "10 CPU and 16 GPU cores, 32.0 GB memory, macOS 26.7"
+            "10 CPU and 16 GPU cores, 32 GB memory, macOS 26.7"
         );
         host.gpu_cores = None;
         assert_eq!(
             host_summary(&host),
-            "10 CPU cores, 32.0 GB memory, macOS 26.7"
+            "10 CPU cores, 32 GB memory, macOS 26.7"
         );
     }
 
