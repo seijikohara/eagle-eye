@@ -6,7 +6,7 @@ use gpui::{
 
 use crate::{monitor::Monitor, process_list::Column, ui::text_input};
 
-/// The key context of the window.
+/// The key context of every window.
 pub const WINDOW_CONTEXT: &str = "EagleEye";
 
 /// The website of the project.
