@@ -74,6 +74,11 @@ pub struct Battery {
     pub time_remaining: Option<Duration>,
     /// Full charge capacity compared with the design capacity, from 0 to 1.
     pub health: Option<f32>,
+    /// Full charge capacity in milliampere-hours. macOS estimates it again from
+    /// time to time.
+    pub full_capacity_mah: Option<u32>,
+    /// Full charge capacity of a new battery, in milliampere-hours.
+    pub design_capacity_mah: Option<u32>,
     /// Number of full charge cycles.
     pub cycle_count: Option<u32>,
     /// The rated power of the connected adapter, in watts.
@@ -193,27 +198,38 @@ fn system_watts(battery: &Entry) -> Option<f32> {
     (milliwatts > 0).then_some(milliwatts as f32 / 1_000.0)
 }
 
+/// Returns the internal battery, if the Mac has one.
+pub(crate) fn battery() -> Option<Battery> {
+    read_battery(&Entry::matching(BATTERY_CLASS).next()?)
+}
+
+/// The entry also holds the serial number. Never read all of its properties.
 fn read_battery(entry: &Entry) -> Option<Battery> {
-    let capacity = |key| entry.integer::<i64>(key).filter(|&capacity| capacity > 0);
+    let capacity = |key| entry.integer::<u32>(key).filter(|&capacity| capacity > 0);
     let current = entry.integer::<i64>("CurrentCapacity")?;
     let maximum = capacity("MaxCapacity")?;
-    let health = entry
-        .integer::<i64>("NominalChargeCapacity")
-        .zip(capacity("DesignCapacity"))
-        .map(|(full, design)| (full as f32 / design as f32).min(1.0));
+    let full = capacity("NominalChargeCapacity");
+    let design = capacity("DesignCapacity");
     let is_plugged_in = entry.boolean("ExternalConnected").unwrap_or(false);
     Some(Battery {
         charge: (current as f32 / maximum as f32).clamp(0.0, 1.0),
         is_charging: entry.boolean("IsCharging").unwrap_or(false),
         is_plugged_in,
         time_remaining: entry.integer("TimeRemaining").and_then(minutes_to_duration),
-        health,
+        health: full.zip(design).map(|(full, design)| health(full, design)),
+        full_capacity_mah: full,
+        design_capacity_mah: design,
         cycle_count: entry.integer("CycleCount"),
         adapter_watts: is_plugged_in
             .then(|| entry.dictionary("AdapterDetails"))
             .flatten()
             .and_then(|adapter| registry::integer(&adapter, "Watts")),
     })
+}
+
+/// Returns the share of the design capacity. A new battery can exceed it.
+fn health(full: u32, design: u32) -> f32 {
+    (full as f32 / design as f32).min(1.0)
 }
 
 fn minutes_to_duration(minutes: i64) -> Option<Duration> {
@@ -242,6 +258,12 @@ mod tests {
         assert_eq!(minutes_to_duration(UNKNOWN_MINUTES), None);
         assert_eq!(minutes_to_duration(-1), None);
         assert_eq!(minutes_to_duration(90), Some(Duration::from_secs(5_400)));
+    }
+
+    #[test]
+    fn limits_the_health_to_the_design_capacity() {
+        assert_eq!(health(4_500, 6_000), 0.75);
+        assert_eq!(health(6_100, 6_000), 1.0);
     }
 
     #[test]
