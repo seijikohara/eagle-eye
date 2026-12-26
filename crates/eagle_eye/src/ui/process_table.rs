@@ -731,17 +731,17 @@ impl ProcessTable {
                 snapshot
                     .processes
                     .iter()
-                    .find(|candidate| candidate.identity.id.pid == process.parent_pid)
+                    .find(|candidate| candidate.identity.id.pid() == process.parent_pid)
             })
             .map_or_else(
                 || process.parent_pid.to_string(),
                 |parent| format!("{} ({})", parent.identity.name, process.parent_pid),
             );
         let mut facts = vec![
-            ("PID", identity.id.pid.to_string()),
+            ("PID", identity.id.pid().to_string()),
             ("Parent", parent),
             ("User", identity.user.to_string()),
-            ("Started", format::date_time(identity.started_at)),
+            ("Started", format::date_time(identity.id.started_at())),
         ];
         match process.state {
             ProcessState::Active => {}

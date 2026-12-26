@@ -74,7 +74,7 @@ fn names(workspace: &Entity<Workspace>, cx: &VisualTestContext) -> Vec<String> {
 
 fn selected_pid(workspace: &Entity<Workspace>, cx: &VisualTestContext) -> Option<i32> {
     workspace.read_with(cx, |workspace, cx| {
-        workspace.process_table.read(cx).selected.map(|id| id.pid)
+        workspace.process_table.read(cx).selected.map(|id| id.pid())
     })
 }
 

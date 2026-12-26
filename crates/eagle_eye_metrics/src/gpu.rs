@@ -113,7 +113,7 @@ impl GpuCollector {
             processes
                 .iter()
                 .enumerate()
-                .map(|(position, process)| (process.identity.id.pid, position)),
+                .map(|(position, process)| (process.identity.id.pid(), position)),
         );
         let elapsed_nanoseconds = elapsed.as_nanos().max(1) as f32;
         for (entry, connection) in self.connections.iter_mut() {
@@ -167,7 +167,7 @@ mod tests {
         // The process with the ID 1 starts all other processes and draws nothing.
         let launchd = processes
             .iter()
-            .find(|process| process.identity.id.pid == 1)
+            .find(|process| process.identity.id.pid() == 1)
             .unwrap();
         assert_eq!(launchd.gpu, 0.0);
         assert!(
