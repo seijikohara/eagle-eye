@@ -115,11 +115,7 @@ fn read_counters(drivers: &mut KnownEntries<bool>) -> DriverCounters {
         let Some(statistics) = driver.dictionary("Statistics") else {
             continue;
         };
-        let value = |key| {
-            registry::integer(&statistics, key)
-                .and_then(|value| u64::try_from(value).ok())
-                .unwrap_or(0)
-        };
+        let value = |key| registry::integer(&statistics, key).unwrap_or(0);
         counters.bytes += Counters {
             inbound: value("Bytes (Read)"),
             outbound: value("Bytes (Write)"),

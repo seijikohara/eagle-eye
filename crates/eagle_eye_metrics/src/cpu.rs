@@ -221,10 +221,7 @@ fn core_types() -> Vec<Option<u8>> {
     };
     let mut types = Vec::new();
     for processor in processors.children(c"IODeviceTree") {
-        let Some(index) = processor
-            .integer("logical-cpu-id")
-            .and_then(|index| usize::try_from(index).ok())
-        else {
+        let Some(index) = processor.integer::<usize>("logical-cpu-id") else {
             continue;
         };
         if types.len() <= index {

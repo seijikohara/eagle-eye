@@ -189,18 +189,17 @@ impl BatteryReader {
 
 fn system_watts(battery: &Entry) -> Option<f32> {
     let telemetry = battery.dictionary("PowerTelemetryData")?;
-    let milliwatts = registry::integer(&telemetry, "SystemLoad")?;
+    let milliwatts: i64 = registry::integer(&telemetry, "SystemLoad")?;
     (milliwatts > 0).then_some(milliwatts as f32 / 1_000.0)
 }
 
 fn read_battery(entry: &Entry) -> Option<Battery> {
-    let current = entry.integer("CurrentCapacity")?;
-    let maximum = entry
-        .integer("MaxCapacity")
-        .filter(|&maximum| maximum > 0)?;
+    let capacity = |key| entry.integer::<i64>(key).filter(|&capacity| capacity > 0);
+    let current = entry.integer::<i64>("CurrentCapacity")?;
+    let maximum = capacity("MaxCapacity")?;
     let health = entry
-        .integer("NominalChargeCapacity")
-        .zip(entry.integer("DesignCapacity").filter(|&design| design > 0))
+        .integer::<i64>("NominalChargeCapacity")
+        .zip(capacity("DesignCapacity"))
         .map(|(full, design)| (full as f32 / design as f32).min(1.0));
     let is_plugged_in = entry.boolean("ExternalConnected").unwrap_or(false);
     Some(Battery {
@@ -209,14 +208,11 @@ fn read_battery(entry: &Entry) -> Option<Battery> {
         is_plugged_in,
         time_remaining: entry.integer("TimeRemaining").and_then(minutes_to_duration),
         health,
-        cycle_count: entry
-            .integer("CycleCount")
-            .and_then(|count| u32::try_from(count).ok()),
+        cycle_count: entry.integer("CycleCount"),
         adapter_watts: is_plugged_in
             .then(|| entry.dictionary("AdapterDetails"))
             .flatten()
-            .and_then(|adapter| registry::integer(&adapter, "Watts"))
-            .and_then(|watts| u32::try_from(watts).ok()),
+            .and_then(|adapter| registry::integer(&adapter, "Watts")),
     })
 }
 

@@ -2,10 +2,7 @@
 
 use std::time::SystemTime;
 
-use crate::{
-    cpu::CoreCluster,
-    sys::{registry::Entry, sysctl},
-};
+use crate::{cpu::CoreCluster, gpu, sys::sysctl};
 
 /// Facts about the Mac that do not change while it runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,10 +32,7 @@ impl HostInfo {
             os_version: text(c"kern.osproductversion"),
             memory: sysctl::read(c"hw.memsize").unwrap_or(0),
             clusters,
-            gpu_cores: Entry::matching(c"IOAccelerator")
-                .next()
-                .and_then(|accelerator| accelerator.integer("gpu-core-count"))
-                .and_then(|cores| u32::try_from(cores).ok()),
+            gpu_cores: gpu::core_count(),
             started_at: sysctl::read(c"kern.boottime").map(sysctl::system_time),
         }
     }
