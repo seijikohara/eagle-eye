@@ -63,14 +63,15 @@ pub fn leader(resource: Resource, snapshot: &Snapshot) -> Option<Leader> {
     leaders(resource, snapshot, 1).pop()
 }
 
-/// Returns up to `count` processes that use `resource`, highest use first.
+/// Returns up to `count` processes that use `resource`, highest use first. A
+/// use that the app shows as zero does not count.
 pub fn leaders(resource: Resource, snapshot: &Snapshot, count: usize) -> Vec<Leader> {
     let column = Column::for_resource(resource);
     let mut users: Vec<_> = snapshot
         .processes
         .iter()
         .filter_map(|process| Some((process, column.value(process)?)))
-        .filter(|&(_, value)| value > 0.)
+        .filter(|&(_, value)| value >= column.smallest_shown_value())
         .collect();
     // Without the process ID, processes with equal values could change their
     // places with each sample.
@@ -356,7 +357,7 @@ mod tests {
         };
         let mut processes = [
             (4, "equal 4", 20.0),
-            (1, "idle", 0.0),
+            (1, "idle", 0.04),
             (3, "equal 3", 20.0),
             (2, "busy", 40.0),
             (5, "quiet", 2.5),
