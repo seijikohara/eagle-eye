@@ -27,7 +27,7 @@ pub const LABEL_LINE_HEIGHT: Pixels = px(14.);
 const MIN_WIDTH_WITH_VALUES: Pixels = px(220.);
 const MIN_HEIGHT_WITH_VALUES: Pixels = px(44.);
 /// The space for time labels below a chart.
-const TIME_AXIS_HEIGHT: Pixels = px(20.);
+pub const TIME_AXIS_HEIGHT: Pixels = px(20.);
 /// A lower plot has no time labels, because the chart needs the space.
 const MIN_HEIGHT_WITH_TIMES: Pixels = px(100.);
 /// The smallest distance between two time labels.
@@ -141,6 +141,15 @@ pub fn value_axis_width(resource: Resource) -> Pixels {
         Resource::Cpu => px(72.),
         Resource::Gpu | Resource::Energy => px(48.),
         Resource::Memory | Resource::Network | Resource::Disk => px(60.),
+    }
+}
+
+/// Returns the share of the height above the time labels that the chart takes.
+/// Core lanes take the rest.
+pub fn chart_share(resource: Resource) -> f32 {
+    match resource {
+        Resource::Cpu => 1. - LANES_SHARE,
+        _ => 1.,
     }
 }
 

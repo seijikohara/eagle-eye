@@ -20,8 +20,8 @@ Each resource has a panel with its current value, its history, and its most impo
 | Network | Received data above the line, sent data below it | The busiest interfaces, totals since startup |
 | Disk | Read data above the line, written data below it | Free space of each volume, operations |
 
-The last line names the process that uses the resource most.
-A small panel shows fewer readings.
+Each panel also lists the processes that use the resource most.
+A small panel shows fewer readings and names only the busiest process.
 
 ### Compare all resources at one moment
 
