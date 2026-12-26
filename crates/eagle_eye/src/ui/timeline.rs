@@ -20,7 +20,7 @@ use crate::{
     ui::{
         components::floating,
         crosshair::{Crosshair, Mark},
-        plot::{LABEL_LINE_HEIGHT, Plot, PlotAreas, label_format, lane_clusters},
+        plot::{LABEL_LINE_HEIGHT, LaneCount, Plot, PlotAreas, label_format},
         scroller::Scroller,
     },
 };
@@ -102,7 +102,7 @@ impl Timeline {
 
     fn render_overlay(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let monitor = self.monitor.read(cx);
-        let clusters = lane_clusters(self.resource, monitor);
+        let lanes = LaneCount::new(self.resource, monitor);
         let time_window = monitor.window();
         let pinned = monitor.pinned_time();
         let marked = self.marked_sample(cx);
@@ -117,7 +117,7 @@ impl Timeline {
         let timeline = cx.entity();
         canvas(
             move |bounds, window, _| {
-                let areas = PlotAreas::new(bounds, &clusters);
+                let areas = PlotAreas::new(bounds, lanes);
                 let hitbox = window.insert_hitbox(areas.content(), HitboxBehavior::Normal);
                 (areas, hitbox)
             },

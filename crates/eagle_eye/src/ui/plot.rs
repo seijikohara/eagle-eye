@@ -2,6 +2,7 @@
 
 use std::{ops::Range, rc::Rc};
 
+use eagle_eye_metrics::CoreCluster;
 use gpui::{
     App, Bounds, Context, Entity, FillOptions, FillRule, Hsla, PathBuilder, PathStyle, Pixels,
     Point, SharedString, Subscription, TextAlign, Window, canvas, fill, point, prelude::*, px,
@@ -66,15 +67,15 @@ pub struct PlotAreas {
 }
 
 impl PlotAreas {
-    /// Divides `bounds`. `clusters` contains the core ranges to show as lanes.
-    pub fn new(bounds: Bounds<Pixels>, clusters: &[Range<usize>]) -> Self {
+    /// Divides `bounds` into a chart and the given lanes below it.
+    pub fn new(bounds: Bounds<Pixels>, lanes: LaneCount) -> Self {
         let has_values = bounds.size.width >= MIN_WIDTH_WITH_VALUES
             && bounds.size.height >= MIN_HEIGHT_WITH_VALUES;
         let has_times = bounds.size.height >= MIN_HEIGHT_WITH_TIMES;
         let space = |is_needed, space| if is_needed { space } else { px(0.) };
         let width = (bounds.size.width - space(has_values, VALUE_AXIS_WIDTH)).max(px(1.));
         let height = (bounds.size.height - space(has_times, TIME_AXIS_HEIGHT)).max(px(1.));
-        let lanes_height = lanes_height(clusters, height);
+        let lanes_height = lanes.height(height);
         let chart = Bounds::new(bounds.origin, size(width, height - lanes_height));
         let lanes = Bounds::new(chart.bottom_left(), size(width, lanes_height));
         Self {
@@ -95,26 +96,40 @@ impl PlotAreas {
     }
 }
 
-/// Returns the height of all lanes in a plot with the given height.
-fn lanes_height(clusters: &[Range<usize>], height: Pixels) -> Pixels {
-    let cores: usize = clusters.iter().map(ExactSizeIterator::len).sum();
-    if cores == 0 {
-        return px(0.);
+/// The core lanes that need space in a plot.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LaneCount {
+    groups: usize,
+    cores: usize,
+}
+
+impl LaneCount {
+    /// Counts the lanes in the plot of `resource`.
+    pub fn new(resource: Resource, monitor: &Monitor) -> Self {
+        let clusters = lane_clusters(resource, monitor);
+        Self {
+            groups: clusters.len(),
+            cores: clusters.iter().map(|cluster| cluster.cores.len()).sum(),
+        }
     }
-    let gaps = CLUSTER_GAP * clusters.len() as f32;
-    let pitch = (height * LANES_SHARE - gaps) / cores as f32;
-    (pitch.clamp(MIN_LANE_PITCH, MAX_LANE_PITCH) * cores as f32 + gaps).min(height / 2.)
+
+    /// Returns the height of all lanes in a plot with the given height.
+    fn height(self, plot_height: Pixels) -> Pixels {
+        if self.cores == 0 {
+            return px(0.);
+        }
+        let gaps = CLUSTER_GAP * self.groups as f32;
+        let cores = self.cores as f32;
+        let pitch = (plot_height * LANES_SHARE - gaps) / cores;
+        (pitch.clamp(MIN_LANE_PITCH, MAX_LANE_PITCH) * cores + gaps).min(plot_height / 2.)
+    }
 }
 
 /// Returns the groups of cores that the plot of `resource` shows as lanes.
-pub fn lane_clusters(resource: Resource, monitor: &Monitor) -> Vec<Range<usize>> {
+fn lane_clusters(resource: Resource, monitor: &Monitor) -> &[CoreCluster] {
     match (resource, monitor.host()) {
-        (Resource::Cpu, Some(host)) => host
-            .clusters
-            .iter()
-            .map(|cluster| cluster.cores.clone())
-            .collect(),
-        _ => Vec::new(),
+        (Resource::Cpu, Some(host)) => &host.clusters,
+        _ => &[],
     }
 }
 
@@ -161,7 +176,7 @@ impl Plot {
 
     fn prepare(&mut self, bounds: Bounds<Pixels>, cx: &App) -> (PlotAreas, Rc<Drawing>) {
         let monitor = self.monitor.read(cx);
-        let areas = PlotAreas::new(bounds, &lane_clusters(self.resource, monitor));
+        let areas = PlotAreas::new(bounds, LaneCount::new(self.resource, monitor));
         let width = areas.chart.size.width;
         if self.width != width {
             self.width = width;
@@ -229,11 +244,7 @@ impl Drawing {
                 ChartStyle::Mirrored => point.values.into_iter().fold(0., f32::max),
             })
             .fold(0., f32::max);
-        let clusters = monitor
-            .host()
-            .filter(|_| resource == Resource::Cpu)
-            .map_or(&[][..], |host| &host.clusters);
-        let lane_groups = clusters
+        let lane_groups = lane_clusters(resource, monitor)
             .iter()
             .map(|cluster| LaneGroup {
                 label: cluster.name.clone().into(),
@@ -706,10 +717,14 @@ mod tests {
     #[test]
     fn reserves_space_for_core_lanes() {
         let bounds = Bounds::new(point(px(10.), px(20.)), size(px(600.), px(270.)));
-        let without = PlotAreas::new(bounds, &[]);
+        let without = PlotAreas::new(bounds, LaneCount::default());
         assert_eq!(without.lanes.size.height, px(0.));
 
-        let with = PlotAreas::new(bounds, &[0..6, 6..10]);
+        let lanes = LaneCount {
+            groups: 2,
+            cores: 10,
+        };
+        let with = PlotAreas::new(bounds, lanes);
         assert_eq!(with.lanes.size.height, px(10. * 10. + 2. * 7.));
         assert_eq!(with.content(), without.content());
     }
@@ -717,20 +732,25 @@ mod tests {
     #[test]
     fn many_cores_leave_half_of_the_height_to_the_chart() {
         let bounds = Bounds::new(point(px(0.), px(0.)), size(px(600.), px(200.)));
-        let areas = PlotAreas::new(bounds, &[0..24, 24..32]);
+        let lanes = LaneCount {
+            groups: 2,
+            cores: 32,
+        };
+        let areas = PlotAreas::new(bounds, lanes);
         assert!(areas.lanes.size.height <= areas.chart.size.height);
     }
 
     #[test]
     fn a_small_chart_uses_the_space_of_the_labels() {
         let bounds = Bounds::new(point(px(0.), px(0.)), size(px(150.), px(80.)));
-        assert_eq!(PlotAreas::new(bounds, &[]).content(), bounds);
+        let areas = PlotAreas::new(bounds, LaneCount::default());
+        assert_eq!(areas.content(), bounds);
     }
 
     #[test]
     fn places_times_inside_the_chart() {
         let bounds = Bounds::new(point(px(100.), px(0.)), size(px(1_068.), px(200.)));
-        let areas = PlotAreas::new(bounds, &[]);
+        let areas = PlotAreas::new(bounds, LaneCount::default());
         let window = TimeWindow {
             start: 0,
             end: 10_000,
