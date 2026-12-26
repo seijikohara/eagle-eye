@@ -21,6 +21,9 @@ use crate::{
     },
 };
 
+/// The value of `sysconf(_SC_GETPW_R_SIZE_MAX)` on macOS.
+const USER_RECORD_BYTES: usize = 4_096;
+
 /// Identifies one process for the life of the Mac.
 ///
 /// macOS reuses process IDs. The start time tells two processes with the same
@@ -354,9 +357,10 @@ fn identify(kernel: &KernelProcess, users: &mut HashMap<u32, Arc<str>>) -> Proce
     }
 }
 
+/// Returns the name of an account, or its ID if the account has no name.
 fn user_name(uid: u32) -> String {
     let mut record = MaybeUninit::<libc::passwd>::uninit();
-    let mut buffer = [0; 1024];
+    let mut buffer = [0; USER_RECORD_BYTES];
     let mut found = ptr::null_mut();
     // SAFETY: Every pointer is writable for the given size.
     let status = unsafe {
@@ -368,14 +372,19 @@ fn user_name(uid: u32) -> String {
             &mut found,
         )
     };
-    // SAFETY: On success, `found` points to `record` or is null.
+    if status != 0 {
+        let error = io::Error::from_raw_os_error(status);
+        log::warn!("Cannot read the name of an account: {error}");
+        return uid.to_string();
+    }
+    // SAFETY: After a success, `found` points to `record` or is null.
     match unsafe { found.as_ref() } {
-        Some(record) if status == 0 => {
+        Some(record) => {
             // SAFETY: The name is a terminated string inside `buffer`.
             let name = unsafe { CStr::from_ptr(record.pw_name) };
             name.to_string_lossy().into_owned()
         }
-        _ => uid.to_string(),
+        None => uid.to_string(),
     }
 }
 
