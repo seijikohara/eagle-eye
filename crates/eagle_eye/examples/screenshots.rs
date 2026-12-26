@@ -1,4 +1,4 @@
-//! Renders the window with synthetic data and saves the images.
+//! Renders the windows with synthetic data and saves the images.
 //!
 //! The example uses the headless renderer of GPUI, so it needs no permission to
 //! record the screen. The images contain no data of this Mac. Only the icons
@@ -9,7 +9,8 @@
 //! ```
 //!
 //! With `--all` after the directory, the example also renders the settings, the
-//! alerts, and windows from the smallest size to the size of a 4K display.
+//! alerts, the light and the narrow System Information window, and windows from
+//! the smallest size to the size of a 4K display.
 
 use std::{fs::File, io::BufWriter, path::Path, sync::Arc};
 
@@ -22,10 +23,16 @@ use eagle_eye::{
     process_list::Column,
     settings::{LineShape, Settings},
     theme::Theme,
-    ui::Workspace,
+    ui::{
+        Workspace,
+        information::{self, InformationWindow},
+    },
     window_frame::{MIN_SIZE, PREFERRED_SIZE},
 };
-use gpui::{Action, AppContext as _, HeadlessAppContext, Modifiers, Pixels, Size, point, px, size};
+use gpui::{
+    Action, AnyWindowHandle, AppContext as _, HeadlessAppContext, Modifiers, Pixels, Size, Task,
+    point, px, size,
+};
 use image::{
     DynamicImage,
     codecs::png::{CompressionType, FilterType, PngEncoder},
@@ -38,6 +45,9 @@ const SECONDS: u64 = 900;
 const FULL_HD: Size<Pixels> = size(px(1_920.), px(1_050.));
 const QUAD_HD: Size<Pixels> = size(px(2_560.), px(1_410.));
 const ULTRA_HD: Size<Pixels> = size(px(3_840.), px(2_130.));
+
+/// A System Information window with a single column.
+const NARROW: Size<Pixels> = size(px(480.), px(736.));
 
 /// The number of background services in the additional images.
 const SERVICES: usize = 400;
@@ -73,6 +83,7 @@ fn main() -> Result<()> {
     let directory = arguments
         .next()
         .context("Pass the directory for the images")?;
+    let directory = Path::new(&directory);
     let is_complete = arguments.any(|argument| argument == "--all");
     let mut scenes = vec![
         Scene::new("dashboard-dark", Theme::dark),
@@ -138,21 +149,59 @@ fn main() -> Result<()> {
         }
     }
     for scene in scenes {
-        render(&scene, Path::new(&directory))
-            .with_context(|| format!("Failed to render {}", scene.name))?;
+        render(&scene, directory).with_context(|| format!("Failed to render {}", scene.name))?;
+    }
+    let mut scenes = vec![(
+        "information-dark",
+        Theme::dark as fn() -> Theme,
+        information::PREFERRED_SIZE,
+    )];
+    if is_complete {
+        scenes.push((
+            "information-light",
+            Theme::light,
+            information::PREFERRED_SIZE,
+        ));
+        scenes.push(("information-narrow-dark", Theme::dark, NARROW));
+    }
+    for (name, theme, size) in scenes {
+        render_information(name, theme, size, directory)
+            .with_context(|| format!("Failed to render {name}"))?;
     }
     Ok(())
 }
 
-fn render(scene: &Scene, directory: &Path) -> Result<()> {
+/// Creates an app without a display.
+fn app(theme: fn() -> Theme) -> HeadlessAppContext {
     let text_system = gpui_platform::current_platform(true).text_system();
     let mut cx = HeadlessAppContext::with_platform(text_system, Arc::new(Assets), || {
         gpui_platform::current_headless_renderer()
     });
     cx.update(|cx| {
-        cx.set_global((scene.theme)());
+        cx.set_global(theme());
         actions::init(cx);
     });
+    cx
+}
+
+fn render_information(
+    name: &str,
+    theme: fn() -> Theme,
+    size: Size<Pixels>,
+    directory: &Path,
+) -> Result<()> {
+    let mut cx = app(theme);
+    let window = cx.open_window(size, |window, cx| {
+        cx.new(|cx| InformationWindow::new(|_| Task::ready(fixtures::readings()), window, cx))
+    })?;
+    cx.run_until_parked();
+    // GPUI announces the appearance of a new window, which replaces the theme.
+    cx.update(|cx| cx.set_global(theme()));
+    save(&mut cx, window.into(), name, directory)
+}
+
+fn render(scene: &Scene, directory: &Path) -> Result<()> {
+    let mut cx = app(scene.theme);
     let window = cx.open_window(scene.size, |window, cx| {
         let monitor = cx.new(|_| {
             let snapshots =
@@ -190,10 +239,20 @@ fn render(scene: &Scene, directory: &Path) -> Result<()> {
     // The first frame requests the app icons, and the second frame shows them.
     cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))?;
     cx.run_until_parked();
-    cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))?;
-    let path = directory.join(format!("{}.png", scene.name));
+    save(&mut cx, window.into(), scene.name, directory)
+}
+
+/// Draws the window and writes the image.
+fn save(
+    cx: &mut HeadlessAppContext,
+    window: AnyWindowHandle,
+    name: &str,
+    directory: &Path,
+) -> Result<()> {
+    cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx))?;
+    let path = directory.join(format!("{name}.png"));
     // The window is opaque, so the image needs no transparency.
-    let image = DynamicImage::from(cx.capture_screenshot(window.into())?).into_rgb8();
+    let image = DynamicImage::from(cx.capture_screenshot(window)?).into_rgb8();
     let file = BufWriter::new(File::create(&path)?);
     image.write_with_encoder(PngEncoder::new_with_quality(
         file,
