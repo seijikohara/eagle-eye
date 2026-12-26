@@ -2,23 +2,33 @@
 
 use eagle_eye_metrics::{ProcessDetails, ProcessId, ProcessSample, ProcessState, process_details};
 use gpui::{
-    Context, Div, Entity, EventEmitter, FontWeight, IntoElement, Pixels, Render, Role,
-    SharedString, Subscription, Task, Window, div, img, prelude::*, px,
+    Bounds, Context, Div, Entity, EventEmitter, FontWeight, Hsla, IntoElement, Pixels, Render,
+    Role, SharedString, Subscription, Task, Window, canvas, div, fill, img, point, prelude::*, px,
+    size,
 };
 
 use crate::{
     actions::{self, ForceQuitProcess, QuitProcess},
     assets::Icon,
     format,
-    theme::{ActiveTheme as _, Theme},
+    process_list::Column,
+    resource::Resource,
+    theme::{ActiveTheme as _, Theme, tabular_digits},
+    trends::RecentUse,
     ui::{
         app_icons::{AppIcons, ProcessIcon},
         components::{Button, PANEL_PADDING, TITLE_BAND_HEIGHT, fact_row, icon, tooltip},
+        process_row::bars,
     },
 };
 
 const ICON_SIZE: Pixels = px(32.);
 const LABEL_WIDTH: Pixels = px(88.);
+const CHART_LABEL_HEIGHT: Pixels = px(17.);
+/// The height of a chart with its baseline.
+const CHART_HEIGHT: Pixels = px(24.);
+const LINE_THICKNESS: Pixels = px(1.);
+const AREA_OPACITY: f32 = 0.28;
 
 /// Announces that the user closed the details.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,6 +39,8 @@ pub struct Inspector {
     id: Option<ProcessId>,
     /// `None` if the sample does not contain the process.
     process: Option<ProcessSample>,
+    /// The use of each resource up to the displayed sample.
+    recent_use: Vec<(Column, RecentUse)>,
     /// The name and the PID of the parent process.
     parent: String,
     details: Option<ProcessDetails>,
@@ -44,6 +56,7 @@ impl Inspector {
         Self {
             id: None,
             process: None,
+            recent_use: Vec::new(),
             parent: String::new(),
             details: None,
             details_task: Task::ready(()),
@@ -53,11 +66,12 @@ impl Inspector {
     }
 
     /// Shows the process with the given ID. `processes` belong to the displayed
-    /// sample.
+    /// sample, and `recent_use` ends with it.
     pub fn show(
         &mut self,
         id: Option<ProcessId>,
         processes: &[ProcessSample],
+        recent_use: Vec<(Column, RecentUse)>,
         cx: &mut Context<Self>,
     ) {
         if self.id != id {
@@ -65,6 +79,7 @@ impl Inspector {
             self.details = None;
             self.details_task = Task::ready(());
         }
+        self.recent_use = recent_use;
         let Some(id) = id else {
             self.process = None;
             return;
@@ -110,7 +125,8 @@ impl Inspector {
             .or_else(|| process.identity.path.clone())
     }
 
-    fn facts(&self, process: &ProcessSample) -> Vec<(&'static str, String)> {
+    /// Returns the facts that identify the process.
+    fn identity_facts(&self, process: &ProcessSample) -> Vec<(&'static str, String)> {
         let identity = &process.identity;
         let mut facts = vec![
             ("PID", identity.id.pid().to_string()),
@@ -123,6 +139,12 @@ impl Inspector {
             ProcessState::Stopped => facts.push(("State", "Stopped".to_owned())),
             ProcessState::Zombie => facts.push(("State", "Zombie".to_owned())),
         }
+        facts
+    }
+
+    /// Returns the facts about the resource use that the charts do not show.
+    fn use_facts(&self, process: &ProcessSample) -> Vec<(&'static str, String)> {
+        let mut facts = Vec::new();
         if let Some(details) = &self.details {
             if let Some(threads) = details.threads {
                 facts.push(("Threads", threads.to_string()));
@@ -146,6 +168,103 @@ impl Inspector {
         }
         facts
     }
+}
+
+/// Returns the charts of the measurements that macOS reports for `process`.
+fn charts(process: &ProcessSample, recent_use: &[(Column, RecentUse)]) -> Vec<Chart> {
+    recent_use
+        .iter()
+        .filter_map(|&(column, shares)| {
+            Some(Chart {
+                resource: column.resource()?,
+                label: column.name(),
+                value: column.text_with_unit(process),
+                is_zero: column.value(process)? < column.smallest_shown_value(),
+                shares,
+            })
+        })
+        .collect()
+}
+
+/// The recent use of one resource with its current value.
+struct Chart {
+    resource: Resource,
+    label: &'static str,
+    value: String,
+    /// Whether the value looks like zero.
+    is_zero: bool,
+    shares: RecentUse,
+}
+
+impl Chart {
+    fn render(self, theme: &Theme) -> Div {
+        let Self { shares, .. } = self;
+        let (color, grid) = (theme.resource(self.resource), theme.grid);
+        let value_color = if self.is_zero {
+            theme.text_faint
+        } else {
+            theme.text
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .h(CHART_LABEL_HEIGHT)
+                    .child(div().text_color(theme.text_muted).child(self.label))
+                    .child(
+                        div()
+                            .text_color(value_color)
+                            .font_features(tabular_digits())
+                            .child(self.value),
+                    ),
+            )
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, (), window, _| paint_chart(&shares, bounds, color, grid, window),
+                )
+                .h(CHART_HEIGHT),
+            )
+    }
+}
+
+/// Draws a line above a translucent area, as the charts of the panels do. A
+/// constant value then does not become a heavy block.
+fn paint_chart(
+    shares: &RecentUse,
+    bounds: Bounds<Pixels>,
+    color: Hsla,
+    grid: Hsla,
+    window: &mut Window,
+) {
+    let line = |origin, width| Bounds::new(origin, size(width, LINE_THICKNESS));
+    let baseline = point(bounds.left(), bounds.bottom() - LINE_THICKNESS);
+    let area = Bounds::from_corners(bounds.origin, point(bounds.right(), baseline.y));
+    let pixel = px(1. / window.scale_factor());
+    // The shapes do not overlap, so they can share one layer.
+    window.paint_layer(|window| {
+        window.paint_quad(fill(line(baseline, bounds.size.width), grid));
+        for bar in bars(shares, area, pixel) {
+            let below_line = bar.origin + point(px(0.), LINE_THICKNESS);
+            let bottom_right = bar.bottom_right();
+            window.paint_quad(fill(line(bar.origin, bar.size.width), color));
+            window.paint_quad(fill(
+                Bounds::from_corners(below_line, bottom_right),
+                color.opacity(AREA_OPACITY),
+            ));
+        }
+    });
+}
+
+fn render_facts(facts: Vec<(&'static str, String)>, theme: &Theme) -> Div {
+    let rows = facts
+        .into_iter()
+        .map(|(label, value)| fact_row(label, value, LABEL_WIDTH, theme));
+    div().flex().flex_col().gap_1().children(rows)
 }
 
 /// Describes the parent of `process`. The sample can lack the parent.
@@ -267,30 +386,31 @@ impl Render for Inspector {
         };
 
         let identity = &process.identity;
-        let facts = self
-            .facts(process)
-            .into_iter()
-            .map(|(label, value)| fact_row(label, value, LABEL_WIDTH, theme));
+        let charts = charts(process, &self.recent_use).into_iter();
+        let use_facts = self.use_facts(process);
         let title = render_title(identity.name.clone(), process_icon, close, theme);
-        let content =
-            div()
-                .flex()
-                .flex_col()
-                .flex_none()
-                .gap_3()
-                .pb_4()
-                .when(!identity.id.is_kernel(), |this| {
-                    this.child(render_buttons())
-                })
-                .child(div().flex().flex_col().gap_1().children(facts))
-                .when(process.usage.is_none(), |this| {
-                    this.child(div().text_size(px(11.)).text_color(theme.text_faint).child(
-                        "macOS shows the resource use of this process only to administrators.",
-                    ))
-                })
-                .when_some(self.command(process), |this, command| {
-                    this.child(render_command(command.into(), theme))
-                });
+        let content = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap_3()
+            .pb_4()
+            .when(!identity.id.is_kernel(), |this| {
+                this.child(render_buttons())
+            })
+            .child(render_facts(self.identity_facts(process), theme))
+            .children(charts.map(|chart| chart.render(theme)))
+            .when(!use_facts.is_empty(), |this| {
+                this.child(render_facts(use_facts, theme))
+            })
+            .when(process.usage.is_none(), |this| {
+                this.child(div().text_size(px(11.)).text_color(theme.text_faint).child(
+                    "macOS shows the other readings of this process only to administrators.",
+                ))
+            })
+            .when_some(self.command(process), |this, command| {
+                this.child(render_command(command.into(), theme))
+            });
         panel.child(title).child(content)
     }
 }
@@ -300,7 +420,7 @@ mod tests {
     use gpui::TestAppContext;
 
     use super::*;
-    use crate::fixtures;
+    use crate::{fixtures, trends::Trends};
 
     #[gpui::test]
     fn only_a_process_that_uses_the_neural_engine_has_its_memory(cx: &mut TestAppContext) {
@@ -312,7 +432,7 @@ mod tests {
                 .iter()
                 .find(|process| process.identity.name == name)
                 .unwrap();
-            let facts = inspector.read_with(cx, |inspector, _| inspector.facts(process));
+            let facts = inspector.read_with(cx, |inspector, _| inspector.use_facts(process));
             facts
                 .into_iter()
                 .find(|(label, _)| *label == "Neural Engine memory")
@@ -320,6 +440,36 @@ mod tests {
         };
         assert_eq!(memory("photoanalysisd").as_deref(), Some("148 MB"));
         assert_eq!(memory("Photos"), None);
+    }
+
+    /// Returns the labels and the values of the charts for the process `name`.
+    fn labels(name: &str) -> Vec<(&'static str, String)> {
+        let snapshot = fixtures::snapshot(0);
+        let trends = Trends::from_samples([&snapshot]);
+        let process = snapshot
+            .processes
+            .iter()
+            .find(|process| process.identity.name == name)
+            .unwrap();
+        let recent_use = Column::MEASUREMENTS.map(|column| {
+            let shares = trends.recent_use(process.identity.id, column).unwrap();
+            (column, shares)
+        });
+        charts(process, &recent_use)
+            .into_iter()
+            .map(|chart| (chart.label, chart.value))
+            .collect()
+    }
+
+    #[test]
+    fn a_process_has_a_chart_for_each_measurement() {
+        let labels = labels("Photos").into_iter().map(|(label, _)| label);
+        assert!(labels.eq(["CPU", "Memory", "GPU", "Network", "Disk", "Power"]));
+    }
+
+    #[test]
+    fn a_process_of_another_user_has_only_charts_with_readings() {
+        assert_eq!(labels("logd"), [("GPU", "0.0%".to_owned())]);
     }
 
     #[test]

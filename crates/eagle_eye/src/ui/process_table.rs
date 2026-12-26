@@ -127,8 +127,15 @@ impl ProcessTable {
             .map_or(&[][..], |snapshot| &snapshot.processes);
         self.rows = arrange(processes, &self.options);
         self.total = processes.len();
+        let recent_use = self.selected.map_or_else(Vec::new, |id| {
+            let trends = monitor.trends();
+            Column::MEASUREMENTS
+                .into_iter()
+                .filter_map(|column| Some((column, trends.recent_use(id, column)?)))
+                .collect()
+        });
         self.inspector.update(cx, |inspector, cx| {
-            inspector.show(self.selected, processes, cx);
+            inspector.show(self.selected, processes, recent_use, cx);
         });
         cx.notify();
     }
