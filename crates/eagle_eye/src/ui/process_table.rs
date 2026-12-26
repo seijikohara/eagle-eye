@@ -16,7 +16,7 @@ use crate::{
     assets::Icon,
     monitor::Monitor,
     process_list::{Column, Direction, Options, Row, Sort, arrange},
-    theme::{ActiveTheme as _, tabular_digits},
+    theme::{ActiveTheme as _, Theme, tabular_digits},
     trends::Trend,
     ui::{
         app_icons::{AppIcons, ProcessIcon},
@@ -426,7 +426,7 @@ impl ProcessTable {
             .map(|is_expanded| self.render_toggle(index, id, is_expanded, cx).ml(indent));
         let content = RowContent {
             icon,
-            icon_color: theme.text_faint,
+            icon_color: self.quiet_color(row, theme),
             // In a tree, the toggle has its space in each row.
             indent: if self.options.is_tree {
                 indent + TOGGLE_WIDTH + TOGGLE_GAP
@@ -510,13 +510,23 @@ impl ProcessTable {
             }))
     }
 
+    /// Returns the color of zeros, unavailable values, and generic icons. The
+    /// faint color has too little contrast on the background of the selected row.
+    fn quiet_color(&self, row: &Row, theme: &Theme) -> Hsla {
+        if self.selected == Some(row.process.identity.id) {
+            theme.text_muted
+        } else {
+            theme.text_faint
+        }
+    }
+
     pub(super) fn cell(&self, column: Column, row: &Row, cx: &App) -> Cell {
         let theme = cx.theme();
         let is_sorted = self.options.sort.column == column;
         let color = match column.value(&row.process) {
             _ if column == Column::Name => theme.text,
-            None if column.is_measurement() => theme.text_faint,
-            Some(value) if value < column.smallest_shown_value() => theme.text_faint,
+            None if column.is_measurement() => self.quiet_color(row, theme),
+            Some(value) if value < column.smallest_shown_value() => self.quiet_color(row, theme),
             Some(_) if is_sorted => theme.text,
             _ => theme.text_muted,
         };
