@@ -263,11 +263,26 @@ fn core_types() -> Vec<Option<u8>> {
     types
 }
 
+/// Returns the letter that the device tree uses for the cores of `group`.
+///
+/// The letter `P` always means the fastest cores. macOS calls them "Performance"
+/// up to the M4 generation. Since the M5 generation, it calls them "Super", and
+/// "Performance" is the name of the cores with the letter `M`.
+fn type_letter(group: &CoreGroup, groups: &[CoreGroup]) -> Option<u8> {
+    match group.name.as_str() {
+        "Super" => Some(b'P'),
+        "Performance" if groups.iter().any(|group| group.name == "Super") => Some(b'M'),
+        "Performance" => Some(b'P'),
+        "Efficiency" => Some(b'E'),
+        _ => None,
+    }
+}
+
 /// Groups cores by type.
 ///
-/// The kernel numbers cores in hardware order, which differs between chips.
-/// The device tree names the type of each core with the first letter of its
-/// performance level. If the two sources disagree, all cores form one group.
+/// The kernel numbers cores in hardware order, which differs between chips. The
+/// device tree contains the type of each core. If it does not match the
+/// performance levels, all cores form one group.
 fn arrange_cores(
     core_count: usize,
     core_types: &[Option<u8>],
@@ -276,10 +291,11 @@ fn arrange_cores(
     let mut order = Vec::with_capacity(core_count);
     let mut clusters = Vec::with_capacity(groups.len());
     for group in groups {
+        let Some(letter) = type_letter(group, groups) else {
+            break;
+        };
         let start = order.len();
-        order.extend((0..core_count).filter(|&index| {
-            core_types.get(index).copied().flatten() == group.name.bytes().next()
-        }));
+        order.extend((0..core_count).filter(|&index| core_types.get(index) == Some(&Some(letter))));
         if order.len() - start != group.cores {
             break;
         }
@@ -368,11 +384,39 @@ mod tests {
     }
 
     #[test]
+    fn separates_the_core_types_of_the_m5_generation() {
+        let arrange = |letters: &[u8], groups: &[CoreGroup]| {
+            let types: Vec<_> = letters.iter().copied().map(Some).collect();
+            arrange_cores(types.len(), &types, groups)
+        };
+        let cluster = |name: &str, cores| CoreCluster {
+            name: name.to_owned(),
+            cores,
+        };
+
+        let (order, clusters) = arrange(b"EEEPP", &[group("Super", 2), group("Efficiency", 3)]);
+        assert_eq!(order, [3, 4, 0, 1, 2]);
+        assert_eq!(
+            clusters,
+            [cluster("Super", 0..2), cluster("Efficiency", 2..5)]
+        );
+
+        let (order, clusters) = arrange(b"MMMPP", &[group("Super", 2), group("Performance", 3)]);
+        assert_eq!(order, [3, 4, 0, 1, 2]);
+        assert_eq!(
+            clusters,
+            [cluster("Super", 0..2), cluster("Performance", 2..5)]
+        );
+    }
+
+    #[test]
     fn uses_one_cluster_when_core_types_are_unknown() {
-        let (order, clusters) = arrange_cores(4, &[], &[]);
-        assert_eq!(order, [0, 1, 2, 3]);
-        assert_eq!(clusters.len(), 1);
-        assert_eq!(clusters[0].cores, 0..4);
+        for (types, groups) in [(&[][..], &[][..]), (&[None; 4], &[group("Other", 4)])] {
+            let (order, clusters) = arrange_cores(4, types, groups);
+            assert_eq!(order, [0, 1, 2, 3]);
+            assert_eq!(clusters.len(), 1);
+            assert_eq!(clusters[0].cores, 0..4);
+        }
     }
 
     #[test]
