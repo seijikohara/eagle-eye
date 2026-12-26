@@ -102,22 +102,23 @@ impl Timeline {
 
     fn render_overlay(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let monitor = self.monitor.read(cx);
-        let lanes = LaneCount::new(self.resource, monitor);
+        let resource = self.resource;
+        let lanes = LaneCount::new(resource, monitor);
         let time_window = monitor.window();
         let pinned = monitor.pinned_time();
         let marked = self.marked_sample(cx);
         let marked_time = marked.as_ref().map(|&(_, time, _)| time);
         // The chart below the pointer shows the readout instead.
         let tag = marked
-            .filter(|(mark, ..)| mark.source != self.resource)
-            .map(|(_, time, snapshot)| (time, self.resource.headline(&snapshot)));
+            .filter(|(mark, ..)| mark.source != resource)
+            .map(|(_, time, snapshot)| (time, resource.headline(&snapshot)));
         let theme = cx.theme();
         let (pin_color, mark_color) = (theme.text, theme.text_faint);
         let (tag_color, tag_background) = (theme.text, theme.raised);
         let timeline = cx.entity();
         canvas(
             move |bounds, window, _| {
-                let areas = PlotAreas::new(bounds, lanes);
+                let areas = PlotAreas::new(bounds, resource, lanes);
                 let hitbox = window.insert_hitbox(areas.content(), HitboxBehavior::Normal);
                 (areas, hitbox)
             },
