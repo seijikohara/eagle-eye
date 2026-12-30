@@ -1,9 +1,11 @@
 //! The title bar with the commands for the whole window.
 
+use std::rc::Rc;
+
 use eagle_eye_metrics::HostInfo;
 use gpui::{
-    Context, Entity, FontWeight, IntoElement, MouseButton, MouseDownEvent, Pixels, Render, Role,
-    Subscription, Window, deferred, div, prelude::*, px,
+    Context, Div, Entity, FontWeight, Hsla, IntoElement, MouseButton, MouseDownEvent, Pixels,
+    Render, Role, SharedString, Stateful, Subscription, Window, deferred, div, prelude::*, px,
 };
 
 use crate::{
@@ -15,6 +17,7 @@ use crate::{
     facts::host_summary,
     format,
     history::system_time,
+    login_item::{self, LoginItem, MainApp, Status},
     monitor::Monitor,
     process_list::Column,
     resource::TimeRange,
@@ -31,6 +34,9 @@ const WINDOW_BUTTONS_WIDTH: Pixels = px(86.);
 /// The number of alerts that the list shows.
 const LISTED_ALERTS: usize = 8;
 
+/// The name of the setting that starts the app at login.
+pub(super) const LOGIN_ITEM_NAME: &str = "Start at login";
+
 /// A surface that a button in the title bar shows and hides.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Popover {
@@ -42,6 +48,11 @@ pub enum Popover {
 pub struct TitleBar {
     monitor: Entity<Monitor>,
     pub(super) popover: Option<Popover>,
+    pub(super) login_item: Rc<dyn LoginItem>,
+    /// The status of the login item when the settings last read it.
+    pub(super) login_status: Status,
+    /// The reason why the last change of the login item failed.
+    pub(super) login_error: Option<SharedString>,
     _observation: Subscription,
 }
 
@@ -51,18 +62,45 @@ impl TitleBar {
         Self {
             monitor,
             popover: None,
+            login_item: Rc::new(MainApp),
+            login_status: Status::default(),
+            login_error: None,
             _observation: observation,
         }
     }
 
     /// Shows `popover` instead of the current one, or hides it.
     pub fn toggle(&mut self, popover: Popover, cx: &mut Context<Self>) {
-        self.popover = (self.popover != Some(popover)).then_some(popover);
-        cx.notify();
+        if self.popover == Some(popover) {
+            self.hide_popover(cx);
+        } else {
+            self.show(popover, cx);
+        }
     }
 
     pub fn show(&mut self, popover: Popover, cx: &mut Context<Self>) {
         self.popover = Some(popover);
+        self.login_error = None;
+        self.update_login_status(cx);
+        cx.notify();
+    }
+
+    /// Reads the status of the login item again if the settings are visible.
+    /// The user can change the status in the System Settings.
+    pub fn update_login_status(&mut self, cx: &mut Context<Self>) {
+        if self.popover == Some(Popover::Settings) {
+            self.login_status = self.login_item.status();
+            cx.notify();
+        }
+    }
+
+    /// Changes whether macOS starts the app when the user logs in.
+    pub fn change_login_item(&mut self, is_enabled: bool, cx: &mut Context<Self>) {
+        self.login_error = login_item::change(&*self.login_item, is_enabled)
+            .inspect_err(|error| log::warn!("Cannot change the login item: {error}"))
+            .err()
+            .map(SharedString::from);
+        self.login_status = self.login_item.status();
         cx.notify();
     }
 
@@ -185,6 +223,7 @@ impl TitleBar {
                     .text_color(cx.theme().text_muted)
                     .child("More frames, shorter intervals, and curves use more energy."),
             )
+            .child(self.render_login_item(cx))
             .child(
                 div().flex().child(
                     Button::new("restore-defaults", "Restore defaults")
@@ -217,18 +256,39 @@ impl TitleBar {
                 });
             },
         );
-        div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
-            .child(options.ml(px(-8.)))
-            .child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(theme.text_muted)
-                    .child(explanation),
-            )
+        labeled_options(name, options, explanation, theme.text_muted)
+    }
+
+    fn render_login_item(&self, cx: &Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let title_bar = cx.weak_entity();
+        let options = radio_group(
+            LOGIN_ITEM_NAME,
+            &[false, true],
+            self.login_status == Status::On,
+            |is_enabled| if is_enabled { "On" } else { "Off" },
+            theme,
+            move |is_enabled, cx| {
+                title_bar
+                    .update(cx, |this, cx| this.change_login_item(is_enabled, cx))
+                    .ok();
+            },
+        )
+        .debug_selector(|| LOGIN_ITEM_NAME.to_owned());
+        let (explanation, color) = match (&self.login_error, self.login_status) {
+            (Some(error), _) => (error.clone(), theme.critical),
+            (None, Status::Blocked) => (
+                "The System Settings block the start. Select On to open them, and allow \
+                 Eagle Eye there."
+                    .into(),
+                theme.text_muted,
+            ),
+            (None, Status::Off | Status::On) => (
+                "macOS starts Eagle Eye when you log in.".into(),
+                theme.text_muted,
+            ),
+        };
+        labeled_options(LOGIN_ITEM_NAME, options, explanation, color)
     }
 
     fn render_alerts(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -306,6 +366,27 @@ impl TitleBar {
                 ),
             )
     }
+}
+
+/// Creates a setting: its name, its options, and a small text below them.
+fn labeled_options(
+    name: &'static str,
+    options: Stateful<Div>,
+    text: impl Into<SharedString>,
+    text_color: Hsla,
+) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
+        .child(options.ml(px(-8.)))
+        .child(
+            div()
+                .text_size(px(11.))
+                .text_color(text_color)
+                .child(text.into()),
+        )
 }
 
 impl Render for TitleBar {

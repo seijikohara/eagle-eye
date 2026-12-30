@@ -132,9 +132,15 @@ To open the settings, press <kbd>⌘,</kbd> or click the last button in the titl
 | Update interval | 0.5 s, **1 s**, 2 s, 5 s | The time between two samples |
 | Chart motion | **Off**, 30 fps, 60 fps | The charts move with each sample, or continuously with up to this frame rate |
 | Chart lines | **Straight**, Curved | The shape of the line between two samples |
+| Start at login | **Off**, On | macOS starts Eagle Eye when you log in |
 
 Bold values are the defaults. They need the least energy at one sample per second.
 [Performance](../README.md#performance) shows the cost of the other values.
+
+While **Start at login** is on, the System Settings list Eagle Eye in the login items.
+If you remove it there, the setting changes to **Off**.
+macOS asks for a new [approval](../README.md#approve-the-app) after each update.
+Start the app once after an update and approve it, so that it can start at the next login.
 
 Drag a border to change the size of the panels next to it.
 

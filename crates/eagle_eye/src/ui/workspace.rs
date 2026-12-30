@@ -39,7 +39,7 @@ pub struct Workspace {
     /// The charts only observe the scroller, so the window owns it.
     _scroller: Entity<Scroller>,
     pub(super) menu_state: Option<MenuState>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
 }
 
 impl Focusable for Workspace {
@@ -57,6 +57,12 @@ impl Workspace {
             cx.observe(&monitor, |this, _, cx| this.update_menus(cx)),
             cx.observe(&process_table, |this, _, cx| this.update_menus(cx)),
             follow_appearance(window, cx),
+            cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() {
+                    this.title_bar
+                        .update(cx, |title_bar, cx| title_bar.update_login_status(cx));
+                }
+            }),
         ];
         let mut workspace = Self {
             title_bar: cx.new(|cx| TitleBar::new(monitor.clone(), cx)),
@@ -297,6 +303,8 @@ impl Render for Workspace {
                 this.monitor.update(cx, |monitor, cx| {
                     monitor.change_settings(Settings::default(), cx);
                 });
+                this.title_bar
+                    .update(cx, |title_bar, cx| title_bar.change_login_item(false, cx));
             }))
             .on_drag_move(
                 cx.listener(|this, drag: &DragMoveEvent<Divider>, window, cx| {
