@@ -1,6 +1,6 @@
 //! Tests of the window as a whole.
 
-use std::time::Duration;
+use std::{rc::Rc, time::Duration};
 
 use gpui::{
     AppContext as _, Context, Entity, FocusHandle, Focusable as _, InteractiveElement as _,
@@ -13,12 +13,13 @@ use super::{
     Workspace,
     components::{PANEL_PADDING, TITLE_BAND_HEIGHT, VERSION, window_root},
     layout::{Arrangement, Divider, Layout, TITLE_BAR_HEIGHT},
-    title_bar::Popover,
+    title_bar::{LOGIN_ITEM_NAME, Popover},
 };
 use crate::{
     actions::{self, MenuState},
     fixtures,
     history::Millis,
+    login_item::{LoginItem as _, Status, fake::FakeLoginItem},
     monitor::Monitor,
     process_list::Column,
     resource::{Resource, TimeRange},
@@ -385,6 +386,99 @@ fn a_click_changes_a_setting(cx: &mut TestAppContext) {
     cx.simulate_click(option, Modifiers::default());
     let settings = workspace.read_with(cx, |workspace, cx| workspace.monitor.read(cx).settings());
     assert_eq!(settings.interval, UpdateInterval::HalfSecond);
+}
+
+/// Replaces the login item of the app, and shows the settings.
+fn show_login_item(
+    item: FakeLoginItem,
+    workspace: &Entity<Workspace>,
+    cx: &mut VisualTestContext,
+) -> Rc<FakeLoginItem> {
+    let item = Rc::new(item);
+    workspace.update(cx, |workspace, cx| {
+        let item = item.clone();
+        workspace
+            .title_bar
+            .update(cx, |title_bar, _| title_bar.login_item = item);
+    });
+    cx.simulate_keystrokes("cmd-,");
+    item
+}
+
+/// Clicks one of the two options of the login item.
+fn click_login_item(is_enabled: bool, cx: &mut VisualTestContext) {
+    let options = cx.debug_bounds(LOGIN_ITEM_NAME).unwrap();
+    // "Off" is the first option, and "On" is next to it.
+    let x = if is_enabled { px(48.) } else { px(12.) };
+    let option = point(options.left() + x, options.center().y);
+    cx.simulate_click(option, Modifiers::default());
+}
+
+fn login_status(workspace: &Entity<Workspace>, cx: &VisualTestContext) -> Status {
+    workspace.read_with(cx, |workspace, cx| {
+        workspace.title_bar.read(cx).login_status
+    })
+}
+
+#[gpui::test]
+fn a_click_changes_the_login_item(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    let item = show_login_item(FakeLoginItem::default(), &workspace, cx);
+
+    click_login_item(true, cx);
+    assert_eq!(login_status(&workspace, cx), Status::On);
+
+    click_login_item(false, cx);
+    assert_eq!(login_status(&workspace, cx), Status::Off);
+    assert_eq!(*item.calls.borrow(), ["register", "unregister"]);
+}
+
+#[gpui::test]
+fn the_settings_show_why_the_login_item_did_not_change(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    let item = FakeLoginItem {
+        error: Some("Operation not permitted"),
+        ..FakeLoginItem::default()
+    };
+    show_login_item(item, &workspace, cx);
+    let error = |cx: &VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            workspace.title_bar.read(cx).login_error.clone()
+        })
+    };
+
+    click_login_item(true, cx);
+    assert_eq!(error(cx).as_deref(), Some("Operation not permitted"));
+    assert_eq!(login_status(&workspace, cx), Status::Off);
+
+    cx.simulate_keystrokes("cmd-, cmd-,");
+    assert_eq!(error(cx), None);
+}
+
+#[gpui::test]
+fn the_settings_follow_the_system_settings(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    let item = show_login_item(FakeLoginItem::new(Status::On), &workspace, cx);
+    assert_eq!(login_status(&workspace, cx), Status::On);
+
+    cx.deactivate_window();
+    item.status.set(Status::Blocked);
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    assert_eq!(login_status(&workspace, cx), Status::Blocked);
+}
+
+#[gpui::test]
+fn the_reset_removes_the_login_item(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    let item = show_login_item(FakeLoginItem::new(Status::On), &workspace, cx);
+
+    cx.dispatch_action(actions::ResetPanels);
+    assert_eq!(item.status(), Status::On);
+
+    cx.dispatch_action(actions::RestoreDefaults);
+    assert_eq!(item.status(), Status::Off);
+    assert_eq!(login_status(&workspace, cx), Status::Off);
 }
 
 #[gpui::test]

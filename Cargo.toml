@@ -64,6 +64,12 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
 ] }
 objc2-io-kit = "0.3"
 objc2-metal = { version = "0.3", default-features = false, features = ["MTLDevice"] }
+objc2-service-management = { version = "0.3", default-features = false, features = [
+    "SMAppService",
+    "objc2",
+    "objc2-foundation",
+    "std",
+] }
 raw-window-handle = "0.6"
 unicode-segmentation = "1"
 
