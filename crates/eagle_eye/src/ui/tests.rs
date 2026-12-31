@@ -640,6 +640,37 @@ fn a_drag_on_a_control_of_the_title_bar_does_not_move_the_window(cx: &mut TestAp
     }
 }
 
+/// GPUI does not repeat the accessibility nodes of a view that it does not draw again.
+#[gpui_kit::test]
+fn voiceover_keeps_the_parts_that_did_not_change(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    cx.simulate_keystrokes("down");
+    let process = names(&workspace, cx).remove(0);
+    let parts = [
+        "Settings",
+        "CPU history",
+        "Filter processes",
+        "Selected process",
+        &process,
+    ];
+    cx.simulate_accessibility_activation();
+    let changes: [fn(&mut Workspace, &mut Context<Workspace>); 3] = [
+        |workspace, cx| workspace.title_bar.update(cx, |_, cx| cx.notify()),
+        |workspace, cx| workspace.toolbar.update(cx, |_, cx| cx.notify()),
+        |workspace, cx| workspace.panels[0].update(cx, |_, cx| cx.notify()),
+    ];
+    for change in changes {
+        workspace.update(cx, change);
+        let tree = cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.debug_a11y_tree_json().unwrap()
+        });
+        for part in parts {
+            assert!(tree.contains(part), "the tree does not contain {part}");
+        }
+    }
+}
+
 /// A new frame of the title bar costs energy every second.
 #[gpui_kit::test]
 fn a_sample_does_not_draw_the_title_bar_again(cx: &mut TestAppContext) {

@@ -5,6 +5,7 @@ use gpui_kit::{
     AnyWindowHandle, App, Axis, ClickEvent, Context, DragMoveEvent, EmptyView, Entity, FocusHandle,
     Focusable, Global, IntoElement, Pixels, PromptButton, PromptLevel, Render, StyleRefinement,
     Subscription, WeakEntity, Window,
+    base::cached_unless_a11y,
     component::{ActiveTheme as _, resizable::resize_handle},
     div,
     prelude::*,
@@ -322,7 +323,9 @@ impl Render for Workspace {
         let can_export = !self.is_exporting && !monitor.history().is_empty();
         let selected = self.process_table.read(cx).selected;
         let theme = cx.theme();
-        let cached = StyleRefinement::default().size_full();
+        // GPUI does not repeat the accessibility nodes of a cached view. While VoiceOver
+        // runs, the window therefore draws each part again.
+        let full = StyleRefinement::default().size_full();
         let panel = |resource: Resource| {
             let size = layout.panel(resource);
             div()
@@ -453,7 +456,11 @@ impl Render for Workspace {
                 div()
                     .flex_none()
                     .h(TITLE_BAR_HEIGHT)
-                    .child(self.title_bar.clone().cached(cached.clone())),
+                    .child(cached_unless_a11y(
+                        self.title_bar.clone().into(),
+                        full.clone(),
+                        window,
+                    )),
             )
             .child(
                 div()
@@ -493,23 +500,23 @@ impl Render for Workspace {
                                     .flex_col()
                                     .flex_1()
                                     .min_w_0()
-                                    .child(
-                                        div()
-                                            .flex_none()
-                                            .h(TITLE_BAND_HEIGHT)
-                                            .child(self.toolbar.clone().cached(cached.clone())),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_h_0()
-                                            .child(self.process_table.clone().cached(cached)),
-                                    ),
+                                    .child(div().flex_none().h(TITLE_BAND_HEIGHT).child(
+                                        cached_unless_a11y(
+                                            self.toolbar.clone().into(),
+                                            full.clone(),
+                                            window,
+                                        ),
+                                    ))
+                                    .child(div().flex_1().min_h_0().child(cached_unless_a11y(
+                                        self.process_table.clone().into(),
+                                        full,
+                                        window,
+                                    ))),
                             )
                             .children(details.map(|details| {
                                 let width = layout.details_width();
                                 let style = StyleRefinement::default().flex_none();
-                                details.cached(style.w(width).h_full())
+                                cached_unless_a11y(details.into(), style.w(width).h_full(), window)
                             })),
                     ),
             )
