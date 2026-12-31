@@ -2,10 +2,13 @@
 
 use eagle_eye_metrics::Termination;
 use gpui_kit::{
-    AnyWindowHandle, App, ClickEvent, Context, CursorStyle, DragMoveEvent, Edges, EmptyView,
-    Entity, FocusHandle, Focusable, Global, IntoElement, Pixels, PromptButton, PromptLevel, Render,
-    StyleRefinement, Subscription, WeakEntity, Window, component::ActiveTheme as _, div,
-    prelude::*, px,
+    AnyWindowHandle, App, Axis, ClickEvent, Context, DragMoveEvent, EmptyView, Entity, FocusHandle,
+    Focusable, Global, IntoElement, Pixels, PromptButton, PromptLevel, Render, StyleRefinement,
+    Subscription, WeakEntity, Window,
+    component::{ActiveTheme as _, resizable::resize_handle},
+    div,
+    prelude::*,
+    px,
 };
 
 use crate::{
@@ -28,8 +31,8 @@ use crate::{
     window_frame::WindowFrame,
 };
 
-/// The distance from a border at which the pointer can grab it.
-const DIVIDER_MARGIN: Pixels = px(4.);
+/// The thickness of the line that GPUI Kit draws between two panels.
+const DIVIDER_WIDTH: Pixels = px(1.);
 
 /// The content of the main window.
 #[derive(Debug)]
@@ -154,8 +157,10 @@ impl Workspace {
         }
     }
 
-    /// Covers a border with an area that the pointer can grab. The area is
-    /// wider than the visible line.
+    /// Draws the line between two panels, which the user can drag.
+    ///
+    /// The panel groups of GPUI Kit keep sizes in pixels, and have no
+    /// proportional position to save. [`Layout`] therefore places the panels.
     fn render_divider(
         &self,
         divider: Divider,
@@ -163,53 +168,31 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let line = layout.divider(divider);
-        let is_vertical = divider.is_vertical();
-        let highlight = cx.theme().ring;
-        let (horizontal, vertical) = if is_vertical {
-            (DIVIDER_MARGIN, px(0.))
+        let place = div().absolute();
+        let (place, axis) = if divider.is_vertical() {
+            let place = place
+                .left(line.left() - DIVIDER_WIDTH)
+                .top(line.top())
+                .w(DIVIDER_WIDTH)
+                .h(line.size.height);
+            (place, Axis::Horizontal)
         } else {
-            (px(0.), DIVIDER_MARGIN)
+            let place = place
+                .left(line.left())
+                .top(line.top() - DIVIDER_WIDTH)
+                .w(line.size.width)
+                .h(DIVIDER_WIDTH);
+            (place, Axis::Vertical)
         };
-        let area = line.extend(Edges {
-            top: vertical,
-            right: horizontal,
-            bottom: vertical,
-            left: horizontal,
-        });
-        div()
-            .id(("divider", divider as usize))
-            .group("divider")
-            .occlude()
-            .absolute()
-            .left(area.left())
-            .top(area.top())
-            .w(area.size.width)
-            .h(area.size.height)
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor(if is_vertical {
-                CursorStyle::ResizeColumn
-            } else {
-                CursorStyle::ResizeRow
-            })
-            .child(
-                div()
-                    .map(|this| {
-                        if is_vertical {
-                            this.w(px(2.)).h_full()
-                        } else {
-                            this.w_full().h(px(2.))
-                        }
-                    })
-                    .group_hover("divider", move |style| style.bg(highlight)),
-            )
-            .on_drag(divider, |_, _, _, cx| cx.new(|_| EmptyView))
-            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                if event.click_count() == 2 {
-                    this.arrange_panels(|panels| panels.with(divider, None), cx);
-                }
-            }))
+        place.child(
+            resize_handle(("divider", divider as usize), axis)
+                .on_drag(divider, |_, _, _, cx| cx.new(|_| EmptyView))
+                .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                    if event.click_count() == 2 {
+                        this.arrange_panels(|panels| panels.with(divider, None), cx);
+                    }
+                })),
+        )
     }
 
     fn cancel(&mut self, _: &Cancel, window: &mut Window, cx: &mut Context<Self>) {
@@ -328,7 +311,6 @@ impl Render for Workspace {
         let can_export = !self.is_exporting && !monitor.history().is_empty();
         let selected = self.process_table.read(cx).selected;
         let theme = cx.theme();
-        let border = theme.border;
         let cached = StyleRefinement::default().size_full();
         let panel = |resource: Resource| {
             let size = layout.panel(resource);
@@ -336,7 +318,6 @@ impl Render for Workspace {
                 .flex_none()
                 .w(size.width)
                 .h(size.height)
-                .border_color(border)
                 .child(self.panels[resource as usize].clone())
         };
         let details = self.process_table.read(cx).details();
@@ -468,10 +449,8 @@ impl Render for Workspace {
                     .flex()
                     .flex_none()
                     .h(layout.top_height())
-                    .border_b_1()
-                    .border_color(border)
-                    .child(panel(Resource::Cpu).border_r_1())
-                    .child(panel(Resource::Gpu).border_r_1())
+                    .child(panel(Resource::Cpu))
+                    .child(panel(Resource::Gpu))
                     .child(panel(Resource::Energy)),
             )
             .child(
@@ -479,13 +458,13 @@ impl Render for Workspace {
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .child(div().flex().flex_col().flex_none().children(
-                        COLUMN.into_iter().enumerate().map(|(index, resource)| {
-                            panel(resource)
-                                .border_r_1()
-                                .when(index > 0, |this| this.border_t_1())
-                        }),
-                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_none()
+                            .children(COLUMN.into_iter().map(panel)),
+                    )
                     .child(
                         div()
                             .id("process-table")

@@ -488,14 +488,11 @@ impl Render for Inspector {
             .overflow_y_scroll()
             .track_scroll(&self.scroll);
         let scroll = &self.scroll;
-        let border = theme.border;
         // The scrollbar covers the panel, so it does not scroll with the content.
         let with_scrollbar = |panel: Stateful<Div>| {
             div()
                 .relative()
                 .size_full()
-                .border_l_1()
-                .border_color(border)
                 .child(panel)
                 .vertical_scrollbar(scroll)
         };
