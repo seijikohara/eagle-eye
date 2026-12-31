@@ -4,8 +4,9 @@ use std::rc::Rc;
 
 use eagle_eye_metrics::HostInfo;
 use gpui_kit::{
-    Anchor, App, Context, Div, Entity, FontWeight, Hsla, IntoElement, Pixels, Render, Role,
-    SharedString, Stateful, Subscription, TestSupportExt as _, Window,
+    Anchor, App, Context, Div, Entity, FontWeight, Hsla, IntoElement, KeyDownEvent, Pixels, Render,
+    Role, SharedString, Stateful, Subscription, TestSupportExt as _, Window,
+    base::actions::Confirm,
     component::{
         ActiveTheme as _, Icon, Sizable as _, TitleBar as KitTitleBar,
         button::{Button, ButtonVariants as _},
@@ -22,7 +23,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    actions::{self, RestoreDefaults, ReturnToLive, SortBy, TogglePause},
+    actions::{self, POPOVER_BUTTON_CONTEXT, RestoreDefaults, ReturnToLive, SortBy, TogglePause},
     alerts::{Alert, Condition, Severity},
     assets::IconName,
     facts::host_summary,
@@ -201,10 +202,10 @@ impl TitleBar {
         button: Button,
         window: &Window,
         cx: &Context<Self>,
-    ) -> KitPopover {
+    ) -> Div {
         let is_visible = self.popover == Some(popover);
         let (title_bar, content) = (cx.weak_entity(), cx.entity());
-        KitPopover::new(popover.name())
+        let popover = KitPopover::new(popover.name())
             .anchor(Anchor::TopRight)
             .open(is_visible)
             .on_open_change(move |&is_open, _, cx| {
@@ -227,7 +228,11 @@ impl TitleBar {
                     Popover::Alerts => this.render_alerts(cx).into_any_element(),
                     Popover::Settings => this.render_settings(cx).into_any_element(),
                 })
-            })
+            });
+        div()
+            .flex_none()
+            .on_key_down(press_popover_button)
+            .child(popover)
     }
 
     fn render_host(host: &HostInfo, cx: &Context<Self>) -> impl IntoElement {
@@ -572,6 +577,20 @@ fn choices(name: &'static str) -> Stateful<Div> {
                 None => window.blur(cx),
             });
         })
+}
+
+/// Opens or closes the popover of the button with the keyboard focus. The repetitions
+/// of a key that the user holds have no effect.
+fn press_popover_button(event: &KeyDownEvent, window: &mut Window, cx: &mut App) {
+    let keystroke = &event.keystroke;
+    let is_click = matches!(keystroke.key.as_str(), "enter" | "space");
+    // The content of the popover is also inside the area, and uses the keys itself.
+    let contexts = window.context_stack();
+    let is_button_focused =
+        (contexts.last()).is_some_and(|context| context.contains(POPOVER_BUTTON_CONTEXT));
+    if is_click && is_button_focused && !event.is_held && !keystroke.modifiers.modified() {
+        window.dispatch_action(Box::new(Confirm { secondary: false }), cx);
+    }
 }
 
 fn index_of<T: PartialEq>(options: &[T], selected: T) -> usize {

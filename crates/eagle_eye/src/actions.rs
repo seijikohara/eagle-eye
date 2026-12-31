@@ -1,14 +1,16 @@
 //! Commands, key bindings, and menus.
 
 use gpui_kit::{
-    Action, App, ClickEvent, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, Window, actions,
-    component::input,
+    Action, App, ClickEvent, KeyBinding, Menu, MenuItem, NoAction, OsAction, SystemMenuType,
+    Window, actions, component::input,
 };
 
 use crate::{monitor::Monitor, process_list::Column, ui::information};
 
 /// The key context of every window.
 pub const WINDOW_CONTEXT: &str = "EagleEye";
+/// The key context that GPUI Kit gives to the button of a popover.
+pub const POPOVER_BUTTON_CONTEXT: &str = "Popover";
 
 /// The website of the project.
 const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
@@ -140,6 +142,10 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("down", SelectNext, text_field),
         KeyBinding::new("up", SelectPrevious, text_field),
         KeyBinding::new("cmd-f", FindProcess, text_field),
+        // GPUI Kit also performs the actions of these keys while the keys repeat. The
+        // title bar handles the keys, and ignores the repetitions.
+        KeyBinding::new("enter", NoAction, Some(POPOVER_BUTTON_CONTEXT)),
+        KeyBinding::new("space", NoAction, Some(POPOVER_BUTTON_CONTEXT)),
     ]);
     // The window with the facts uses some of these keys for scrolling, so its
     // key bindings come later.

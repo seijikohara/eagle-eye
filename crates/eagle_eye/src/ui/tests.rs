@@ -13,8 +13,11 @@ use gpui_kit::{
     AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable as _,
     InteractiveElement as _, IntoElement, KeyUpEvent, Keystroke, Modifiers, MouseButton,
     MouseDownEvent, MouseExitEvent, MouseUpEvent, Pixels, Point, Render, ScrollDelta, ScrollEvent,
-    TestAppContext, VisualTestContext, Window, WindowHandle, base::Root,
-    component::ActiveTheme as _, point, px, size, test::TestWindowExt as _,
+    TestAppContext, VisualTestContext, Window, WindowHandle,
+    base::Root,
+    component::ActiveTheme as _,
+    point, px, size,
+    test::{TestEventExt as _, TestWindowExt as _},
 };
 
 use super::{
@@ -42,6 +45,9 @@ use crate::{
 };
 
 const SECONDS: u64 = 600;
+/// The repetitions of a key that a test holds. After an odd number, a button that
+/// reacts to each of them returns to its first state.
+const REPEATS: usize = 3;
 
 fn open(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
     cx.update(|cx| {
@@ -95,6 +101,37 @@ fn selected_pid(workspace: &Entity<Workspace>, cx: &VisualTestContext) -> Option
     workspace.read_with(cx, |workspace, cx| {
         workspace.process_table.read(cx).selected.map(|id| id.pid())
     })
+}
+
+fn popover(workspace: &Entity<Workspace>, cx: &VisualTestContext) -> Option<Popover> {
+    workspace.read_with(cx, |workspace, cx| workspace.title_bar.read(cx).popover)
+}
+
+/// Presses the Tab key until `is_focused` returns true.
+fn tab_until(cx: &mut VisualTestContext, is_focused: impl Fn(&mut Window) -> Option<bool>) {
+    let mut presses = 0;
+    while cx.update(|window, cx| {
+        window.render_frame(cx);
+        is_focused(window) != Some(true)
+    }) {
+        cx.simulate_keystrokes("tab");
+        presses += 1;
+        assert!(presses < 60, "the Tab key does not reach the control");
+    }
+}
+
+/// Moves the keyboard focus to a control that the window contains only once.
+fn tab_to(control: &'static str, cx: &mut VisualTestContext) {
+    tab_until(cx, |window| window.find(control).focused());
+}
+
+/// Holds a key down for some repetitions, and releases it.
+fn hold(key: &str, cx: &mut VisualTestContext) {
+    for repetition in 0..=REPEATS {
+        cx.update(|window, cx| window.key_down(key, repetition > 0, cx));
+    }
+    cx.update(|window, cx| window.key_up(key, cx));
+    cx.run_until_parked();
 }
 
 #[gpui_kit::test]
@@ -367,22 +404,38 @@ fn escape_undoes_one_choice_at_a_time(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn the_settings_button_opens_and_closes_the_settings(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx);
-    let popover = |cx: &VisualTestContext| {
-        workspace.read_with(cx, |workspace, cx| workspace.title_bar.read(cx).popover)
-    };
     click("settings-button", cx);
-    assert_eq!(popover(cx), Some(Popover::Settings));
+    assert_eq!(popover(&workspace, cx), Some(Popover::Settings));
     click("settings-button", cx);
-    assert_eq!(popover(cx), None);
+    assert_eq!(popover(&workspace, cx), None);
 
     cx.simulate_keystrokes("cmd-, shift-cmd-a");
-    assert_eq!(popover(cx), Some(Popover::Alerts));
+    assert_eq!(popover(&workspace, cx), Some(Popover::Alerts));
     cx.simulate_keystrokes("escape");
-    assert_eq!(popover(cx), None);
+    assert_eq!(popover(&workspace, cx), None);
 
     cx.simulate_keystrokes("cmd-,");
     cx.simulate_click(point(px(300.), px(700.)), Modifiers::default());
-    assert_eq!(popover(cx), None);
+    assert_eq!(popover(&workspace, cx), None);
+}
+
+#[gpui_kit::test]
+fn a_held_key_opens_or_closes_a_popover_once(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    let buttons = [
+        ("alerts", Popover::Alerts),
+        ("settings-button", Popover::Settings),
+    ];
+    for (button, name) in buttons {
+        for key in ["space", "enter"] {
+            tab_to(button, cx);
+            hold(key, cx);
+            assert_eq!(popover(&workspace, cx), Some(name), "{key} on {button}");
+            hold(key, cx);
+            assert_eq!(popover(&workspace, cx), None, "{key} on {button}");
+        }
+    }
+    assert_eq!(pinned_time(&workspace, cx), None);
 }
 
 #[gpui_kit::test]
@@ -419,18 +472,9 @@ fn the_arrow_keys_reach_every_option_from_the_keyboard(cx: &mut TestAppContext) 
         .iter()
         .position(|&range| monitor.read_with(cx, |monitor, _| monitor.range()) == range)
         .unwrap();
-    let is_focused = |cx: &mut VisualTestContext| {
-        cx.update(|window, cx| {
-            window.render_frame(cx);
-            window.within("time-ranges").find(selected).focused()
-        })
-    };
-    let mut presses = 0;
-    while is_focused(cx) != Some(true) {
-        cx.simulate_keystrokes("tab");
-        presses += 1;
-        assert!(presses < 30, "the Tab key does not reach the options");
-    }
+    tab_until(cx, |window| {
+        window.within("time-ranges").find(selected).focused()
+    });
     cx.update(|window, cx| {
         window.press("right", cx);
         window.press("space", cx);
