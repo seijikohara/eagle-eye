@@ -104,6 +104,8 @@ The mark `*` stands for the rest of a column name.
 | --- | --- |
 | Sort the processes | Click a column or the name of a panel. |
 | Filter the processes by name, user, or PID | Press <kbd>⌘F</kbd>. |
+| Clear the filter | Click the button in the text field, or press <kbd>Esc</kbd>. |
+| Select a process of the filtered list | Press <kbd>↑</kbd> or <kbd>↓</kbd> in the text field. |
 | See which process started another one | Press <kbd>⌘T</kbd>. |
 | See the details of a process | Click the process. |
 | Close the details | Click the process again, or press <kbd>Esc</kbd>. |
@@ -262,3 +264,18 @@ Drag a border to change the size of the panels next to it.
 | <kbd>⌘I</kbd> | Show the system information |
 | <kbd>⌘,</kbd> | Show the settings |
 | <kbd>Esc</kbd> | Close the alerts or the settings, then clear the filter, the selection, and the pause |
+| <kbd>⌘Z</kbd> <kbd>⇧⌘Z</kbd> | Undo or repeat a change of the filter |
+
+### Use the controls without a pointer
+
+1. Press <kbd>Tab</kbd> to go to the next control, or <kbd>⇧Tab</kbd> to go to the previous one.
+2. Use the control:
+
+   | Control | Keys |
+   | --- | --- |
+   | Button, switch | <kbd>Space</kbd> or <kbd>Return</kbd> |
+   | Time range, sections of the settings | <kbd>←</kbd> or <kbd>→</kbd>, then <kbd>Space</kbd> |
+   | Values of a setting | <kbd>←</kbd> or <kbd>→</kbd> |
+
+The arrow keys change the options only while the options have the keyboard focus.
+A click on an option does not move the keyboard focus, so the arrow keys then still show the previous or the next sample.

@@ -4,6 +4,7 @@ The document is for Rust developers who want to change Eagle Eye.
 
 - **Language:** Eagle Eye is a native app, written in Rust.
 - **User interface:** [GPUI](https://gpui.rs) draws the window on the GPU.
+- **Components:** The buttons, the text field, the settings, and the title bar are components of [GPUI Kit](https://gpui-kit.com).
 
 ## Build from source
 
@@ -42,6 +43,11 @@ The [README](README.md#performance) contains the results of the whole app.
 | Path | Content |
 | --- | --- |
 | `crates/eagle_eye` | The app: state, history, export, alerts, settings, and views |
+| `crates/eagle_eye/assets/theme.json` | The colors of the components, for the light and the dark appearance |
+| `crates/eagle_eye/src/theme.rs` | The text sizes, and the colors of the parts that the app draws itself |
+| `crates/eagle_eye/src/assets.rs` | The names of the icons |
+| `crates/eagle_eye/src/ui/components.rs` | The elements that several views use |
+| `crates/eagle_eye/src/ui` | The views. A comment above each own component states why GPUI Kit cannot replace it. |
 | `crates/eagle_eye_metrics` | The library that samples the system. The library does not depend on GPUI. |
 | `script/bundle` | Creates and signs the app bundle |
 | `.github/workflows/ci.yml` | Checks each pull request and each commit on `develop` |
