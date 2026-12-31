@@ -58,7 +58,7 @@ impl Scale {
     /// Returns the upper bounds for a chart with two directions, whose highest
     /// values are `peaks`.
     ///
-    /// A bound is at least [`Self::MINIMUM_SHARE`] of the other one, so both
+    /// A bound is at least `MINIMUM_SHARE` of the other one, so both
     /// directions stay visible.
     pub fn mirrored_bounds(self, peaks: [f32; 2]) -> [f32; 2] {
         let bounds = peaks.map(|peak| self.upper_bound(peak));
