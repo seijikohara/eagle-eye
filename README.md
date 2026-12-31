@@ -26,7 +26,7 @@ Eagle Eye is a system monitor for Macs with Apple silicon.
 - **Details of each process:** The list shows the CPU, memory, GPU, network, disk, and power of each process, with small charts.
 - **Alerts:** The title bar shows a warning when the Mac is busy, hot, or low on memory, disk space, or battery. You select the alerts and their limits.
 - **System information:** A separate window describes the Mac, its processor, its displays, its storage, and macOS.
-- **Low overhead:** With the default settings, the app needs about 2% of one CPU core.
+- **Own CPU use:** With the default settings, the app needs about 2% of one CPU core.
 
 ## Install
 
