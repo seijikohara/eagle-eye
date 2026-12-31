@@ -3,6 +3,7 @@
 use std::{
     fs::{self, File},
     io::{self, Write as _},
+    os::fd::AsRawFd as _,
     path::Path,
     process,
     sync::Arc,
@@ -62,14 +63,77 @@ pub(super) fn replace(
 }
 
 /// Waits until the volume stores the content of `file`.
+///
+/// Some network volumes cannot empty the memory of their disk. For such a
+/// volume, the function waits until the server has the content.
 fn flush(file: &File) -> io::Result<()> {
-    match file.sync_all() {
-        // The command is optional for a file system. The write succeeded, so
-        // the export is complete.
-        Err(error) if error.kind() == io::ErrorKind::Unsupported => {
-            log::warn!("The volume cannot flush the history: {error}");
-            Ok(())
-        }
+    flush_with(|| file.sync_all(), || sync(file))
+}
+
+/// Calls `complete`, which also empties the memory of the disk. If the volume
+/// does not support the function, calls `simple`.
+fn flush_with(
+    complete: impl FnOnce() -> io::Result<()>,
+    simple: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    match complete() {
+        Err(error) if is_unsupported(&error) => simple(),
         result => result,
+    }
+}
+
+fn is_unsupported(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::Unsupported
+        || matches!(
+            error.raw_os_error(),
+            // The file system of WebDAV returns `ENOTTY`.
+            Some(libc::ENOTTY | libc::ENOTSUP | libc::EOPNOTSUPP)
+        )
+}
+
+/// Sends the content of `file` to its volume. The standard library has no such
+/// function, because `sync_all` always uses `F_FULLFSYNC` on macOS.
+fn sync(file: &File) -> io::Result<()> {
+    loop {
+        // SAFETY: The descriptor stays open, because `file` is borrowed.
+        if unsafe { libc::fsync(file.as_raw_fd()) } == 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_volume_without_the_complete_function_uses_the_simple_function() {
+        for code in [libc::ENOTTY, libc::ENOTSUP, libc::EOPNOTSUPP] {
+            let complete = || Err(io::Error::from_raw_os_error(code));
+            flush_with(complete, || Ok(())).unwrap();
+            let failure = || Err(io::Error::from_raw_os_error(libc::EIO));
+            let error = flush_with(complete, failure).unwrap_err();
+            assert_eq!(error.raw_os_error(), Some(libc::EIO), "{code}");
+        }
+    }
+
+    #[test]
+    fn another_failure_of_the_complete_function_stays() {
+        let simple = || -> io::Result<()> { panic!("the simple function") };
+        flush_with(|| Ok(()), simple).unwrap();
+        for code in [libc::EIO, libc::ENOSPC, libc::EINVAL] {
+            let complete = || Err(io::Error::from_raw_os_error(code));
+            let error = flush_with(complete, simple).unwrap_err();
+            assert_eq!(error.raw_os_error(), Some(code));
+        }
+    }
+
+    #[test]
+    fn the_simple_function_accepts_a_local_file() {
+        sync(&File::open("Cargo.toml").unwrap()).unwrap();
     }
 }
