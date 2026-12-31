@@ -16,12 +16,12 @@ use crate::{
     settings::Settings,
     theme::follow_appearance,
     ui::{
-        components::window_root,
+        components::{TITLE_BAND_HEIGHT, window_root},
         crosshair::Crosshair,
         export_dialog::export,
         layout::{Arrangement, COLUMN, Divider, Layout, TITLE_BAR_HEIGHT},
         panel::Panel,
-        process_table::ProcessTable,
+        process_table::{ProcessTable, Toolbar},
         scroller::Scroller,
         title_bar::{Popover, SettingsSection, TitleBar},
     },
@@ -39,6 +39,7 @@ pub struct Workspace {
     /// One panel for each resource, in the order of [`Resource::ALL`].
     pub(super) panels: [Entity<Panel>; Resource::ALL.len()],
     pub(super) process_table: Entity<ProcessTable>,
+    pub(super) toolbar: Entity<Toolbar>,
     /// The charts only observe the scroller, so the window owns it.
     _scroller: Entity<Scroller>,
     pub(super) menu_state: Option<MenuState>,
@@ -86,6 +87,7 @@ impl Workspace {
                     )
                 })
             }),
+            toolbar: cx.new(|cx| Toolbar::new(process_table.clone(), cx)),
             process_table,
             monitor,
             _scroller: scroller,
@@ -459,7 +461,7 @@ impl Render for Workspace {
                 div()
                     .flex_none()
                     .h(TITLE_BAR_HEIGHT)
-                    .child(self.title_bar.clone().cached(cached)),
+                    .child(self.title_bar.clone().cached(cached.clone())),
             )
             .child(
                 div()
@@ -491,15 +493,29 @@ impl Render for Workspace {
                             .flex()
                             .flex_1()
                             .min_w_0()
-                            .child(
-                                self.process_table
-                                    .clone()
-                                    .cached(StyleRefinement::default().flex_1().min_w_0().h_full()),
-                            )
                             // GPUI also draws the cached views inside a view
-                            // that it draws again. The details are therefore
-                            // next to the table, which changes when the pointer
-                            // enters another row.
+                            // that it draws again. The controls and the details
+                            // are therefore next to the list, which changes when
+                            // the pointer enters another row.
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .h(TITLE_BAND_HEIGHT)
+                                            .child(self.toolbar.clone().cached(cached.clone())),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_h_0()
+                                            .child(self.process_table.clone().cached(cached)),
+                                    ),
+                            )
                             .children(details.map(|details| {
                                 let width = layout.details_width();
                                 let style = StyleRefinement::default().flex_none();

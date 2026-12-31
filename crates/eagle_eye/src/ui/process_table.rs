@@ -28,7 +28,7 @@ use crate::{
     trends::Trend,
     ui::{
         app_icons::{AppIcons, ProcessIcon},
-        components::{PANEL_PADDING, TITLE_BAND_HEIGHT, control, controls},
+        components::{PANEL_PADDING, control, controls},
         inspector::{Closed, Inspector},
         layout::Layout,
         process_row::{
@@ -65,6 +65,10 @@ const OPTIONAL_COLUMNS: [Column; 9] = [
 ];
 
 /// Shows the processes of the displayed sample.
+///
+/// The table of GPUI Kit takes the left and right arrow keys, which move the marked
+/// time. It also creates an element for each cell, which takes much longer than the
+/// single element that draws a whole row.
 pub struct ProcessTable {
     monitor: Entity<Monitor>,
     options: Options,
@@ -268,76 +272,25 @@ impl ProcessTable {
         columns
     }
 
-    fn render_toolbar(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let monitor = self.monitor.read(cx);
-        let is_filtered = !self.options.filter.is_empty();
-        let count = if is_filtered {
+    /// Describes how many processes the list shows.
+    fn count(&self, cx: &App) -> String {
+        if !self.options.filter.is_empty() {
             format!("{} of {}", self.rows.len(), self.total)
-        } else if monitor.shows_every_process() {
+        } else if self.monitor.read(cx).shows_every_process() {
             self.total.to_string()
         } else {
             format!("{} busiest", self.total)
-        };
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap_2()
-            .h(TITLE_BAND_HEIGHT)
-            .px(PANEL_PADDING)
-            .child(
-                div()
-                    .debug_selector(|| "process-table-title".to_owned())
-                    .flex_none()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Processes"),
-            )
-            .when(width >= MIN_WIDTH_FOR_COUNT, |this| {
-                this.child(
-                    div()
-                        .flex_none()
-                        .text_color(theme.muted_foreground)
-                        .font_features(tabular_digits())
-                        .child(count),
-                )
-            })
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .min_w_0()
-                    .ml_auto()
-                    .child(
-                        controls().child(
-                            Button::new("tree")
-                                .ghost()
-                                .small()
-                                .icon(IconName::ListTree)
-                                .tooltip("Show child processes below their parent")
-                                .selected(self.options.is_tree)
-                                .toggled(self.options.is_tree)
-                                .on_click(actions::dispatch(ToggleTree)),
-                        ),
-                    )
-                    .child(
-                        div()
-                            .debug_selector(|| "process-filter".to_owned())
-                            .min_w_0()
-                            .w(FILTER_WIDTH)
-                            .child(
-                                Input::new(&self.filter)
-                                    .small()
-                                    .aria_label("Filter processes")
-                                    .prefix(
-                                        Icon::new(IconName::Search)
-                                            .small()
-                                            .text_color(theme.muted_foreground),
-                                    )
-                                    .cleanable(true),
-                            ),
-                    ),
-            )
+        }
+    }
+
+    /// Returns the width of the table without the details.
+    fn width(&self, window: &Window, cx: &App) -> Pixels {
+        let panels = self.monitor.read(cx).settings().panels;
+        let layout = Layout::new(window.viewport_size(), panels);
+        match self.selected {
+            Some(_) => layout.process_table_width() - layout.details_width(),
+            None => layout.process_table_width(),
+        }
     }
 
     fn render_no_match(&self) -> impl IntoElement + use<> {
@@ -510,6 +463,9 @@ impl ProcessTable {
     }
 
     /// Shows a button that hides or shows the children of a process.
+    ///
+    /// A button of GPUI Kit is higher than the text of a row. The keyboard has its
+    /// own commands for the children, so the button needs no keyboard focus.
     fn render_toggle(
         &self,
         index: usize,
@@ -586,56 +542,140 @@ impl ProcessTable {
 
 impl Render for ProcessTable {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let panels = self.monitor.read(cx).settings().panels;
-        let layout = Layout::new(window.viewport_size(), panels);
-        let inspector_width = match self.selected {
-            Some(_) => layout.details_width(),
-            None => px(0.),
-        };
-        let table_width = layout.process_table_width() - inspector_width;
-        let width = table_width - PANEL_PADDING * 2.;
+        let width = self.width(window, cx) - PANEL_PADDING * 2.;
         let columns = self.visible_columns(width);
         self.shows_charts = total_width(&columns, true) <= width;
         self.columns = place(&columns, width, self.shows_charts).into();
         div()
+            .id("processes")
+            .role(Role::Table)
+            .aria_label("Processes")
+            .aria_row_count(self.rows.len())
+            .aria_column_count(columns.len())
             .flex()
             .flex_col()
             .size_full()
-            .child(self.render_toolbar(table_width, cx))
+            .child(self.render_header(cx))
+            .map(|this| {
+                if self.rows.is_empty() && !self.options.filter.is_empty() {
+                    return this.child(self.render_no_match());
+                }
+                let rows = uniform_list(
+                    "process-rows",
+                    self.rows.len(),
+                    cx.processor(|this, range, _, cx| this.render_rows(range, cx)),
+                )
+                .debug_selector(|| "process-rows".to_owned())
+                .size_full()
+                .track_scroll(&self.scroll);
+                this.child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .child(rows)
+                        .vertical_scrollbar(&self.scroll),
+                )
+            })
+    }
+}
+
+/// The title of the list with the controls above it.
+///
+/// The list changes when the pointer enters another row. The controls are a view
+/// next to the list, so they need no new frame then.
+pub struct Toolbar {
+    table: Entity<ProcessTable>,
+    filter: Entity<InputState>,
+    /// The number of processes, as the view shows it.
+    count: String,
+    is_tree: bool,
+    _subscription: Subscription,
+}
+
+impl Toolbar {
+    pub fn new(table: Entity<ProcessTable>, cx: &mut Context<Self>) -> Self {
+        let subscription = cx.observe(&table, |this, table, cx| {
+            let table = table.read(cx);
+            let (count, is_tree) = (table.count(cx), table.options.is_tree);
+            if this.count != count || this.is_tree != is_tree {
+                this.count = count;
+                this.is_tree = is_tree;
+                cx.notify();
+            }
+        });
+        let content = table.read(cx);
+        Self {
+            filter: content.filter.clone(),
+            count: content.count(cx),
+            is_tree: content.options.is_tree,
+            table,
+            _subscription: subscription,
+        }
+    }
+}
+
+impl Render for Toolbar {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let width = self.table.read(cx).width(window, cx);
+        div()
+            .flex()
+            .size_full()
+            .items_center()
+            .gap_2()
+            .px(PANEL_PADDING)
             .child(
                 div()
-                    .id("processes")
-                    .role(Role::Table)
-                    .aria_label("Processes")
-                    .aria_row_count(self.rows.len())
-                    .aria_column_count(columns.len())
+                    .debug_selector(|| "process-table-title".to_owned())
+                    .flex_none()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Processes"),
+            )
+            .when(width >= MIN_WIDTH_FOR_COUNT, |this| {
+                this.child(
+                    div()
+                        .flex_none()
+                        .text_color(theme.muted_foreground)
+                        .font_features(tabular_digits())
+                        .child(self.count.clone()),
+                )
+            })
+            .child(
+                div()
                     .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .child(self.render_header(cx))
-                    .map(|this| {
-                        if self.rows.is_empty() && !self.options.filter.is_empty() {
-                            this.child(self.render_no_match())
-                        } else {
-                            let rows = uniform_list(
-                                "process-rows",
-                                self.rows.len(),
-                                cx.processor(|this, range, _, cx| this.render_rows(range, cx)),
-                            )
-                            .debug_selector(|| "process-rows".to_owned())
-                            .size_full()
-                            .track_scroll(&self.scroll);
-                            this.child(
-                                div()
-                                    .relative()
-                                    .flex_1()
-                                    .min_h_0()
-                                    .child(rows)
-                                    .vertical_scrollbar(&self.scroll),
-                            )
-                        }
-                    }),
+                    .gap_2()
+                    .min_w_0()
+                    .ml_auto()
+                    .child(
+                        controls().child(
+                            Button::new("tree")
+                                .ghost()
+                                .small()
+                                .icon(IconName::ListTree)
+                                .tooltip("Show child processes below their parent")
+                                .selected(self.is_tree)
+                                .toggled(self.is_tree)
+                                .on_click(actions::dispatch(ToggleTree)),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| "process-filter".to_owned())
+                            .min_w_0()
+                            .w(FILTER_WIDTH)
+                            .child(
+                                Input::new(&self.filter)
+                                    .small()
+                                    .aria_label("Filter processes")
+                                    .prefix(
+                                        Icon::new(IconName::Search)
+                                            .small()
+                                            .text_color(theme.muted_foreground),
+                                    )
+                                    .cleanable(true),
+                            ),
+                    ),
             )
     }
 }
