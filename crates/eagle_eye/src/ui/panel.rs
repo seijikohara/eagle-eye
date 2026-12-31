@@ -2,14 +2,17 @@
 
 use gpui_kit::{
     App, Bounds, Context, Div, Entity, FontWeight, IntoElement, Pixels, Render, Role, SharedString,
-    Size, StyleRefinement, Subscription, Window, canvas, component::ActiveTheme as _, div,
-    prelude::*, px,
+    Size, StyleRefinement, Subscription, Window, canvas,
+    component::{ActiveTheme as _, Icon, Sizable as _},
+    div,
+    prelude::*,
+    px,
 };
 
 use crate::{
     actions::{self, SortBy},
     alerts::Severity,
-    assets::Icon,
+    assets::IconName,
     facts::{facts, leader, leaders},
     format,
     monitor::Monitor,
@@ -17,7 +20,7 @@ use crate::{
     resource::Resource,
     theme::DrawingColors as _,
     ui::{
-        components::{PANEL_PADDING, Reading, control, icon, tooltip},
+        components::{PANEL_PADDING, Reading, control, tooltip},
         crosshair::Crosshair,
         fact_list::{FactList, LeaderPlace, MAX_LEADERS},
         layout::Layout,
@@ -215,7 +218,11 @@ impl Readings {
     fn render_name(&self, severity: Option<Severity>, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let name = self.resource.label();
-        let mark = severity.map(|severity| icon(Icon::Warning, theme.severity(severity)));
+        let mark = severity.map(|severity| {
+            Icon::new(IconName::TriangleAlert)
+                .small()
+                .text_color(theme.severity(severity))
+        });
         let column = Column::for_resource(self.resource);
         let hint: SharedString = format!("Sort the processes by {}", column.label()).into();
         let hover = theme.list_hover;

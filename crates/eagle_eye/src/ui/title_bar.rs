@@ -4,31 +4,38 @@ use std::rc::Rc;
 
 use eagle_eye_metrics::HostInfo;
 use gpui_kit::{
-    App, Context, Div, Entity, FontWeight, Hsla, IntoElement, MouseButton, MouseDownEvent, Pixels,
-    Render, Role, SharedString, Stateful, Subscription, Window,
-    component::{ActiveTheme as _, ThemeStyled as _},
-    deferred, div,
+    Anchor, App, Context, Div, Entity, FontWeight, Hsla, IntoElement, MouseButton, Pixels, Render,
+    Role, SharedString, Stateful, Subscription, TestSupportExt as _, Window,
+    component::{
+        ActiveTheme as _, Icon, Sizable as _, TitleBar as KitTitleBar,
+        button::{Button, ButtonVariants as _},
+        empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle},
+        popover::Popover as KitPopover,
+        radio::{Radio, RadioGroup},
+        separator::Separator,
+        switch::Switch,
+        tab::TabBar,
+    },
+    div,
     prelude::*,
     px,
 };
 
 use crate::{
-    actions::{
-        self, RestoreDefaults, ReturnToLive, SortBy, ToggleAlerts, TogglePause, ToggleSettings,
-    },
-    alerts::{Alert, Condition},
-    assets::Icon,
+    actions::{self, RestoreDefaults, ReturnToLive, SortBy, TogglePause},
+    alerts::{Alert, Condition, Severity},
+    assets::IconName,
     facts::host_summary,
     format,
-    history::system_time,
+    history::{Millis, system_time},
     login_item::{self, LoginItem, MainApp, Status},
     monitor::Monitor,
     process_list::Column,
     resource::TimeRange,
-    settings::{Choice, Settings, switch_label},
-    theme::{CAPTION, DrawingColors as _, tabular_digits},
+    settings::{Choice, Settings},
+    theme::{BODY, CAPTION, DrawingColors as _, tabular_digits},
     ui::{
-        components::{Button, CONTROL_HEIGHT, PANEL_PADDING, control, icon, radio_group},
+        components::{BUTTON_CONTEXT, CHOICES_CONTEXT, PANEL_PADDING, control},
         layout::TITLE_BAR_HEIGHT,
     },
 };
@@ -41,14 +48,23 @@ const LISTED_ALERTS: usize = 8;
 /// The name of the setting that starts the app at login.
 pub(super) const LOGIN_ITEM_NAME: &str = "Start at login";
 
-/// The name of the control that selects a part of the settings.
-pub(super) const SECTIONS_NAME: &str = "Section";
+const SETTINGS_WIDTH: Pixels = px(460.);
+const ALERTS_WIDTH: Pixels = px(320.);
 
 /// A surface that a button in the title bar shows and hides.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Popover {
     Alerts,
     Settings,
+}
+
+impl Popover {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Alerts => "alerts-popover",
+            Self::Settings => "settings-popover",
+        }
+    }
 }
 
 /// A part of the settings. All settings together are too high for a small window.
@@ -60,6 +76,8 @@ pub enum SettingsSection {
 }
 
 impl SettingsSection {
+    const ALL: [Self; 2] = [Self::General, Self::Alerts];
+
     fn label(self) -> &'static str {
         match self {
             Self::General => "General",
@@ -68,9 +86,39 @@ impl SettingsSection {
     }
 }
 
+/// The parts of the monitor that the title bar shows. Most samples change none of
+/// them, so the title bar needs no new frame.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Shown {
+    has_host: bool,
+    pinned: Option<Millis>,
+    range: TimeRange,
+    settings: Settings,
+    /// The highest severity of the active alerts.
+    severity: Option<Severity>,
+    /// The latest alerts.
+    alerts: Vec<Alert>,
+}
+
+impl Shown {
+    fn new(monitor: &Monitor) -> Self {
+        let alerts = monitor.alerts();
+        let active = alerts.iter().filter(|alert| alert.ended_at.is_none());
+        Self {
+            has_host: monitor.host().is_some(),
+            pinned: monitor.pinned_time(),
+            range: monitor.range(),
+            settings: monitor.settings(),
+            severity: active.map(|alert| alert.severity).max(),
+            alerts: alerts.iter().take(LISTED_ALERTS).cloned().collect(),
+        }
+    }
+}
+
 /// Describes the Mac and holds the controls that affect every panel.
 pub struct TitleBar {
     monitor: Entity<Monitor>,
+    shown: Shown,
     pub(super) popover: Option<Popover>,
     pub(super) section: SettingsSection,
     pub(super) login_item: Rc<dyn LoginItem>,
@@ -83,8 +131,15 @@ pub struct TitleBar {
 
 impl TitleBar {
     pub fn new(monitor: Entity<Monitor>, cx: &mut Context<Self>) -> Self {
-        let observation = cx.observe(&monitor, |_, _, cx| cx.notify());
+        let observation = cx.observe(&monitor, |this, monitor, cx| {
+            let shown = Shown::new(monitor.read(cx));
+            if this.shown != shown {
+                this.shown = shown;
+                cx.notify();
+            }
+        });
         Self {
+            shown: Shown::new(monitor.read(cx)),
             monitor,
             popover: None,
             section: SettingsSection::default(),
@@ -139,38 +194,40 @@ impl TitleBar {
         was_visible
     }
 
-    /// Draws a button and its popover.
+    /// Creates a button with its popover.
     fn render_popover(
         &self,
         popover: Popover,
         button: Button,
+        window: &Window,
         cx: &Context<Self>,
-    ) -> impl IntoElement {
+    ) -> KitPopover {
         let is_visible = self.popover == Some(popover);
-        let content = is_visible.then(|| match popover {
-            Popover::Alerts => self.render_alerts(cx).into_any_element(),
-            Popover::Settings => self.render_settings(cx).into_any_element(),
-        });
-        div()
-            .relative()
-            .child(button.toggled(is_visible))
-            .children(content.map(|content| {
-                let surface = div()
-                    .id("popover")
-                    .occlude()
-                    .absolute()
-                    .top(CONTROL_HEIGHT + px(8.))
-                    .right_0()
-                    .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                        // The buttons in the title bar change the popover
-                        // themselves.
-                        if event.position.y > TITLE_BAR_HEIGHT {
+        let (title_bar, content) = (cx.weak_entity(), cx.entity());
+        KitPopover::new(popover.name())
+            .anchor(Anchor::TopRight)
+            .open(is_visible)
+            .on_open_change(move |&is_open, _, cx| {
+                title_bar
+                    .update(cx, |this, cx| {
+                        if is_open {
+                            this.show(popover, cx);
+                        } else if this.popover == Some(popover) {
                             this.hide_popover(cx);
                         }
-                    }))
-                    .child(content);
-                deferred(surface).with_priority(1)
-            }))
+                    })
+                    .ok();
+            })
+            // The keys of the window, such as Space for the pause, work while a
+            // popover is visible. The keyboard focus therefore stays in its place.
+            .when_some(window.focused(cx), |this, focus| this.track_focus(&focus))
+            .trigger(button.ghost().small().toggled(is_visible))
+            .content(move |_, _, cx| {
+                content.update(cx, |this, cx| match popover {
+                    Popover::Alerts => this.render_alerts(cx).into_any_element(),
+                    Popover::Settings => this.render_settings(cx).into_any_element(),
+                })
+            })
     }
 
     fn render_host(host: &HostInfo, cx: &Context<Self>) -> impl IntoElement {
@@ -195,248 +252,214 @@ impl TitleBar {
             )
     }
 
-    fn render_ranges(&self, cx: &Context<Self>) -> impl IntoElement {
+    fn render_ranges(&self) -> impl IntoElement {
         let monitor = self.monitor.clone();
-        radio_group(
-            "Time range",
-            &TimeRange::ALL,
-            self.monitor.read(cx).range(),
-            TimeRange::label,
-            cx.theme(),
-            move |range, cx| monitor.update(cx, |monitor, cx| monitor.set_range(range, cx)),
+        choices("Time range").child(
+            TabBar::new("time-ranges")
+                .segmented()
+                .small()
+                .selected_index(index_of(&TimeRange::ALL, self.shown.range))
+                .on_click(move |&index, _, cx| {
+                    monitor.update(cx, |monitor, cx| {
+                        monitor.set_range(TimeRange::ALL[index], cx);
+                    });
+                })
+                .children(TimeRange::ALL.map(TimeRange::label)),
         )
     }
 
     fn render_settings(&self, cx: &Context<Self>) -> impl IntoElement {
-        let title_bar = cx.weak_entity();
-        let sections = radio_group(
-            SECTIONS_NAME,
-            &[SettingsSection::General, SettingsSection::Alerts],
-            self.section,
-            SettingsSection::label,
-            cx.theme(),
-            move |section, cx| {
-                title_bar
-                    .update(cx, |this, cx| {
-                        this.section = section;
-                        cx.notify();
-                    })
-                    .ok();
-            },
+        let sections = choices("Section").flex().child(
+            TabBar::new("sections")
+                .segmented()
+                .small()
+                .selected_index(index_of(&SettingsSection::ALL, self.section))
+                .on_click(cx.listener(|this, &index: &usize, _, cx| {
+                    this.section = SettingsSection::ALL[index];
+                    cx.notify();
+                }))
+                .children(SettingsSection::ALL.map(SettingsSection::label)),
         );
         let settings = div()
-            .popover_style(cx)
             .id("settings")
-            .debug_selector(|| "settings".to_owned())
             .role(Role::Group)
             .aria_label("Settings")
-            .w(px(296.))
-            .p_3()
+            .w(SETTINGS_WIDTH)
             .flex()
             .flex_col()
             .gap_3()
-            .child(
-                sections
-                    .debug_selector(|| SECTIONS_NAME.to_owned())
-                    .ml(px(-8.)),
-            );
+            .text_size(BODY)
+            .child(sections);
         match self.section {
             SettingsSection::General => self.render_general_settings(settings, cx),
             SettingsSection::Alerts => self.render_alert_settings(settings, cx),
         }
         .child(
             div().flex().child(
-                Button::new("restore-defaults", "Restore defaults")
+                Button::new("restore-defaults")
+                    .outline()
+                    .small()
+                    .label("Restore defaults")
                     .on_click(actions::dispatch(RestoreDefaults)),
             ),
         )
+        .test_support()
     }
 
     fn render_general_settings(&self, surface: Stateful<Div>, cx: &Context<Self>) -> Stateful<Div> {
-        let settings = self.monitor.read(cx).settings();
+        let settings = self.shown.settings;
+        let muted = cx.theme().muted_foreground;
         surface
-            .child(self.render_setting(
+            .child(setting(
                 "Update interval",
-                "A short interval shows changes sooner.",
-                settings.interval,
-                |interval, settings| settings.interval = interval,
-                cx,
+                Some(("A short interval shows changes sooner.".into(), muted)),
+                self.setting_options(
+                    "Update interval",
+                    settings.interval,
+                    |interval, settings| settings.interval = interval,
+                ),
             ))
-            .child(self.render_setting(
+            .child(setting(
                 "Chart motion",
-                "The charts can move continuously between two samples. They then show each \
-                 sample one interval later.",
-                settings.motion,
-                |motion, settings| settings.motion = motion,
-                cx,
+                Some((
+                    "The charts can move continuously between two samples. They then show each \
+                     sample one interval later."
+                        .into(),
+                    muted,
+                )),
+                self.setting_options("Chart motion", settings.motion, |motion, settings| {
+                    settings.motion = motion;
+                }),
             ))
-            .child(self.render_setting(
+            .child(setting(
                 "Chart lines",
-                "Curves look softer. They pass through the same samples.",
-                settings.lines,
-                |lines, settings| settings.lines = lines,
-                cx,
+                Some((
+                    "Curves look softer. They pass through the same samples.".into(),
+                    muted,
+                )),
+                self.setting_options("Chart lines", settings.lines, |lines, settings| {
+                    settings.lines = lines;
+                }),
             ))
             .child(
                 div()
-                    .pt_3()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
                     .text_size(CAPTION)
-                    .text_color(cx.theme().muted_foreground)
+                    .text_color(muted)
                     .child("More frames, shorter intervals, and curves use more energy."),
             )
+            .child(Separator::horizontal())
             .child(self.render_login_item(cx))
     }
 
     fn render_alert_settings(&self, surface: Stateful<Div>, cx: &Context<Self>) -> Stateful<Div> {
-        let settings = self.monitor.read(cx).settings().alerts;
+        let settings = self.shown.settings.alerts;
         let muted = cx.theme().muted_foreground;
+        let limit = |name, options| limit_row(name, options, muted);
         surface
-            .child(
-                self.render_alert_switch(Condition::CpuLoad, cx)
-                    .child(limit_row(
-                        "CPU threshold",
-                        self.setting_options(
-                            "CPU threshold",
-                            settings.cpu,
-                            |cpu, settings| settings.alerts.cpu = cpu,
-                            cx,
-                        ),
-                        muted,
-                    )),
-            )
-            .child(
-                self.render_alert_switch(Condition::GpuLoad, cx)
-                    .child(limit_row(
-                        "GPU threshold",
-                        self.setting_options(
-                            "GPU threshold",
-                            settings.gpu,
-                            |gpu, settings| settings.alerts.gpu = gpu,
-                            cx,
-                        ),
-                        muted,
-                    )),
-            )
-            .child(self.render_setting(
+            .child(self.render_alert_switch(Condition::CpuLoad).child(limit(
+                "CPU threshold",
+                self.setting_options("CPU threshold", settings.cpu, |cpu, settings| {
+                    settings.alerts.cpu = cpu;
+                }),
+            )))
+            .child(self.render_alert_switch(Condition::GpuLoad).child(limit(
+                "GPU threshold",
+                self.setting_options("GPU threshold", settings.gpu, |gpu, settings| {
+                    settings.alerts.gpu = gpu;
+                }),
+            )))
+            .child(setting(
                 "Busy time",
-                "A high CPU or GPU load must last for the busy time before an alert starts.",
-                settings.busy_time,
-                |busy_time, settings| settings.alerts.busy_time = busy_time,
-                cx,
+                Some((
+                    "A high CPU or GPU load must last for the busy time before an alert starts."
+                        .into(),
+                    muted,
+                )),
+                self.setting_options("Busy time", settings.busy_time, |busy_time, settings| {
+                    settings.alerts.busy_time = busy_time;
+                }),
             ))
-            .child(self.render_alert_switch(Condition::MemoryPressure, cx))
+            .child(self.render_alert_switch(Condition::MemoryPressure))
             .child(
-                self.render_alert_switch(Condition::VolumeSpace, cx)
-                    .child(limit_row(
+                self.render_alert_switch(Condition::VolumeSpace)
+                    .child(limit(
                         "Available space",
                         self.setting_options(
                             "Available space",
                             settings.volume,
                             |volume, settings| settings.alerts.volume = volume,
-                            cx,
                         ),
-                        muted,
                     )),
             )
-            .child(self.render_alert_switch(Condition::Heat, cx))
+            .child(self.render_alert_switch(Condition::Heat))
             .child(
-                self.render_alert_switch(Condition::BatteryCharge, cx)
-                    .child(limit_row(
+                self.render_alert_switch(Condition::BatteryCharge)
+                    .child(limit(
                         "Remaining charge",
                         self.setting_options(
                             "Remaining charge",
                             settings.battery,
                             |battery, settings| settings.alerts.battery = battery,
-                            cx,
                         ),
-                        muted,
                     )),
             )
     }
 
     /// Creates the switch of an alert. The limit of the alert can follow below.
-    fn render_alert_switch(&self, condition: Condition, cx: &Context<Self>) -> Div {
+    fn render_alert_switch(&self, condition: Condition) -> Div {
         let name = condition.label();
         let monitor = self.monitor.clone();
-        let options = radio_group(
-            name,
-            &[false, true],
-            self.monitor.read(cx).settings().alerts.is_on(condition),
-            switch_label,
-            cx.theme(),
-            move |is_on, cx| {
+        let switch = Switch::new(name)
+            .small()
+            .accessibility_label(name)
+            .checked(self.shown.settings.alerts.is_on(condition))
+            .on_click(move |&is_on, _, cx| {
                 change_settings(&monitor, cx, |settings| {
                     settings.alerts.switch(condition, is_on);
                 });
-            },
-        )
-        .debug_selector(|| name.to_owned());
-        div().flex().flex_col().child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
-                .child(options),
-        )
+            });
+        div()
+            .flex()
+            .flex_col()
+            .gap_1p5()
+            .child(setting(name, None, switch))
     }
 
-    fn render_setting<T: Choice>(
-        &self,
-        name: &'static str,
-        explanation: &'static str,
-        selected: T,
-        change: fn(T, &mut Settings),
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let options = self.setting_options(name, selected, change, cx);
-        labeled_options(name, options, explanation, cx.theme().muted_foreground)
-    }
-
+    /// Creates the options of a setting. Exactly one option is selected.
     fn setting_options<T: Choice>(
         &self,
         name: &'static str,
         selected: T,
         change: fn(T, &mut Settings),
-        cx: &Context<Self>,
     ) -> Stateful<Div> {
         let monitor = self.monitor.clone();
-        radio_group(
-            name,
-            T::ALL,
-            selected,
-            T::label,
-            cx.theme(),
-            move |choice, cx| {
-                change_settings(&monitor, cx, |settings| change(choice, settings));
-            },
+        choices(name).child(
+            RadioGroup::horizontal("options")
+                .selected_index(Some(index_of(T::ALL, selected)))
+                .on_click(move |&index, _, cx| {
+                    change_settings(&monitor, cx, |settings| change(T::ALL[index], settings));
+                })
+                .children(T::ALL.iter().map(|choice| {
+                    let label = choice.label();
+                    Radio::new(label).small().label(label)
+                })),
         )
-        .debug_selector(|| name.to_owned())
     }
 
     fn render_login_item(&self, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let title_bar = cx.weak_entity();
-        let options = radio_group(
-            LOGIN_ITEM_NAME,
-            &[false, true],
-            self.login_status == Status::On,
-            switch_label,
-            theme,
-            move |is_enabled, cx| {
-                title_bar
-                    .update(cx, |this, cx| this.change_login_item(is_enabled, cx))
-                    .ok();
-            },
-        )
-        .debug_selector(|| LOGIN_ITEM_NAME.to_owned());
-        let (explanation, color) = match (&self.login_error, self.login_status) {
+        let switch = Switch::new(LOGIN_ITEM_NAME)
+            .small()
+            .accessibility_label(LOGIN_ITEM_NAME)
+            .checked(self.login_status == Status::On)
+            .on_click(cx.listener(|this, &is_enabled: &bool, _, cx| {
+                this.change_login_item(is_enabled, cx);
+            }));
+        let explanation = match (&self.login_error, self.login_status) {
             (Some(error), _) => (error.clone(), theme.danger),
             (None, Status::Blocked) => (
-                "The System Settings block the start. Select On to open them, and allow \
-                 Eagle Eye there."
+                "The System Settings block the start. Turn on the switch to open them, and \
+                 allow Eagle Eye there."
                     .into(),
                 theme.muted_foreground,
             ),
@@ -445,32 +468,27 @@ impl TitleBar {
                 theme.muted_foreground,
             ),
         };
-        labeled_options(LOGIN_ITEM_NAME, options, explanation, color)
+        setting(LOGIN_ITEM_NAME, Some(explanation), switch)
     }
 
     fn render_alerts(&self, cx: &Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let alerts: Vec<_> = self
-            .monitor
-            .read(cx)
-            .alerts()
-            .iter()
-            .take(LISTED_ALERTS)
-            .cloned()
-            .collect();
+        let alerts = self.shown.alerts.clone();
         div()
-            .popover_style(cx)
-            .id("alerts")
+            .id("alert-list")
             .role(Role::List)
             .aria_label("Alerts")
-            .w(px(320.))
-            .p_1p5()
+            .w(ALERTS_WIDTH)
+            .text_size(BODY)
             .when(alerts.is_empty(), |this| {
                 this.child(
-                    div()
-                        .p_2()
-                        .text_color(theme.muted_foreground)
-                        .child("No alerts since Eagle Eye started."),
+                    Empty::new().header(
+                        EmptyHeader::new()
+                            .title(EmptyTitle::new().child("No alerts"))
+                            .description(
+                                EmptyDescription::new()
+                                    .child("Eagle Eye found no unusual condition since its start."),
+                            ),
+                    ),
                 )
             })
             .children(
@@ -487,11 +505,13 @@ impl TitleBar {
         let hover = theme.list_hover;
         let (mark, period) = match alert.ended_at {
             None => (
-                icon(Icon::Warning, theme.severity(alert.severity)),
+                Icon::new(IconName::TriangleAlert)
+                    .small()
+                    .text_color(theme.severity(alert.severity)),
                 format!("Since {}", format::clock(system_time(alert.started_at))),
             ),
             Some(ended_at) => (
-                icon(Icon::Check, theme.faint()),
+                Icon::new(IconName::Check).small().text_color(theme.faint()),
                 format!(
                     "{} to {}",
                     format::clock(system_time(alert.started_at)),
@@ -534,6 +554,31 @@ fn change_settings(monitor: &Entity<Monitor>, cx: &mut App, change: impl FnOnce(
     });
 }
 
+/// Creates the area for a group of options that uses the arrow keys itself.
+/// Screen readers announce `name`.
+///
+/// The options take the keyboard focus on a click. The area returns the focus, so
+/// the arrow keys continue to move the marked time.
+fn choices(name: &'static str) -> Stateful<Div> {
+    div()
+        .id(name)
+        .role(Role::Group)
+        .aria_label(name)
+        .key_context(CHOICES_CONTEXT)
+        .capture_any_mouse_down(|_, window, cx| {
+            let focus = window.focused(cx);
+            window.defer(cx, move |window, cx| match focus {
+                Some(focus) => window.focus(&focus, cx),
+                None => window.blur(cx),
+            });
+        })
+}
+
+fn index_of<T: PartialEq>(options: &[T], selected: T) -> usize {
+    let index = options.iter().position(|option| *option == selected);
+    index.expect("the options contain every value")
+}
+
 /// Creates a line with the options for the limit of an alert.
 fn limit_row(name: &'static str, options: Stateful<Div>, text_color: Hsla) -> Div {
     div()
@@ -544,97 +589,102 @@ fn limit_row(name: &'static str, options: Stateful<Div>, text_color: Hsla) -> Di
         .child(options)
 }
 
-/// Creates a setting: its name, its options, and a small text below them.
-fn labeled_options(
+/// Creates a setting. Its name and a text with a color are on the left side, and
+/// `control` is on the right side.
+fn setting(
     name: &'static str,
-    options: Stateful<Div>,
-    text: impl Into<SharedString>,
-    text_color: Hsla,
+    explanation: Option<(SharedString, Hsla)>,
+    control: impl IntoElement,
 ) -> Div {
     div()
         .flex()
-        .flex_col()
-        .gap_1()
-        .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
-        .child(options.ml(px(-8.)))
+        .items_start()
+        .justify_between()
+        .gap_4()
         .child(
             div()
-                .text_size(CAPTION)
-                .text_color(text_color)
-                .child(text.into()),
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .gap_0p5()
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
+                .children(
+                    explanation.map(|(text, color)| {
+                        div().text_size(CAPTION).text_color(color).child(text)
+                    }),
+                ),
         )
+        .child(div().flex_none().child(control))
+}
+
+/// Creates the area for controls in the title bar.
+///
+/// A press inside the area does not move the window. Without the area, a double
+/// click on a button would also zoom the window.
+fn controls() -> Div {
+    div()
+        .key_context(BUTTON_CONTEXT)
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap_2()
 }
 
 impl Render for TitleBar {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let monitor = self.monitor.read(cx);
         let theme = cx.theme();
-        let pinned = monitor.pinned_time();
-        let active_alerts = monitor
-            .alerts()
-            .iter()
-            .filter(|alert| alert.ended_at.is_none());
-        let severity = active_alerts.map(|alert| alert.severity).max();
-        let alert_button = match severity {
-            Some(severity) => {
-                Button::icon_only("alerts", "Show alerts, some are active", Icon::Warning)
-                    .icon_color(theme.severity(severity))
-            }
-            None => Button::icon_only("alerts", "Show alerts", Icon::Bell),
+        let alerts = Button::new("alerts");
+        let alerts = match self.shown.severity {
+            Some(severity) => alerts
+                .icon(Icon::new(IconName::TriangleAlert).text_color(theme.severity(severity)))
+                .tooltip("Show alerts, some are active"),
+            None => alerts.icon(IconName::Bell).tooltip("Show alerts"),
         };
+        let settings = Button::new("settings-button")
+            .icon(IconName::SlidersHorizontal)
+            .tooltip("Settings");
         let host = monitor.host().map(|host| Self::render_host(host, cx));
-        div()
-            .id("title-bar")
-            .flex()
-            .items_center()
-            .gap_2()
-            .size_full()
+        let controls = controls()
+            .map(|this| match self.shown.pinned {
+                Some(_) => this.child(
+                    Button::new("return-to-live")
+                        .outline()
+                        .small()
+                        .icon(IconName::Play)
+                        .label("Return to live")
+                        .on_click(actions::dispatch(ReturnToLive)),
+                ),
+                None => this.child(
+                    Button::new("pause")
+                        .ghost()
+                        .small()
+                        .icon(IconName::Pause)
+                        .tooltip("Pause")
+                        .on_click(actions::dispatch(TogglePause)),
+                ),
+            })
+            .child(self.render_ranges())
+            .child(self.render_popover(Popover::Alerts, alerts, window, cx))
+            .child(self.render_popover(Popover::Settings, settings, window, cx));
+        KitTitleBar::new()
+            .h(TITLE_BAR_HEIGHT)
             .pl(WINDOW_BUTTONS_WIDTH)
             .pr(PANEL_PADDING)
-            .bg(theme.title_bar)
-            .border_b_1()
-            .border_color(theme.border)
-            // GPUI moves the window because the app draws its own title bar.
-            .on_mouse_down(MouseButton::Left, |event, window, _| {
-                if event.click_count == 2 {
-                    window.titlebar_double_click();
-                } else {
-                    window.start_window_move();
-                }
-            })
+            .gap_2()
+            .text_size(BODY)
             .child(div().flex_1().min_w_0().children(host))
-            .when_some(pinned, |this, time| {
+            .when_some(self.shown.pinned, |this, time| {
                 this.child(
                     div()
+                        .flex_none()
                         .text_color(theme.muted_foreground)
                         .font_features(tabular_digits())
                         .child(format!("Paused at {}", format::clock(system_time(time)))),
                 )
-                .child(
-                    Button::new("return-to-live", "Return to live")
-                        .icon(Icon::Play)
-                        .on_click(actions::dispatch(ReturnToLive)),
-                )
             })
-            .when(pinned.is_none(), |this| {
-                this.child(
-                    Button::icon_only("pause", "Pause", Icon::Pause)
-                        .on_click(actions::dispatch(TogglePause)),
-                )
-            })
-            .child(self.render_ranges(cx))
-            .child(self.render_popover(
-                Popover::Alerts,
-                alert_button.on_click(actions::dispatch(ToggleAlerts)),
-                cx,
-            ))
-            .child(
-                self.render_popover(
-                    Popover::Settings,
-                    Button::icon_only("settings", "Settings", Icon::Settings)
-                        .on_click(actions::dispatch(ToggleSettings)),
-                    cx,
-                ),
-            )
+            .child(controls)
     }
 }

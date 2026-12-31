@@ -4,7 +4,7 @@ use eagle_eye_metrics::{ProcessDetails, ProcessId, ProcessSample, ProcessState, 
 use gpui_kit::{
     Bounds, Context, Div, Entity, EventEmitter, FontWeight, Hsla, IntoElement, Pixels, Render,
     Role, SharedString, Subscription, Task, Window, canvas,
-    component::{ActiveTheme as _, Theme},
+    component::{ActiveTheme as _, Icon, Sizable as _, Theme},
     div, fill, img, point,
     prelude::*,
     px,
@@ -12,7 +12,7 @@ use gpui_kit::{
 
 use crate::{
     actions::{self, ForceQuitProcess, QuitProcess},
-    assets::Icon,
+    assets::IconName,
     format,
     process_list::Column,
     resource::Resource,
@@ -20,7 +20,7 @@ use crate::{
     trends::RecentUse,
     ui::{
         app_icons::{AppIcons, ProcessIcon},
-        components::{Button, PANEL_PADDING, TITLE_BAND_HEIGHT, fact_row, icon, tooltip},
+        components::{Button, PANEL_PADDING, TITLE_BAND_HEIGHT, fact_row, tooltip},
     },
 };
 
@@ -370,7 +370,11 @@ fn render_icon(process_icon: &ProcessIcon, theme: &Theme) -> Div {
     match process_icon {
         ProcessIcon::App(app) => place.child(img(app.large.clone()).size(ICON_SIZE)),
         ProcessIcon::Loading => place.size(ICON_SIZE),
-        ProcessIcon::Generic => place.child(icon(Icon::Command, theme.faint())),
+        ProcessIcon::Generic => place.child(
+            Icon::new(IconName::SquareTerminal)
+                .small()
+                .text_color(theme.faint()),
+        ),
     }
 }
 
@@ -452,7 +456,7 @@ impl Render for Inspector {
                 .update(cx, |icons, cx| icons.icon(executable, cx))
         });
         let theme = cx.theme();
-        let close = Button::icon_only("close-details", "Close the details", Icon::Close)
+        let close = Button::icon_only("close-details", "Close the details", IconName::X)
             .on_click(cx.listener(|_, _, _, cx| cx.emit(Closed)));
         let panel = div()
             .id("inspector")

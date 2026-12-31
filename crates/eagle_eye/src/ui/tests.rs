@@ -1,6 +1,7 @@
 //! Tests of the window as a whole.
 
 use std::{
+    cell::Cell,
     fs,
     io::{self, Write as _},
     path::PathBuf,
@@ -9,10 +10,11 @@ use std::{
 };
 
 use gpui_kit::{
-    AppContext as _, Context, Entity, FocusHandle, Focusable as _, InteractiveElement as _,
-    IntoElement, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseExitEvent,
-    MouseUpEvent, Pixels, Point, Render, TestAppContext, VisualTestContext, Window, WindowHandle,
-    base::Root, component::ActiveTheme as _, point, px, size,
+    AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable as _,
+    InteractiveElement as _, IntoElement, KeyUpEvent, Keystroke, Modifiers, MouseButton,
+    MouseDownEvent, MouseExitEvent, MouseUpEvent, Pixels, Point, Render, TestAppContext,
+    VisualTestContext, Window, WindowHandle, base::Root, component::ActiveTheme as _, point, px,
+    size, test::TestWindowExt as _,
 };
 
 use super::{
@@ -20,7 +22,7 @@ use super::{
     components::{PANEL_PADDING, TITLE_BAND_HEIGHT, VERSION, window_root},
     export_dialog::replace,
     layout::{Arrangement, Divider, Layout, TITLE_BAR_HEIGHT},
-    title_bar::{LOGIN_ITEM_NAME, Popover, SECTIONS_NAME, SettingsSection},
+    title_bar::{LOGIN_ITEM_NAME, Popover, SettingsSection},
 };
 use crate::{
     actions::{self, MenuState},
@@ -285,10 +287,9 @@ fn the_settings_button_opens_and_closes_the_settings(cx: &mut TestAppContext) {
     let popover = |cx: &VisualTestContext| {
         workspace.read_with(cx, |workspace, cx| workspace.title_bar.read(cx).popover)
     };
-    let button = point(PREFERRED_SIZE.width - px(28.), TITLE_BAR_HEIGHT / 2.);
-    cx.simulate_click(button, Modifiers::default());
+    click("settings-button", cx);
     assert_eq!(popover(cx), Some(Popover::Settings));
-    cx.simulate_click(button, Modifiers::default());
+    click("settings-button", cx);
     assert_eq!(popover(cx), None);
 
     cx.simulate_keystrokes("cmd-, shift-cmd-a");
@@ -302,6 +303,110 @@ fn the_settings_button_opens_and_closes_the_settings(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_commands_work_while_a_popover_is_visible(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    click("settings-button", cx);
+    cx.simulate_keystrokes("space");
+    assert!(pinned_time(&workspace, cx).is_some());
+    cx.simulate_keystrokes("cmd-2");
+    assert_eq!(sort_column(&workspace, cx), Column::Memory);
+}
+
+#[gpui_kit::test]
+fn the_arrow_keys_move_the_time_after_a_click_on_an_option(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    cx.update(|window, cx| window.within("time-ranges").click(0usize, cx));
+    cx.run_until_parked();
+    let monitor = workspace.read_with(cx, |workspace, _| workspace.monitor.clone());
+    let state = |cx: &VisualTestContext| {
+        monitor.read_with(cx, |monitor, _| (monitor.range(), monitor.pinned_time()))
+    };
+    assert_eq!(state(cx), (TimeRange::ALL[0], None));
+    cx.simulate_keystrokes("left");
+    let (range, pinned) = state(cx);
+    assert_eq!(range, TimeRange::ALL[0]);
+    assert!(pinned.is_some());
+}
+
+#[gpui_kit::test]
+fn the_arrow_keys_reach_every_option_from_the_keyboard(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    let monitor = workspace.read_with(cx, |workspace, _| workspace.monitor.clone());
+    let selected = TimeRange::ALL
+        .iter()
+        .position(|&range| monitor.read_with(cx, |monitor, _| monitor.range()) == range)
+        .unwrap();
+    let is_focused = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.within("time-ranges").find(selected).focused()
+        })
+    };
+    let mut presses = 0;
+    while is_focused(cx) != Some(true) {
+        cx.simulate_keystrokes("tab");
+        presses += 1;
+        assert!(presses < 30, "the Tab key does not reach the options");
+    }
+    cx.update(|window, cx| {
+        window.press("right", cx);
+        window.press("space", cx);
+    });
+    cx.run_until_parked();
+    monitor.read_with(cx, |monitor, _| {
+        assert_eq!(monitor.range(), TimeRange::ALL[selected + 1]);
+        assert_eq!(
+            monitor.pinned_time(),
+            None,
+            "the keys belong to the options"
+        );
+    });
+}
+
+/// The window of a test panics when an element starts to move it.
+#[gpui_kit::test]
+fn a_drag_on_a_control_of_the_title_bar_does_not_move_the_window(cx: &mut TestAppContext) {
+    let (_, cx) = open(cx);
+    let controls = ["pause", "alerts", "settings-button"].map(ElementId::from);
+    for control in controls.into_iter().chain([ElementId::from(0usize)]) {
+        let start = cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.within("title-bar").find(control).bounds().center()
+        });
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+        for distance in [4., 12., 40.] {
+            let position = start + point(px(0.), px(distance));
+            cx.simulate_mouse_move(position, MouseButton::Left, Modifiers::default());
+        }
+        let end = start + point(px(0.), px(40.));
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+        cx.simulate_keystrokes("escape");
+    }
+}
+
+/// A new frame of the title bar costs energy every second.
+#[gpui_kit::test]
+fn a_sample_does_not_draw_the_title_bar_again(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    let title_bar = workspace.read_with(cx, |workspace, _| workspace.title_bar.clone());
+    let changes = Rc::new(Cell::new(0));
+    let _observation = cx.update(|_, cx| {
+        let changes = changes.clone();
+        cx.observe(&title_bar, move |_, _| changes.set(changes.get() + 1))
+    });
+    let monitor = workspace.read_with(cx, |workspace, _| workspace.monitor.clone());
+    for second in SECONDS..SECONDS + 3 {
+        monitor.update(cx, |monitor, cx| {
+            monitor.record(fixtures::snapshot(second), cx);
+        });
+        cx.run_until_parked();
+    }
+    assert_eq!(changes.get(), 0);
+    cx.simulate_keystrokes("space");
+    assert_eq!(changes.get(), 1);
+}
+
+#[gpui_kit::test]
 fn the_charts_move_between_two_samples_until_the_pause(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx);
     let requests_frames = |cx: &mut VisualTestContext| {
@@ -309,6 +414,8 @@ fn the_charts_move_between_two_samples_until_the_pause(cx: &mut TestAppContext) 
         cx.run_until_parked();
         cx.update(|window, cx| window.simulate_next_frame(cx) > 0)
     };
+    // The tab bar measures its tabs one time after the first frame.
+    requests_frames(cx);
     assert!(!requests_frames(cx));
 
     let monitor = workspace.read_with(cx, |workspace, _| workspace.monitor.clone());
@@ -412,7 +519,7 @@ fn the_reset_restores_only_the_visible_section(cx: &mut TestAppContext) {
     let item = show_login_item(FakeLoginItem::new(Status::On), &workspace, cx);
 
     monitor.update(cx, |monitor, cx| monitor.change_settings(changed, cx));
-    click_option(SECTIONS_NAME, 90., cx);
+    click_section(SettingsSection::Alerts, cx);
     cx.dispatch_action(actions::RestoreDefaults);
     let expected = Settings {
         alerts: AlertSettings::default(),
@@ -422,7 +529,7 @@ fn the_reset_restores_only_the_visible_section(cx: &mut TestAppContext) {
     assert_eq!(item.status(), Status::On);
 
     monitor.update(cx, |monitor, cx| monitor.change_settings(changed, cx));
-    click_option(SECTIONS_NAME, 12., cx);
+    click_section(SettingsSection::General, cx);
     cx.dispatch_action(actions::RestoreDefaults);
     let expected = Settings {
         alerts: changed.alerts,
@@ -436,23 +543,42 @@ fn the_reset_restores_only_the_visible_section(cx: &mut TestAppContext) {
 fn a_click_changes_a_setting(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx);
     cx.simulate_keystrokes("cmd-,");
-    click_option("Update interval", 12., cx);
+    click_option("Update interval", "0.5 s", cx);
     let settings = workspace.read_with(cx, |workspace, cx| workspace.monitor.read(cx).settings());
     assert_eq!(settings.interval, UpdateInterval::HalfSecond);
 }
 
-/// Clicks the option at the distance `x` from the left edge of a setting.
-fn click_option(setting: &'static str, x: f32, cx: &mut VisualTestContext) {
-    let options = cx.debug_bounds(setting).unwrap();
-    let option = point(options.left() + px(x), options.center().y);
-    cx.simulate_click(option, Modifiers::default());
+/// Clicks an option of a setting.
+fn click_option(setting: &'static str, option: &'static str, cx: &mut VisualTestContext) {
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.within(setting).click(option, cx);
+    });
+    cx.run_until_parked();
+}
+
+/// Clicks a control that the window contains only once.
+fn click(control: &'static str, cx: &mut VisualTestContext) {
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.click(control, cx);
+    });
+    cx.run_until_parked();
+}
+
+/// Shows a section of the settings.
+fn click_section(section: SettingsSection, cx: &mut VisualTestContext) {
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.within("Section").click(section as usize, cx);
+    });
+    cx.run_until_parked();
 }
 
 /// Shows the settings of the alerts.
 fn show_alert_settings(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
     cx.simulate_keystrokes("cmd-,");
-    // "Alerts" is the second section.
-    click_option(SECTIONS_NAME, 90., cx);
+    click_section(SettingsSection::Alerts, cx);
     let section = workspace.read_with(cx, |workspace, cx| workspace.title_bar.read(cx).section);
     assert_eq!(section, SettingsSection::Alerts);
 }
@@ -468,22 +594,21 @@ fn a_click_changes_the_settings_of_the_alerts(cx: &mut TestAppContext) {
     };
     for condition in Condition::ALL {
         assert!(alerts(cx).is_on(condition));
-        // "Off" is the first option, and "On" is next to it.
-        click_option(condition.label(), 12., cx);
+        click(condition.label(), cx);
         assert!(!alerts(cx).is_on(condition), "{condition:?}");
-        click_option(condition.label(), 48., cx);
+        click(condition.label(), cx);
         assert!(alerts(cx).is_on(condition), "{condition:?}");
     }
     assert_eq!(alerts(cx), AlertSettings::default());
 
-    for setting in [
-        "CPU threshold",
-        "GPU threshold",
-        "Busy time",
-        "Available space",
-        "Remaining charge",
+    for (setting, option) in [
+        ("CPU threshold", "70%"),
+        ("GPU threshold", "70%"),
+        ("Busy time", "5 s"),
+        ("Available space", "5%"),
+        ("Remaining charge", "15%"),
     ] {
-        click_option(setting, 12., cx);
+        click_option(setting, option, cx);
     }
     let expected = AlertSettings {
         cpu: CpuThreshold::Low,
@@ -504,10 +629,16 @@ fn the_settings_fit_into_the_smallest_window(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx);
     cx.simulate_resize(MIN_SIZE);
     show_alert_settings(&workspace, cx);
-    let alerts = cx.debug_bounds("settings").unwrap();
+    let settings = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.find("settings").bounds()
+        })
+    };
+    let alerts = settings(cx);
     assert!(alerts.bottom() < MIN_SIZE.height, "{alerts:?}");
-    click_option(SECTIONS_NAME, 12., cx);
-    let general = cx.debug_bounds("settings").unwrap();
+    click_section(SettingsSection::General, cx);
+    let general = settings(cx);
     assert!(general.bottom() < MIN_SIZE.height, "{general:?}");
 }
 
@@ -528,12 +659,6 @@ fn show_login_item(
     item
 }
 
-/// Clicks one of the two options of the login item.
-fn click_login_item(is_enabled: bool, cx: &mut VisualTestContext) {
-    // "Off" is the first option, and "On" is next to it.
-    click_option(LOGIN_ITEM_NAME, if is_enabled { 48. } else { 12. }, cx);
-}
-
 fn login_status(workspace: &Entity<Workspace>, cx: &VisualTestContext) -> Status {
     workspace.read_with(cx, |workspace, cx| {
         workspace.title_bar.read(cx).login_status
@@ -545,10 +670,10 @@ fn a_click_changes_the_login_item(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx);
     let item = show_login_item(FakeLoginItem::default(), &workspace, cx);
 
-    click_login_item(true, cx);
+    click(LOGIN_ITEM_NAME, cx);
     assert_eq!(login_status(&workspace, cx), Status::On);
 
-    click_login_item(false, cx);
+    click(LOGIN_ITEM_NAME, cx);
     assert_eq!(login_status(&workspace, cx), Status::Off);
     assert_eq!(*item.calls.borrow(), ["register", "unregister"]);
 }
@@ -567,7 +692,7 @@ fn the_settings_show_why_the_login_item_did_not_change(cx: &mut TestAppContext) 
         })
     };
 
-    click_login_item(true, cx);
+    click(LOGIN_ITEM_NAME, cx);
     assert_eq!(error(cx).as_deref(), Some("Operation not permitted"));
     assert_eq!(login_status(&workspace, cx), Status::Off);
 

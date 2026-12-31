@@ -7,7 +7,7 @@ use gpui_kit::{
     AnyElement, App, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, FontWeight, Hsla,
     IntoElement, Pixels, Render, Role, ScrollStrategy, Stateful, Subscription,
     UniformListScrollHandle, Window, canvas,
-    component::{ActiveTheme as _, Theme},
+    component::{ActiveTheme as _, Icon, Sizable as _, Theme},
     div,
     prelude::{FluentBuilder, *},
     px, uniform_list,
@@ -15,14 +15,14 @@ use gpui_kit::{
 
 use crate::{
     actions::{self, ToggleTree},
-    assets::Icon,
+    assets::IconName,
     monitor::Monitor,
     process_list::{Column, Direction, Options, Row, Sort, arrange},
     theme::{CAPTION, DrawingColors as _, tabular_digits},
     trends::Trend,
     ui::{
         app_icons::{AppIcons, ProcessIcon},
-        components::{Button, PANEL_PADDING, TITLE_BAND_HEIGHT, control, icon},
+        components::{Button, PANEL_PADDING, TITLE_BAND_HEIGHT, control},
         inspector::{Closed, Inspector},
         layout::Layout,
         process_row::{
@@ -305,7 +305,7 @@ impl ProcessTable {
                         Button::icon_only(
                             "tree",
                             "Show child processes below their parent",
-                            Icon::Tree,
+                            IconName::ListTree,
                         )
                         .toggled(self.options.is_tree)
                         .on_click(actions::dispatch(ToggleTree)),
@@ -347,8 +347,8 @@ impl ProcessTable {
                 let column = placement.column;
                 let is_sorted = sort.column == column;
                 let direction = match sort.direction {
-                    Direction::Ascending => Icon::ArrowUp,
-                    Direction::Descending => Icon::ArrowDown,
+                    Direction::Ascending => IconName::ArrowUp,
+                    Direction::Descending => IconName::ArrowDown,
                 };
                 let label = match (is_sorted, sort.direction) {
                     (false, _) => format!("Sort by {}", column.label()),
@@ -379,7 +379,11 @@ impl ProcessTable {
                         this.refresh(cx);
                     }))
                     .when(is_sorted, |this| {
-                        this.child(icon(direction, theme.muted_foreground))
+                        this.child(
+                            Icon::new(direction)
+                                .small()
+                                .text_color(theme.muted_foreground),
+                        )
                     })
                     .child(column.label())
             }))
@@ -495,9 +499,9 @@ impl ProcessTable {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let (name, label) = if is_expanded {
-            (Icon::ChevronDown, "Hide child processes")
+            (IconName::ChevronDown, "Hide child processes")
         } else {
-            (Icon::ChevronRight, "Show child processes")
+            (IconName::ChevronRight, "Show child processes")
         };
         div()
             .id(("expand", index))
@@ -505,7 +509,11 @@ impl ProcessTable {
             .aria_label(label)
             .aria_expanded(is_expanded)
             .w(TOGGLE_WIDTH)
-            .child(icon(name, cx.theme().muted_foreground))
+            .child(
+                Icon::new(name)
+                    .small()
+                    .text_color(cx.theme().muted_foreground),
+            )
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
                 this.set_expanded(id, !is_expanded, cx);

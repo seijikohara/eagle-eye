@@ -10,15 +10,15 @@ use gpui_kit::{
     Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId,
     InspectorElementId, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, PaintQuad, Pixels, Point, Role, ShapedLine, SharedString, Style, TextAlign,
-    TextRun, UTF16Selection, UnderlineStyle, Window, actions, component::ActiveTheme as _, div,
-    fill, point, prelude::*, px, relative, size,
+    TextRun, UTF16Selection, UnderlineStyle, Window, actions,
+    component::{ActiveTheme as _, Icon, Sizable as _},
+    div, fill, point,
+    prelude::*,
+    px, relative, size,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
-use crate::{
-    assets::Icon,
-    ui::components::{CONTROL_HEIGHT, icon},
-};
+use crate::{assets::IconName, ui::components::CONTROL_HEIGHT};
 
 const KEY_CONTEXT: &str = "TextInput";
 const CARET_WIDTH: Pixels = px(1.5);
@@ -511,7 +511,7 @@ impl Render for TextInput {
             .border_1()
             .border_color(gpui_kit::transparent_black())
             .focus(move |style| style.border_color(focus_ring))
-            .child(icon(Icon::Search, muted))
+            .child(Icon::new(IconName::Search).small().text_color(muted))
             .child(
                 div()
                     .flex_1()
@@ -526,7 +526,7 @@ impl Render for TextInput {
                         .role(Role::Button)
                         .aria_label("Clear the text")
                         .cursor(CursorStyle::Arrow)
-                        .child(icon(Icon::Close, muted))
+                        .child(Icon::new(IconName::X).small().text_color(muted))
                         .on_click(cx.listener(|this, _, window, cx| this.clear(window, cx))),
                 )
             })

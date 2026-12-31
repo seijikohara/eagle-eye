@@ -8,11 +8,11 @@ use std::sync::Arc;
 
 use gpui_kit::{
     App, Bounds, Hsla, Pixels, Point, RenderImage, SharedString, TransformationMatrix, Window,
-    fill, point, px, size,
+    assets::IconNamed, fill, point, px, size,
 };
 
 use crate::{
-    assets::Icon,
+    assets::IconName,
     process_list::Column,
     trends::{self, Trend},
     ui::{
@@ -289,7 +289,7 @@ fn paint_icon(
                 origin + point(margin, margin),
                 size(GENERIC_ICON_SIZE, GENERIC_ICON_SIZE),
             );
-            let path = Icon::Command.path();
+            let path = IconNamed::path(IconName::SquareTerminal);
             window.paint_svg(bounds, path, None, TransformationMatrix::unit(), color, cx)
         }
     };

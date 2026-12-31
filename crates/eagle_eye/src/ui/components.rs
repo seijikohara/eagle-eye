@@ -3,15 +3,15 @@
 use gpui_kit::{
     AnyView, App, ClickEvent, Div, ElementId, Hsla, MouseButton, Pixels, PromptButton, PromptLevel,
     Role, SharedString, Stateful, Toggled, Window, canvas,
-    component::{ActiveTheme as _, Theme, ThemeStyled as _},
+    component::{ActiveTheme as _, Icon, Sizable as _, Theme, ThemeStyled as _},
     div,
     prelude::*,
-    px, relative, svg,
+    px, relative,
 };
 
 use crate::{
     actions::{About, CloseWindow, Minimize, WINDOW_CONTEXT, Zoom},
-    assets::Icon,
+    assets::IconName,
     theme::{BODY, CAPTION, NUMERAL_FONT, tabular_digits},
     ui::text::TextFormat,
 };
@@ -37,9 +37,13 @@ pub const PANEL_PADDING: Pixels = px(16.);
 /// area.
 pub const TITLE_BAND_HEIGHT: Pixels = px(48.);
 
-/// Prevents a button from passing the Space key to the key bindings of the
-/// window.
+/// The key context of buttons. Without it, the key bindings of the window would
+/// take the Space key.
 pub const BUTTON_CONTEXT: &str = "Button";
+
+/// The key context of a group of options. Without it, the key bindings of the
+/// window would take the arrow keys.
+pub const CHOICES_CONTEXT: &str = "Choices";
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
@@ -67,15 +71,6 @@ fn show_version(window: &mut Window, cx: &mut App) {
     let answers = [PromptButton::ok("OK")];
     // The dialog has a single button, so the answer carries no information.
     drop(window.prompt(PromptLevel::Info, &title, BUILD, &answers, cx));
-}
-
-/// Draws an icon in one color.
-pub fn icon(icon: Icon, color: Hsla) -> impl IntoElement {
-    svg()
-        .path(icon.path())
-        .size(px(14.))
-        .flex_none()
-        .text_color(color)
 }
 
 /// Creates the base of a control that reacts to clicks, Return, and Space.
@@ -106,7 +101,7 @@ pub fn control(
 pub struct Button {
     id: ElementId,
     label: SharedString,
-    icon: Option<(Icon, Option<Hsla>)>,
+    icon: Option<(IconName, Option<Hsla>)>,
     shows_label: bool,
     toggled: Option<bool>,
     is_destructive: bool,
@@ -127,22 +122,19 @@ impl Button {
     }
 
     /// Creates a button that shows only an icon. A tooltip shows the label.
-    pub fn icon_only(id: impl Into<ElementId>, label: impl Into<SharedString>, icon: Icon) -> Self {
+    pub fn icon_only(
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        icon: IconName,
+    ) -> Self {
         Self {
             shows_label: false,
             ..Self::new(id, label).icon(icon)
         }
     }
 
-    pub fn icon(mut self, icon: Icon) -> Self {
+    pub fn icon(mut self, icon: IconName) -> Self {
         self.icon = Some((icon, None));
-        self
-    }
-
-    pub fn icon_color(mut self, color: Hsla) -> Self {
-        if let Some((_, icon_color)) = &mut self.icon {
-            *icon_color = Some(color);
-        }
         self
     }
 
@@ -198,56 +190,16 @@ impl RenderOnce for Button {
             })
             .active(|style| style.opacity(0.7))
             .when_some(self.icon, |this, (name, color)| {
-                this.child(icon(name, color.unwrap_or(text_color)))
+                this.child(
+                    Icon::new(name)
+                        .small()
+                        .text_color(color.unwrap_or(text_color)),
+                )
             })
             .when(self.shows_label, |this| this.child(self.label))
             .when_some(hint, |this, hint| this.tooltip(tooltip(hint)))
             .when_some(self.on_click, |this, handler| this.on_click(handler))
     }
-}
-
-/// Creates a row of options. Exactly one option is selected.
-pub fn radio_group<T: Copy + PartialEq + 'static>(
-    label: &'static str,
-    options: &[T],
-    selected: T,
-    option_label: fn(T) -> &'static str,
-    theme: &Theme,
-    on_select: impl Fn(T, &mut App) + Clone + 'static,
-) -> Stateful<Div> {
-    let (selection, hover) = (theme.secondary, theme.list_hover);
-    div()
-        .id(label)
-        .role(Role::RadioGroup)
-        .aria_label(label)
-        .flex()
-        .gap_0p5()
-        .children(options.iter().map(|&option| {
-            let is_selected = option == selected;
-            let label = option_label(option);
-            let on_select = on_select.clone();
-            control(label, Role::RadioButton, label, theme)
-                .aria_toggled(Toggled::from(is_selected))
-                .flex()
-                .items_center()
-                .h(CONTROL_HEIGHT)
-                .px_2()
-                .rounded(px(6.))
-                .text_color(if is_selected {
-                    theme.foreground
-                } else {
-                    theme.muted_foreground
-                })
-                .map(|this| {
-                    if is_selected {
-                        this.bg(selection)
-                    } else {
-                        this.hover(move |style| style.bg(hover))
-                    }
-                })
-                .on_click(move |_, _, cx| on_select(option, cx))
-                .child(label)
-        }))
 }
 
 /// Creates a line with a label and its value. A long value ends with an

@@ -103,10 +103,10 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &OpenWebsite, cx| cx.open_url(REPOSITORY));
 
     let window = Some(WINDOW_CONTEXT);
-    // Letters, Space, and arrows must reach a text field or a button that has
-    // the keyboard focus.
-    let outside_text = Some("EagleEye && !TextInput");
-    let outside_controls = Some("EagleEye && !TextInput && !Button");
+    // Letters, Space, and arrows must reach a text field, a button, or a group of
+    // options that has the keyboard focus.
+    let outside_text = Some("EagleEye && !TextInput && !Choices");
+    let outside_controls = Some("EagleEye && !TextInput && !Button && !Choices");
     cx.bind_keys([
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-h", Hide, None),
