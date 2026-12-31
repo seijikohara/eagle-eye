@@ -2,7 +2,9 @@
 
 use gpui_kit::{
     App, Bounds, Context, Div, Entity, FontWeight, IntoElement, Pixels, Render, Role, SharedString,
-    Size, StyleRefinement, Subscription, Window, canvas,
+    Size, StyleRefinement, Subscription, Window,
+    base::cached_unless_a11y,
+    canvas,
     component::{ActiveTheme as _, Icon, Sizable as _},
     div,
     prelude::*,
@@ -172,7 +174,7 @@ impl Panel {
 }
 
 impl Render for Panel {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let (readings, timeline) = (self.readings.clone(), self.timeline.clone());
         let chart = canvas(
             move |_, window, cx| {
@@ -188,7 +190,12 @@ impl Render for Panel {
         div()
             .relative()
             .size_full()
-            .child(self.readings.clone().cached(covering))
+            // The view has accessibility nodes, which GPUI does not repeat from its cache.
+            .child(cached_unless_a11y(
+                self.readings.clone().into(),
+                covering,
+                window,
+            ))
             .child(chart.absolute().size_full())
     }
 }
