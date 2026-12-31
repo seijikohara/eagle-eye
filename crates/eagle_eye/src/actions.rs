@@ -144,12 +144,12 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("down", SelectNext, text_field),
         KeyBinding::new("up", SelectPrevious, text_field),
         KeyBinding::new("cmd-f", FindProcess, text_field),
-        // GPUI Kit also performs the actions of these keys while the keys repeat. The
-        // title bar handles the keys, and ignores the repetitions.
+        // GPUI Kit also performs the actions of the two keys below while the keys repeat.
+        // The title bar handles the keys, and ignores the repetitions.
         KeyBinding::new("enter", NoAction, Some(POPOVER_BUTTON_CONTEXT)),
         KeyBinding::new("space", NoAction, Some(POPOVER_BUTTON_CONTEXT)),
     ]);
-    // The window with the facts uses some of these keys for scrolling, so its
+    // The window with the facts uses some of the keys above for scrolling, so its
     // key bindings come later.
     information::init(cx);
 }

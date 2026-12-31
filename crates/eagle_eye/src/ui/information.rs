@@ -310,7 +310,7 @@ fn render_header(information: &Information, theme: &Theme) -> Div {
 
 /// Fades out the lower edge of the window while the facts continue below it.
 ///
-/// GPUI Kit has no such mark, and its scrollbar is visible only during scrolling.
+/// GPUI Kit has no fading edge, and its scrollbar is visible only during scrolling.
 fn render_fade(scroll_handle: ScrollHandle, theme: &Theme) -> impl IntoElement {
     let background = theme.background;
     canvas(

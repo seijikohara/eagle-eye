@@ -64,8 +64,8 @@ pub(super) fn replace(
 
 /// Waits until the volume stores the content of `file`.
 ///
-/// Some network volumes cannot empty the memory of their disk. For such a
-/// volume, the function waits until the server has the content.
+/// Some network volumes cannot empty the memory of their disk. The function then
+/// waits until the server has the content.
 fn flush(file: &File) -> io::Result<()> {
     flush_with(|| file.sync_all(), || sync(file))
 }
@@ -91,8 +91,8 @@ fn is_unsupported(error: &io::Error) -> bool {
         )
 }
 
-/// Sends the content of `file` to its volume. The standard library has no such
-/// function, because `sync_all` always uses `F_FULLFSYNC` on macOS.
+/// Sends the content of `file` to its volume. The standard library has no function
+/// for `fsync`, because `sync_all` always uses `F_FULLFSYNC` on macOS.
 fn sync(file: &File) -> io::Result<()> {
     loop {
         // SAFETY: The descriptor stays open, because `file` is borrowed.
