@@ -39,6 +39,10 @@ actions!(
         Zoom,
         /// Moves the window to the center of its display with the default size.
         ResetWindow,
+        /// Saves the recorded values of the whole Mac in a file.
+        ExportHistory,
+        /// Saves the recorded values of the selected process in a file.
+        ExportProcessHistory,
         /// Opens the website of the project.
         OpenWebsite,
         /// Pauses the window, or returns to live data.
@@ -206,6 +210,10 @@ impl MenuState {
                 MenuItem::action("Show All", ShowAll),
                 MenuItem::separator(),
                 MenuItem::action("Quit Eagle Eye", Quit),
+            ]),
+            Menu::new("File").items([
+                MenuItem::action("Export the history…", ExportHistory),
+                MenuItem::action("Export the process history…", ExportProcessHistory),
             ]),
             Menu::new("Edit").items([
                 MenuItem::os_action("Cut", text_input::Cut, OsAction::Cut),

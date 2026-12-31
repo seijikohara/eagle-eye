@@ -1,6 +1,6 @@
 //! Tests of the window as a whole.
 
-use std::{rc::Rc, time::Duration};
+use std::{fs, path::PathBuf, rc::Rc, time::Duration};
 
 use gpui::{
     AppContext as _, Context, Entity, FocusHandle, Focusable as _, InteractiveElement as _,
@@ -952,4 +952,99 @@ fn every_chart_is_wider_than_high(cx: &mut TestAppContext) {
             );
         }
     }
+}
+
+/// A folder that exists only during a test.
+struct TemporaryFolder(PathBuf);
+
+impl TemporaryFolder {
+    fn new(name: &str) -> Self {
+        let name = format!("eagle-eye-{name}-{}", std::process::id());
+        let folder = std::env::temp_dir().join(name);
+        fs::create_dir(&folder).unwrap();
+        Self(folder)
+    }
+
+    fn file(&self) -> PathBuf {
+        self.0.join("history.csv")
+    }
+}
+
+impl Drop for TemporaryFolder {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).ok();
+    }
+}
+
+#[gpui::test]
+fn the_export_saves_the_recorded_samples(cx: &mut TestAppContext) {
+    let folder = TemporaryFolder::new("export");
+    let (workspace, cx) = open(cx);
+    // A pause does not limit the export.
+    cx.simulate_keystrokes("space left");
+    cx.dispatch_action(actions::ExportHistory);
+    assert!(!is_available(&actions::ExportHistory, cx), "one dialog");
+
+    // The file contains the samples until the command.
+    workspace.update(cx, |workspace, cx| {
+        workspace.monitor.update(cx, |monitor, cx| {
+            monitor.record(fixtures::snapshot(SECONDS), cx);
+        });
+    });
+    cx.simulate_new_path_selection(|_| Some(folder.file()));
+    cx.run_until_parked();
+    let csv = fs::read_to_string(folder.file()).unwrap();
+    assert_eq!(csv.lines().count(), SECONDS as usize + 1);
+    assert!(csv.starts_with("time,cpu_percent,"));
+    assert!(!cx.has_pending_prompt());
+    assert!(is_available(&actions::ExportHistory, cx));
+}
+
+#[gpui::test]
+fn the_export_of_a_process_needs_a_selection(cx: &mut TestAppContext) {
+    let folder = TemporaryFolder::new("process-export");
+    let (_, cx) = open(cx);
+    assert!(!is_available(&actions::ExportProcessHistory, cx));
+    cx.simulate_keystrokes("down");
+    assert!(is_available(&actions::ExportProcessHistory, cx));
+
+    cx.dispatch_action(actions::ExportProcessHistory);
+    cx.simulate_new_path_selection(|_| Some(folder.file()));
+    cx.run_until_parked();
+    let csv = fs::read_to_string(folder.file()).unwrap();
+    assert_eq!(csv.lines().count(), SECONDS as usize + 1);
+    assert!(csv.starts_with("time,cpu_percent_of_one_core,"));
+}
+
+#[gpui::test]
+fn a_cancelled_export_saves_nothing(cx: &mut TestAppContext) {
+    let (_, cx) = open(cx);
+    cx.dispatch_action(actions::ExportHistory);
+    cx.simulate_new_path_selection(|_| None);
+    assert!(is_available(&actions::ExportHistory, cx));
+    assert!(!cx.has_pending_prompt());
+}
+
+#[gpui::test]
+fn a_failed_export_shows_the_reason(cx: &mut TestAppContext) {
+    let folder = TemporaryFolder::new("failed-export");
+    let (_, cx) = open(cx);
+    cx.dispatch_action(actions::ExportHistory);
+    cx.simulate_new_path_selection(|_| Some(folder.0.join("missing").join("history.csv")));
+    cx.run_until_parked();
+    let (title, detail) = cx.pending_prompt().unwrap();
+    assert_eq!(title, "Eagle Eye did not save the history");
+    assert!(detail.contains("No such file or directory"), "{detail}");
+    assert!(is_available(&actions::ExportHistory, cx));
+}
+
+#[gpui::test]
+fn an_empty_history_cannot_be_exported(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    let monitor = cx.new(|_| Monitor::with_recording(fixtures::host(), []));
+    workspace.update(cx, |workspace, cx| {
+        workspace.monitor = monitor;
+        cx.notify();
+    });
+    assert!(!is_available(&actions::ExportHistory, cx));
 }

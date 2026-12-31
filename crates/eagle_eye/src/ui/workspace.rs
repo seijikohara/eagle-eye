@@ -3,12 +3,13 @@
 use eagle_eye_metrics::Termination;
 use gpui::{
     App, ClickEvent, Context, CursorStyle, DragMoveEvent, Edges, EmptyView, Entity, FocusHandle,
-    Focusable, IntoElement, Pixels, Render, StyleRefinement, Subscription, Window, div, prelude::*,
-    px,
+    Focusable, IntoElement, Pixels, PromptButton, PromptLevel, Render, StyleRefinement,
+    Subscription, Window, div, prelude::*, px,
 };
 
 use crate::{
     actions::*,
+    export::Subject,
     monitor::Monitor,
     resource::Resource,
     settings::Settings,
@@ -16,6 +17,7 @@ use crate::{
     ui::{
         components::window_root,
         crosshair::Crosshair,
+        export_dialog::export,
         layout::{Arrangement, COLUMN, Divider, Layout, TITLE_BAR_HEIGHT},
         panel::Panel,
         process_table::ProcessTable,
@@ -39,6 +41,8 @@ pub struct Workspace {
     /// The charts only observe the scroller, so the window owns it.
     _scroller: Entity<Scroller>,
     pub(super) menu_state: Option<MenuState>,
+    /// Whether a dialog asks for a file, or the app writes one.
+    is_exporting: bool,
     _subscriptions: [Subscription; 4],
 }
 
@@ -81,6 +85,7 @@ impl Workspace {
             monitor,
             _scroller: scroller,
             menu_state: None,
+            is_exporting: false,
             _subscriptions: subscriptions,
         };
         workspace.update_menus(cx);
@@ -187,6 +192,26 @@ impl Workspace {
         }
     }
 
+    /// Saves the history of `subject` in a file that the user selects.
+    fn export(&mut self, subject: Subject, window: &Window, cx: &mut Context<Self>) {
+        let snapshots = self.monitor.read(cx).history().snapshots();
+        let export = export(subject, snapshots.cloned().collect(), cx);
+        self.is_exporting = true;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = export.await;
+            this.update_in(cx, |this, window, cx| {
+                this.is_exporting = false;
+                cx.notify();
+                if let Err(error) = result {
+                    show_export_error(&error, window, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn end_process(
         &mut self,
         termination: Termination,
@@ -196,6 +221,14 @@ impl Workspace {
         self.process_table
             .update(cx, |table, cx| table.end_selected(termination, window, cx));
     }
+}
+
+fn show_export_error(error: &str, window: &mut Window, cx: &mut App) {
+    let title = "Eagle Eye did not save the history";
+    let detail = format!("{error}. Export the history again, and select another folder.");
+    let answers = [PromptButton::ok("OK")];
+    // The dialog has a single button, so the answer carries no information.
+    drop(window.prompt(PromptLevel::Critical, title, Some(&detail), &answers, cx));
 }
 
 /// Moves the main window to the front and shows its settings.
@@ -236,6 +269,8 @@ impl Render for Workspace {
         let layout = Layout::new(window.viewport_size(), monitor.settings().panels);
         let is_paused = monitor.pinned_time().is_some();
         let range = monitor.range();
+        let can_export = !self.is_exporting && !monitor.history().is_empty();
+        let selected = self.process_table.read(cx).selected;
         let theme = cx.theme();
         let border = theme.border;
         let cached = StyleRefinement::default().size_full();
@@ -283,6 +318,18 @@ impl Render for Workspace {
                         monitor.set_range(monitor.range().shorter(), cx);
                     });
                 }))
+            })
+            .when(can_export, |this| {
+                this.on_action(cx.listener(|this, _: &ExportHistory, window, cx| {
+                    this.export(Subject::System, window, cx);
+                }))
+                .when_some(selected, |this, id| {
+                    this.on_action(cx.listener(
+                        move |this, _: &ExportProcessHistory, window, cx| {
+                            this.export(Subject::Process(id), window, cx);
+                        },
+                    ))
+                })
             })
             .when(!window.is_fullscreen(), |this| {
                 this.on_action(|_: &ResetWindow, window, cx| reset_window(window, cx))

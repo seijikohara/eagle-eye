@@ -33,7 +33,7 @@ The [README](README.md#performance) contains the results of the whole app.
 
 | Path | Content |
 | --- | --- |
-| `crates/eagle_eye` | The app: state, history, alerts, settings, and views |
+| `crates/eagle_eye` | The app: state, history, export, alerts, settings, and views |
 | `crates/eagle_eye_metrics` | The library that samples the system. It does not depend on GPUI. |
 | `script/bundle` | Creates and signs the app bundle |
 | `.github/workflows/ci.yml` | Checks each pull request and each commit on `develop` |

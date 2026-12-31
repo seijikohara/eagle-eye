@@ -23,7 +23,7 @@ Eagle Eye is a system monitor for Macs with Apple silicon.
 It is a native app, written in Rust. [GPUI](https://gpui.rs) draws the window on the GPU.
 
 - **One screen:** The CPU, GPU, memory, network, disk, and energy use are visible at the same time as the processes. A larger window shows more of them.
-- **One hour of history:** Click a chart to see the whole window as it was at that moment.
+- **One hour of history:** Click a chart to see the whole window as it was at that moment. You can also save the history as a CSV file.
 - **Details of each process:** The list shows the CPU, memory, GPU, network, disk, and power of each process, with small charts.
 - **Alerts:** The title bar shows a warning when the Mac is busy, hot, or low on memory, disk space, or battery.
 - **System information:** A separate window describes the Mac, its processor, its displays, its storage, and macOS.
@@ -102,6 +102,7 @@ If the command reports an error, delete the archive and download it again.
 | --- | --- |
 | Compare all resources at one moment | Point to a chart |
 | Go back in time | Click a chart. To return to live data, press <kbd>⌘L</kbd>. |
+| Save the history as a CSV file | Select **File** > **Export the history…** |
 | Find a process | Press <kbd>⌘F</kbd>, and enter a name, a user, or a PID |
 | Find the process that uses a resource most | Click the name of the panel |
 | See which process started another one | Press <kbd>⌘T</kbd> |

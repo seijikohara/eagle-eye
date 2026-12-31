@@ -51,6 +51,22 @@ A small chart in the process list has a gap where a process was not among the bu
 
 ![The window at an earlier moment](images/history-light.png)
 
+### Export the history
+
+The export saves the recorded samples of the last hour in a CSV file.
+Each sample has one line, and the oldest sample is first.
+
+| Content of the file | Command |
+| --- | --- |
+| Measured values of all panels | **File** > **Export the history…** |
+| Values of the selected process | **File** > **Export the process history…** |
+
+- **Time:** The first column contains the local time in the ISO 8601 format, with the offset from UTC.
+- **Units:** The name of each column contains the unit, such as `power_cpu_watts`.
+- **Missing values:** A field is empty if macOS did not report the value.
+- **Processes:** The fields of a process are empty if the process was not among the busiest at the time of the sample.
+- **Private names:** The columns for the free space contain the mount points of your volumes. Check the names before you share the file.
+
 ### Find a process
 
 - To sort the processes, click a column or the name of a panel.

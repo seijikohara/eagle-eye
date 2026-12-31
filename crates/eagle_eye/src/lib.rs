@@ -11,6 +11,7 @@ pub mod actions;
 pub mod alerts;
 pub mod app_icon;
 pub mod assets;
+pub mod export;
 pub mod facts;
 pub mod format;
 pub mod history;
