@@ -355,6 +355,7 @@ impl Render for Timeline {
             .aria_value(description)
             .relative()
             .size_full()
+            // The plot has no accessibility node, so GPUI can always reuse its drawing.
             .child(
                 self.plot
                     .clone()
