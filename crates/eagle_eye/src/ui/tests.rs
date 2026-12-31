@@ -490,6 +490,41 @@ fn the_arrow_keys_reach_every_option_from_the_keyboard(cx: &mut TestAppContext) 
     });
 }
 
+#[gpui_kit::test]
+fn the_process_commands_work_while_an_option_has_the_focus(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    let monitor = workspace.read_with(cx, |workspace, _| workspace.monitor.clone());
+    let range = |cx: &VisualTestContext| monitor.read_with(cx, |monitor, _| monitor.range());
+    let selected = range(cx);
+    let index = TimeRange::ALL
+        .iter()
+        .position(|&range| range == selected)
+        .unwrap();
+    cx.simulate_keystrokes("cmd-t down");
+    let all = names(&workspace, cx);
+    tab_until(cx, |window| {
+        window.within("time-ranges").find(index).focused()
+    });
+
+    cx.simulate_keystrokes("alt-left");
+    assert_eq!(names(&workspace, cx).len(), all.len() - 3);
+    cx.simulate_keystrokes("alt-right");
+    assert_eq!(names(&workspace, cx), all);
+    assert_eq!(range(cx), selected);
+
+    let name = &all[0];
+    for (keys, title) in [
+        ("cmd-backspace", format!("Quit “{name}”?")),
+        ("alt-cmd-backspace", format!("Force quit “{name}”?")),
+    ] {
+        cx.simulate_keystrokes(keys);
+        let prompt = cx.pending_prompt();
+        assert_eq!(prompt.map(|(title, _)| title), Some(title), "{keys}");
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+    }
+}
+
 /// The window of a test panics when an element starts to move it.
 #[gpui_kit::test]
 fn a_drag_on_a_control_of_the_title_bar_does_not_move_the_window(cx: &mut TestAppContext) {

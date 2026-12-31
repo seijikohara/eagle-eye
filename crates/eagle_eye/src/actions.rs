@@ -100,9 +100,11 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &OpenWebsite, cx| cx.open_url(REPOSITORY));
 
     let window = Some(WINDOW_CONTEXT);
-    // Letters, Space, and arrows must reach a text field, a button, or a group of
-    // options that has the keyboard focus.
-    let outside_text = Some("EagleEye && !Input && !Choices");
+    // A text field, a button, or a group of options with the keyboard focus takes some
+    // keys itself. A group of options takes only the arrow keys without a modifier, and
+    // Space.
+    let outside_text = Some("EagleEye && !Input");
+    let outside_choices = Some("EagleEye && !Input && !Choices");
     let outside_controls = Some("EagleEye && !Input && !Button && !Choices");
     let text_field = Some("EagleEye > Input");
     cx.bind_keys([
@@ -121,8 +123,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-6", SortBy(Column::Power), window),
         KeyBinding::new("space", TogglePause, outside_controls),
         KeyBinding::new("cmd-l", ReturnToLive, window),
-        KeyBinding::new("left", StepBack, outside_text),
-        KeyBinding::new("right", StepForward, outside_text),
+        KeyBinding::new("left", StepBack, outside_choices),
+        KeyBinding::new("right", StepForward, outside_choices),
         KeyBinding::new("cmd-=", ShorterRange, window),
         // The key that types a plus sign needs Shift on most keyboards.
         KeyBinding::new("cmd-+", ShorterRange, window),
