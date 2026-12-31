@@ -382,6 +382,100 @@ fn space_activates_a_focused_button(cx: &mut TestAppContext) {
     assert_eq!(pinned_time(&workspace, cx), None, "Space must not pause");
 }
 
+/// Checks that a live window reacts to its keys.
+fn assert_keys_work(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    assert_eq!(pinned_time(workspace, cx), None);
+    cx.simulate_keystrokes("space");
+    assert!(pinned_time(workspace, cx).is_some(), "Space must pause");
+    cx.simulate_keystrokes("space cmd-f");
+    let all = names(workspace, cx).len();
+    cx.simulate_input("rustc");
+    assert_eq!(names(workspace, cx).len(), 2, "⌘F must focus the filter");
+    cx.simulate_keystrokes("escape");
+    assert_eq!(names(workspace, cx).len(), all);
+}
+
+/// Records a sample without the selected process.
+fn end_selected_process(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    let pid = selected_pid(workspace, cx).unwrap();
+    let mut snapshot = fixtures::snapshot(SECONDS);
+    (snapshot.processes).retain(|process| process.identity.id.pid() != pid);
+    let monitor = workspace.read_with(cx, |workspace, _| workspace.monitor.clone());
+    monitor.update(cx, |monitor, cx| monitor.record(snapshot, cx));
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn the_keys_work_after_the_pause_button_disappeared(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    tab_to("pause", cx);
+    cx.update(|window, cx| window.press("space", cx));
+    cx.run_until_parked();
+    assert!(pinned_time(&workspace, cx).is_some());
+    cx.simulate_keystrokes("escape");
+    assert_keys_work(&workspace, cx);
+    cx.simulate_keystrokes("cmd-w");
+    assert!(cx.windows().is_empty());
+}
+
+#[gpui_kit::test]
+fn the_keys_work_after_escape_closed_the_details(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    cx.simulate_keystrokes("down");
+    tab_to("quit-process", cx);
+    cx.simulate_keystrokes("escape");
+    assert_eq!(selected_pid(&workspace, cx), None);
+    assert_keys_work(&workspace, cx);
+}
+
+#[gpui_kit::test]
+fn the_keys_work_after_the_selected_process_ended(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    cx.simulate_keystrokes("down");
+    let selected = selected_pid(&workspace, cx);
+    tab_to("quit-process", cx);
+    end_selected_process(&workspace, cx);
+    assert_eq!(selected_pid(&workspace, cx), selected);
+    cx.simulate_keystrokes("cmd-backspace alt-cmd-backspace");
+    assert!(!cx.has_pending_prompt(), "another process must not end");
+    assert_keys_work(&workspace, cx);
+    assert_eq!(selected_pid(&workspace, cx), selected);
+    cx.simulate_keystrokes("escape");
+    assert_eq!(selected_pid(&workspace, cx), None);
+}
+
+#[gpui_kit::test]
+fn the_keys_work_after_the_process_ended_during_its_dialog(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    cx.simulate_keystrokes("down");
+    let selected = selected_pid(&workspace, cx);
+    tab_to("quit-process", cx);
+    cx.update(|window, cx| window.press("enter", cx));
+    assert!(cx.has_pending_prompt());
+    // The dialog of macOS is active instead of the window.
+    cx.deactivate_window();
+    end_selected_process(&workspace, cx);
+    cx.simulate_prompt_answer("Cancel");
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    assert_keys_work(&workspace, cx);
+    assert_eq!(selected_pid(&workspace, cx), selected);
+}
+
+#[gpui_kit::test]
+fn the_keys_work_after_a_popover_when_its_origin_disappeared(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    cx.simulate_keystrokes("down");
+    tab_to("quit-process", cx);
+    cx.simulate_keystrokes("cmd-,");
+    tab_to("restore-defaults", cx);
+    end_selected_process(&workspace, cx);
+    assert_eq!(popover(&workspace, cx), Some(Popover::Settings));
+    cx.simulate_keystrokes("escape");
+    assert_eq!(popover(&workspace, cx), None);
+    assert_keys_work(&workspace, cx);
+}
+
 #[gpui_kit::test]
 fn escape_undoes_one_choice_at_a_time(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx);

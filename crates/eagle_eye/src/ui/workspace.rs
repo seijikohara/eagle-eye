@@ -48,7 +48,7 @@ pub struct Workspace {
     pub(super) menu_state: Option<MenuState>,
     /// Whether a dialog asks for a file, or the app writes one.
     is_exporting: bool,
-    _subscriptions: [Subscription; 4],
+    _subscriptions: [Subscription; 5],
 }
 
 impl Focusable for Workspace {
@@ -72,6 +72,7 @@ impl Workspace {
                         .update(cx, |title_bar, cx| title_bar.update_login_status(cx));
                 }
             }),
+            cx.on_focus_lost(window, Self::keep_focus),
         ];
         cx.set_global(MainWindow {
             window: window.window_handle(),
@@ -101,6 +102,16 @@ impl Workspace {
         workspace.update_menus(cx);
         workspace.focus_handle(cx).focus(window, cx);
         workspace
+    }
+
+    /// Moves the keyboard focus to the list after the element with the focus disappeared.
+    /// The keys of the window work only while an element of the window has the focus.
+    ///
+    /// The dialogs of the app belong to macOS and keep their own keyboard focus.
+    fn keep_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_handle(cx).focus(window, cx);
+        // GPUI draws no frame for the new focus.
+        window.defer(cx, |window, _| window.refresh());
     }
 
     /// Rebuilds the menu bar only if a check mark changed.
