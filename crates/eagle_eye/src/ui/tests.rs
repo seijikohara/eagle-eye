@@ -1,6 +1,12 @@
 //! Tests of the window as a whole.
 
-use std::{fs, path::PathBuf, rc::Rc, time::Duration};
+use std::{
+    fs,
+    io::{self, Write as _},
+    path::PathBuf,
+    rc::Rc,
+    time::Duration,
+};
 
 use gpui::{
     AppContext as _, Context, Entity, FocusHandle, Focusable as _, InteractiveElement as _,
@@ -12,6 +18,7 @@ use gpui::{
 use super::{
     Workspace,
     components::{PANEL_PADDING, TITLE_BAND_HEIGHT, VERSION, window_root},
+    export_dialog::replace,
     layout::{Arrangement, Divider, Layout, TITLE_BAR_HEIGHT},
     title_bar::{LOGIN_ITEM_NAME, Popover, SECTIONS_NAME, SettingsSection},
 };
@@ -1034,6 +1041,14 @@ impl TemporaryFolder {
     fn file(&self) -> PathBuf {
         self.0.join("history.csv")
     }
+
+    /// Returns the names of all files, including the hidden ones.
+    fn names(&self) -> Vec<String> {
+        let entries = fs::read_dir(&self.0).unwrap();
+        entries
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect()
+    }
 }
 
 impl Drop for TemporaryFolder {
@@ -1102,6 +1117,38 @@ fn a_failed_export_shows_the_reason(cx: &mut TestAppContext) {
     assert_eq!(title, "Eagle Eye did not save the history");
     assert!(detail.contains("No such file or directory"), "{detail}");
     assert!(is_available(&actions::ExportHistory, cx));
+}
+
+#[test]
+fn a_failed_export_keeps_the_existing_file() {
+    let folder = TemporaryFolder::new("interrupted-export");
+    fs::write(folder.file(), "earlier").unwrap();
+    let result = replace(&folder.file(), |target| {
+        target.write_all(b"incomplete")?;
+        Err(io::ErrorKind::StorageFull.into())
+    });
+    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::StorageFull);
+    assert_eq!(fs::read_to_string(folder.file()).unwrap(), "earlier");
+    assert_eq!(folder.names(), ["history.csv"]);
+}
+
+#[test]
+fn an_export_that_cannot_replace_the_target_leaves_no_file() {
+    let folder = TemporaryFolder::new("blocked-export");
+    // A file cannot replace a folder.
+    fs::create_dir(folder.file()).unwrap();
+    replace(&folder.file(), |target| target.write_all(b"new")).unwrap_err();
+    assert!(folder.file().is_dir());
+    assert_eq!(folder.names(), ["history.csv"]);
+}
+
+#[test]
+fn an_export_replaces_the_existing_file() {
+    let folder = TemporaryFolder::new("repeated-export");
+    fs::write(folder.file(), "an earlier and longer text").unwrap();
+    replace(&folder.file(), |target| target.write_all(b"new")).unwrap();
+    assert_eq!(fs::read_to_string(folder.file()).unwrap(), "new");
+    assert_eq!(folder.names(), ["history.csv"]);
 }
 
 #[gpui::test]

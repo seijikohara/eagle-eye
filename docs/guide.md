@@ -64,6 +64,7 @@ Each sample has one line, and the oldest sample is first.
 - **Time:** The first column contains the local time in the ISO 8601 format, with the offset from UTC.
 - **Units:** The name of each column contains the unit, such as `power_cpu_watts`.
 - **Missing values:** A field is empty if macOS did not report the value.
+- **Existing file:** The export replaces an existing file only after it saved all samples. After a failure, the existing file stays unchanged.
 - **Processes:** The fields of a process are empty if the process was not among the busiest at the time of the sample.
 - **Private names:** The columns for the free space contain the mount points of your volumes. Check the names before you share the file.
 
