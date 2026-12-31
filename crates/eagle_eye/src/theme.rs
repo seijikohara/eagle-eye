@@ -1,7 +1,7 @@
 //! Colors and type styles.
 //!
-//! The file `theme.json` contains the colors of the components. This module adds
-//! the colors of the parts that the app draws itself.
+//! The file `theme.json` contains the colors of the components of GPUI Kit. The
+//! module adds the colors of the parts that the app draws itself.
 //!
 //! Each resource has its own hue, so its panel is easy to find. The parts of a
 //! chart are shades of that hue. The power chart is an exception: its parts are

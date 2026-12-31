@@ -135,8 +135,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-backspace", QuitProcess, outside_text),
         KeyBinding::new("alt-cmd-backspace", ForceQuitProcess, outside_text),
         KeyBinding::new("escape", Cancel, window),
-        // The text field of GPUI Kit takes these keys. The filter has a single line,
-        // so the arrow keys move the selection in the list.
+        // The text field of GPUI Kit takes the following keys. The filter has a single
+        // line, so the arrow keys move the selection in the list.
         KeyBinding::new("down", SelectNext, text_field),
         KeyBinding::new("up", SelectPrevious, text_field),
         KeyBinding::new("cmd-f", FindProcess, text_field),
