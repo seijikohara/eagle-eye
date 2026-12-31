@@ -39,6 +39,10 @@ actions!(
         Zoom,
         /// Moves the window to the center of its display with the default size.
         ResetWindow,
+        /// Saves the recorded values of the whole Mac in a file.
+        ExportHistory,
+        /// Saves the recorded values of the selected process in a file.
+        ExportProcessHistory,
         /// Opens the website of the project.
         OpenWebsite,
         /// Pauses the window, or returns to live data.
@@ -57,7 +61,8 @@ actions!(
         ToggleSettings,
         /// Returns all borders between the panels to their default positions.
         ResetPanels,
-        /// Returns all settings and borders to their default values.
+        /// Returns the settings of the visible section to their default values.
+        /// The general section also contains the borders.
         RestoreDefaults,
         /// Shows or hides the list of alerts.
         ToggleAlerts,
@@ -207,6 +212,10 @@ impl MenuState {
                 MenuItem::separator(),
                 MenuItem::action("Quit Eagle Eye", Quit),
             ]),
+            Menu::new("File").items([
+                MenuItem::action("Export the history…", ExportHistory),
+                MenuItem::action("Export the process history…", ExportProcessHistory),
+            ]),
             Menu::new("Edit").items([
                 MenuItem::os_action("Cut", text_input::Cut, OsAction::Cut),
                 MenuItem::os_action("Copy", text_input::Copy, OsAction::Copy),
@@ -277,6 +286,30 @@ mod tests {
             let sort_by = menu("Sort By", submenus.collect());
             assert_eq!(checked(&sort_by.items), [name]);
         }
+    }
+
+    #[test]
+    fn the_file_menu_exports_the_history() {
+        let state = MenuState {
+            sort: Column::Cpu,
+            is_paused: false,
+        };
+        let file = menu("File", state.menus());
+        let commands: Vec<_> = file
+            .items
+            .iter()
+            .map(|item| match item {
+                MenuItem::Action { name, action, .. } => (name.as_ref(), action.name()),
+                _ => panic!("an item without a command"),
+            })
+            .collect();
+        assert_eq!(
+            commands,
+            [
+                ("Export the history…", ExportHistory.name()),
+                ("Export the process history…", ExportProcessHistory.name()),
+            ]
+        );
     }
 
     #[test]

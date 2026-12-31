@@ -5,7 +5,7 @@ members = ["crates/eagle_eye", "crates/eagle_eye_metrics"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.100"
+rust-version = "1.101"
 license = "MIT"
 repository = "https://github.com/seijikohara/eagle-eye"
 publish = false
@@ -88,6 +88,14 @@ ptr_cast_constness = "warn"
 ref_as_ptr = "warn"
 todo = "warn"
 undocumented_unsafe_blocks = "warn"
+
+# The debug information of the dependencies uses several gigabytes. Line tables are
+# sufficient for a backtrace.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
 
 [profile.release]
 codegen-units = 1

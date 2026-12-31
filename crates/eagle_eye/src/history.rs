@@ -209,6 +209,11 @@ impl History {
         self.snapshots.back()
     }
 
+    /// Returns all samples, oldest first.
+    pub fn snapshots(&self) -> impl Iterator<Item = &Arc<Snapshot>> {
+        self.snapshots.iter()
+    }
+
     pub fn oldest_time(&self) -> Option<Millis> {
         self.times.front().copied()
     }

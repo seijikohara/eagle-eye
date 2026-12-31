@@ -1,6 +1,12 @@
 //! Tests of the window as a whole.
 
-use std::{rc::Rc, time::Duration};
+use std::{
+    fs,
+    io::{self, Write as _},
+    path::PathBuf,
+    rc::Rc,
+    time::Duration,
+};
 
 use gpui::{
     AppContext as _, Context, Entity, FocusHandle, Focusable as _, InteractiveElement as _,
@@ -12,18 +18,23 @@ use gpui::{
 use super::{
     Workspace,
     components::{PANEL_PADDING, TITLE_BAND_HEIGHT, VERSION, window_root},
+    export_dialog::replace,
     layout::{Arrangement, Divider, Layout, TITLE_BAR_HEIGHT},
-    title_bar::{LOGIN_ITEM_NAME, Popover},
+    title_bar::{LOGIN_ITEM_NAME, Popover, SECTIONS_NAME, SettingsSection},
 };
 use crate::{
     actions::{self, MenuState},
+    alerts::Condition,
     fixtures,
     history::Millis,
     login_item::{LoginItem as _, Status, fake::FakeLoginItem},
     monitor::Monitor,
     process_list::Column,
     resource::{Resource, TimeRange},
-    settings::{ChartMotion, Settings, UpdateInterval},
+    settings::{
+        AlertSettings, BatteryThreshold, BusyTime, ChartMotion, CpuThreshold, GpuThreshold,
+        LineShape, Settings, UpdateInterval, VolumeThreshold,
+    },
     theme::{ActiveTheme as _, Theme},
     window_frame::{MIN_SIZE, PREFERRED_SIZE},
 };
@@ -353,39 +364,147 @@ fn a_border_moves_with_the_pointer(cx: &mut TestAppContext) {
     assert_eq!(panels(cx), Arrangement::default());
 }
 
+/// Settings without a default value in either section.
+fn changed_settings() -> Settings {
+    Settings {
+        interval: UpdateInterval::FiveSeconds,
+        motion: ChartMotion::UpTo60Frames,
+        lines: LineShape::Curved,
+        alerts: AlertSettings {
+            switches: [false; Condition::ALL.len()],
+            cpu: CpuThreshold::Low,
+            gpu: GpuThreshold::Low,
+            busy_time: BusyTime::FiveSeconds,
+            volume: VolumeThreshold::FivePercent,
+            battery: BatteryThreshold::FifteenPercent,
+        },
+        panels: Arrangement::default().with(Divider::TopRow, Some(0.5)),
+    }
+}
+
 #[gpui::test]
-fn the_reset_restores_all_settings(cx: &mut TestAppContext) {
+fn the_reset_of_the_panels_keeps_the_settings(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx);
     let monitor = workspace.read_with(cx, |workspace, _| workspace.monitor.clone());
-    let changed = Settings {
-        interval: UpdateInterval::FiveSeconds,
-        panels: Arrangement::default().with(Divider::TopRow, Some(0.5)),
-        ..Settings::default()
-    };
-    let settings = |cx: &VisualTestContext| monitor.read_with(cx, |monitor, _| monitor.settings());
-
+    let changed = changed_settings();
     monitor.update(cx, |monitor, cx| monitor.change_settings(changed, cx));
     cx.dispatch_action(actions::ResetPanels);
-    assert_eq!(settings(cx).panels, Arrangement::default());
-    assert_eq!(settings(cx).interval, UpdateInterval::FiveSeconds);
+    let expected = Settings {
+        panels: Arrangement::default(),
+        ..changed
+    };
+    assert_eq!(
+        monitor.read_with(cx, |monitor, _| monitor.settings()),
+        expected
+    );
+}
+
+#[gpui::test]
+fn the_reset_restores_only_the_visible_section(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    let monitor = workspace.read_with(cx, |workspace, _| workspace.monitor.clone());
+    let settings = |cx: &VisualTestContext| monitor.read_with(cx, |monitor, _| monitor.settings());
+    let changed = changed_settings();
+    let item = show_login_item(FakeLoginItem::new(Status::On), &workspace, cx);
 
     monitor.update(cx, |monitor, cx| monitor.change_settings(changed, cx));
+    click_option(SECTIONS_NAME, 90., cx);
     cx.dispatch_action(actions::RestoreDefaults);
-    assert_eq!(settings(cx), Settings::default());
+    let expected = Settings {
+        alerts: AlertSettings::default(),
+        ..changed
+    };
+    assert_eq!(settings(cx), expected);
+    assert_eq!(item.status(), Status::On);
+
+    monitor.update(cx, |monitor, cx| monitor.change_settings(changed, cx));
+    click_option(SECTIONS_NAME, 12., cx);
+    cx.dispatch_action(actions::RestoreDefaults);
+    let expected = Settings {
+        alerts: changed.alerts,
+        ..Settings::default()
+    };
+    assert_eq!(settings(cx), expected);
+    assert_eq!(item.status(), Status::Off);
 }
 
 #[gpui::test]
 fn a_click_changes_a_setting(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx);
     cx.simulate_keystrokes("cmd-,");
-    // The first option of the first setting.
-    let option = point(
-        PREFERRED_SIZE.width - PANEL_PADDING - px(296. - 28.),
-        TITLE_BAR_HEIGHT + px(44.),
-    );
-    cx.simulate_click(option, Modifiers::default());
+    click_option("Update interval", 12., cx);
     let settings = workspace.read_with(cx, |workspace, cx| workspace.monitor.read(cx).settings());
     assert_eq!(settings.interval, UpdateInterval::HalfSecond);
+}
+
+/// Clicks the option at the distance `x` from the left edge of a setting.
+fn click_option(setting: &'static str, x: f32, cx: &mut VisualTestContext) {
+    let options = cx.debug_bounds(setting).unwrap();
+    let option = point(options.left() + px(x), options.center().y);
+    cx.simulate_click(option, Modifiers::default());
+}
+
+/// Shows the settings of the alerts.
+fn show_alert_settings(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    cx.simulate_keystrokes("cmd-,");
+    // "Alerts" is the second section.
+    click_option(SECTIONS_NAME, 90., cx);
+    let section = workspace.read_with(cx, |workspace, cx| workspace.title_bar.read(cx).section);
+    assert_eq!(section, SettingsSection::Alerts);
+}
+
+#[gpui::test]
+fn a_click_changes_the_settings_of_the_alerts(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    show_alert_settings(&workspace, cx);
+    let alerts = |cx: &VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            workspace.monitor.read(cx).settings().alerts
+        })
+    };
+    for condition in Condition::ALL {
+        assert!(alerts(cx).is_on(condition));
+        // "Off" is the first option, and "On" is next to it.
+        click_option(condition.label(), 12., cx);
+        assert!(!alerts(cx).is_on(condition), "{condition:?}");
+        click_option(condition.label(), 48., cx);
+        assert!(alerts(cx).is_on(condition), "{condition:?}");
+    }
+    assert_eq!(alerts(cx), AlertSettings::default());
+
+    for setting in [
+        "CPU threshold",
+        "GPU threshold",
+        "Busy time",
+        "Available space",
+        "Remaining charge",
+    ] {
+        click_option(setting, 12., cx);
+    }
+    let expected = AlertSettings {
+        cpu: CpuThreshold::Low,
+        gpu: GpuThreshold::Low,
+        busy_time: BusyTime::FiveSeconds,
+        volume: VolumeThreshold::FivePercent,
+        battery: BatteryThreshold::FifteenPercent,
+        ..AlertSettings::default()
+    };
+    assert_eq!(alerts(cx), expected);
+
+    cx.dispatch_action(actions::RestoreDefaults);
+    assert_eq!(alerts(cx), AlertSettings::default());
+}
+
+#[gpui::test]
+fn the_settings_fit_into_the_smallest_window(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    cx.simulate_resize(MIN_SIZE);
+    show_alert_settings(&workspace, cx);
+    let alerts = cx.debug_bounds("settings").unwrap();
+    assert!(alerts.bottom() < MIN_SIZE.height, "{alerts:?}");
+    click_option(SECTIONS_NAME, 12., cx);
+    let general = cx.debug_bounds("settings").unwrap();
+    assert!(general.bottom() < MIN_SIZE.height, "{general:?}");
 }
 
 /// Replaces the login item of the app, and shows the settings.
@@ -407,11 +526,8 @@ fn show_login_item(
 
 /// Clicks one of the two options of the login item.
 fn click_login_item(is_enabled: bool, cx: &mut VisualTestContext) {
-    let options = cx.debug_bounds(LOGIN_ITEM_NAME).unwrap();
     // "Off" is the first option, and "On" is next to it.
-    let x = if is_enabled { px(48.) } else { px(12.) };
-    let option = point(options.left() + x, options.center().y);
-    cx.simulate_click(option, Modifiers::default());
+    click_option(LOGIN_ITEM_NAME, if is_enabled { 48. } else { 12. }, cx);
 }
 
 fn login_status(workspace: &Entity<Workspace>, cx: &VisualTestContext) -> Status {
@@ -952,4 +1068,139 @@ fn every_chart_is_wider_than_high(cx: &mut TestAppContext) {
             );
         }
     }
+}
+
+/// A folder that exists only during a test.
+struct TemporaryFolder(PathBuf);
+
+impl TemporaryFolder {
+    fn new(name: &str) -> Self {
+        let name = format!("eagle-eye-{name}-{}", std::process::id());
+        let folder = std::env::temp_dir().join(name);
+        fs::create_dir(&folder).unwrap();
+        Self(folder)
+    }
+
+    fn file(&self) -> PathBuf {
+        self.0.join("history.csv")
+    }
+
+    /// Returns the names of all files, including the hidden ones.
+    fn names(&self) -> Vec<String> {
+        let entries = fs::read_dir(&self.0).unwrap();
+        entries
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect()
+    }
+}
+
+impl Drop for TemporaryFolder {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).ok();
+    }
+}
+
+#[gpui::test]
+fn the_export_saves_the_recorded_samples(cx: &mut TestAppContext) {
+    let folder = TemporaryFolder::new("export");
+    let (workspace, cx) = open(cx);
+    // A pause does not limit the export.
+    cx.simulate_keystrokes("space left");
+    cx.dispatch_action(actions::ExportHistory);
+    assert!(!is_available(&actions::ExportHistory, cx), "one dialog");
+
+    // The file contains the samples until the command.
+    workspace.update(cx, |workspace, cx| {
+        workspace.monitor.update(cx, |monitor, cx| {
+            monitor.record(fixtures::snapshot(SECONDS), cx);
+        });
+    });
+    cx.simulate_new_path_selection(|_| Some(folder.file()));
+    cx.run_until_parked();
+    let csv = fs::read_to_string(folder.file()).unwrap();
+    assert_eq!(csv.lines().count(), SECONDS as usize + 1);
+    assert!(csv.starts_with("time,cpu_percent,"));
+    assert!(!cx.has_pending_prompt());
+    assert!(is_available(&actions::ExportHistory, cx));
+}
+
+#[gpui::test]
+fn the_export_of_a_process_needs_a_selection(cx: &mut TestAppContext) {
+    let folder = TemporaryFolder::new("process-export");
+    let (_, cx) = open(cx);
+    assert!(!is_available(&actions::ExportProcessHistory, cx));
+    cx.simulate_keystrokes("down");
+    assert!(is_available(&actions::ExportProcessHistory, cx));
+
+    cx.dispatch_action(actions::ExportProcessHistory);
+    cx.simulate_new_path_selection(|_| Some(folder.file()));
+    cx.run_until_parked();
+    let csv = fs::read_to_string(folder.file()).unwrap();
+    assert_eq!(csv.lines().count(), SECONDS as usize + 1);
+    assert!(csv.starts_with("time,cpu_percent_of_one_core,"));
+}
+
+#[gpui::test]
+fn a_cancelled_export_saves_nothing(cx: &mut TestAppContext) {
+    let (_, cx) = open(cx);
+    cx.dispatch_action(actions::ExportHistory);
+    cx.simulate_new_path_selection(|_| None);
+    assert!(is_available(&actions::ExportHistory, cx));
+    assert!(!cx.has_pending_prompt());
+}
+
+#[gpui::test]
+fn a_failed_export_shows_the_reason(cx: &mut TestAppContext) {
+    let folder = TemporaryFolder::new("failed-export");
+    let (_, cx) = open(cx);
+    cx.dispatch_action(actions::ExportHistory);
+    cx.simulate_new_path_selection(|_| Some(folder.0.join("missing").join("history.csv")));
+    cx.run_until_parked();
+    let (title, detail) = cx.pending_prompt().unwrap();
+    assert_eq!(title, "Eagle Eye did not save the history");
+    assert!(detail.contains("No such file or directory"), "{detail}");
+    assert!(is_available(&actions::ExportHistory, cx));
+}
+
+#[test]
+fn a_failed_export_keeps_the_existing_file() {
+    let folder = TemporaryFolder::new("interrupted-export");
+    fs::write(folder.file(), "earlier").unwrap();
+    let result = replace(&folder.file(), |target| {
+        target.write_all(b"incomplete")?;
+        Err(io::ErrorKind::StorageFull.into())
+    });
+    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::StorageFull);
+    assert_eq!(fs::read_to_string(folder.file()).unwrap(), "earlier");
+    assert_eq!(folder.names(), ["history.csv"]);
+}
+
+#[test]
+fn an_export_that_cannot_replace_the_target_leaves_no_file() {
+    let folder = TemporaryFolder::new("blocked-export");
+    // A file cannot replace a folder.
+    fs::create_dir(folder.file()).unwrap();
+    replace(&folder.file(), |target| target.write_all(b"new")).unwrap_err();
+    assert!(folder.file().is_dir());
+    assert_eq!(folder.names(), ["history.csv"]);
+}
+
+#[test]
+fn an_export_replaces_the_existing_file() {
+    let folder = TemporaryFolder::new("repeated-export");
+    fs::write(folder.file(), "an earlier and longer text").unwrap();
+    replace(&folder.file(), |target| target.write_all(b"new")).unwrap();
+    assert_eq!(fs::read_to_string(folder.file()).unwrap(), "new");
+    assert_eq!(folder.names(), ["history.csv"]);
+}
+
+#[gpui::test]
+fn an_empty_history_cannot_be_exported(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    let monitor = cx.new(|_| Monitor::with_recording(fixtures::host(), []));
+    workspace.update(cx, |workspace, cx| {
+        workspace.monitor = monitor;
+        cx.notify();
+    });
+    assert!(!is_available(&actions::ExportHistory, cx));
 }
