@@ -289,6 +289,30 @@ mod tests {
     }
 
     #[test]
+    fn the_file_menu_exports_the_history() {
+        let state = MenuState {
+            sort: Column::Cpu,
+            is_paused: false,
+        };
+        let file = menu("File", state.menus());
+        let commands: Vec<_> = file
+            .items
+            .iter()
+            .map(|item| match item {
+                MenuItem::Action { name, action, .. } => (name.as_ref(), action.name()),
+                _ => panic!("an item without a command"),
+            })
+            .collect();
+        assert_eq!(
+            commands,
+            [
+                ("Export the history…", ExportHistory.name()),
+                ("Export the process history…", ExportProcessHistory.name()),
+            ]
+        );
+    }
+
+    #[test]
     fn the_view_menu_marks_a_paused_window() {
         let marks = |is_paused| {
             let sort = Column::Cpu;

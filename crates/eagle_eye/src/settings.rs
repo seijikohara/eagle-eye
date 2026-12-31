@@ -337,27 +337,29 @@ impl AlertSettings {
         self.switches[condition as usize] = is_on;
     }
 
-    fn load() -> Self {
+    /// Reads the settings with `read_text`, which returns the text of a key.
+    fn load(read_text: impl Fn(&str) -> Option<String>) -> Self {
         Self {
             switches: Condition::ALL
                 .map(|condition| is_switched_on(read_text(switch_key(condition)).as_deref())),
-            cpu: read(),
-            gpu: read(),
-            busy_time: read(),
-            volume: read(),
-            battery: read(),
+            cpu: read(&read_text),
+            gpu: read(&read_text),
+            busy_time: read(&read_text),
+            volume: read(&read_text),
+            battery: read(&read_text),
         }
     }
 
-    fn save(self) {
+    /// Writes the settings with `write_text`, which receives a key and its text.
+    fn save(self, mut write_text: impl FnMut(&str, &str)) {
         for condition in Condition::ALL {
             write_text(switch_key(condition), switch_label(self.is_on(condition)));
         }
-        write(self.cpu);
-        write(self.gpu);
-        write(self.busy_time);
-        write(self.volume);
-        write(self.battery);
+        write(self.cpu, &mut write_text);
+        write(self.gpu, &mut write_text);
+        write(self.busy_time, &mut write_text);
+        write(self.volume, &mut write_text);
+        write(self.battery, &mut write_text);
     }
 }
 
@@ -384,19 +386,19 @@ impl Settings {
             });
         Self {
             panels,
-            interval: read(),
-            motion: read(),
-            lines: read(),
-            alerts: AlertSettings::load(),
+            interval: read(read_text),
+            motion: read(read_text),
+            lines: read(read_text),
+            alerts: AlertSettings::load(read_text),
         }
     }
 
     /// Writes the settings to the user defaults of macOS.
     pub fn save(self) {
-        write(self.interval);
-        write(self.motion);
-        write(self.lines);
-        self.alerts.save();
+        write(self.interval, write_text);
+        write(self.motion, write_text);
+        write(self.lines, write_text);
+        self.alerts.save(write_text);
         let defaults = NSUserDefaults::standardUserDefaults();
         for divider in Divider::ALL {
             let key = divider_key(divider);
@@ -442,11 +444,11 @@ fn is_switched_on(text: Option<&str>) -> bool {
     text != Some(switch_label(false))
 }
 
-fn read<T: Choice>() -> T {
+fn read<T: Choice>(read_text: impl Fn(&str) -> Option<String>) -> T {
     T::from_label(read_text(T::KEY).as_deref())
 }
 
-fn write<T: Choice>(choice: T) {
+fn write<T: Choice>(choice: T, mut write_text: impl FnMut(&str, &str)) {
     write_text(T::KEY, choice.label());
 }
 
@@ -469,6 +471,8 @@ pub fn write_text(key: &str, text: &str) {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use super::*;
 
     fn assert_labels_identify_the_choices<T: Choice + std::fmt::Debug>() {
@@ -548,6 +552,88 @@ mod tests {
         for is_on in [true, false] {
             assert_eq!(is_switched_on(Some(switch_label(is_on))), is_on);
         }
+    }
+
+    #[test]
+    fn the_settings_of_the_alerts_survive_a_restart() {
+        let changed = AlertSettings {
+            switches: [false; Condition::ALL.len()],
+            cpu: CpuThreshold::High,
+            gpu: GpuThreshold::Low,
+            busy_time: BusyTime::OneMinute,
+            volume: VolumeThreshold::TwentyPercent,
+            battery: BatteryThreshold::ThirtyPercent,
+        };
+        let one_off = Condition::ALL.map(|condition| {
+            let mut alerts = AlertSettings::default();
+            alerts.switch(condition, false);
+            alerts
+        });
+        for alerts in one_off
+            .into_iter()
+            .chain([changed, AlertSettings::default()])
+        {
+            let mut texts = HashMap::new();
+            alerts.save(|key, text| {
+                texts.insert(key.to_owned(), text.to_owned());
+            });
+            assert_eq!(AlertSettings::load(|key| texts.get(key).cloned()), alerts);
+        }
+    }
+
+    /// Returns the label of each choice with the value that the app uses.
+    fn values<T: Choice, V>(value: impl Fn(T) -> V) -> Vec<(&'static str, V)> {
+        let choices = T::ALL.iter();
+        choices
+            .map(|&choice| (choice.label(), value(choice)))
+            .collect()
+    }
+
+    #[test]
+    fn the_labels_show_the_values() {
+        assert_eq!(
+            values(UpdateInterval::duration),
+            [
+                ("0.5 s", Duration::from_millis(500)),
+                ("1 s", Duration::from_secs(1)),
+                ("2 s", Duration::from_secs(2)),
+                ("5 s", Duration::from_secs(5)),
+            ]
+        );
+        assert_eq!(
+            values(ChartMotion::frame_interval),
+            [
+                ("Off", None),
+                ("30 fps", Some(Duration::from_secs(1) / 30)),
+                ("60 fps", Some(Duration::from_secs(1) / 60)),
+            ]
+        );
+        assert_eq!(
+            values(CpuThreshold::share),
+            [("70%", 0.70), ("85%", 0.85), ("95%", 0.95)]
+        );
+        assert_eq!(
+            values(GpuThreshold::share),
+            [("70%", 0.70), ("85%", 0.85), ("95%", 0.95)]
+        );
+        assert_eq!(
+            values(BusyTime::duration),
+            [
+                ("5 s", Duration::from_secs(5)),
+                ("15 s", Duration::from_secs(15)),
+                ("30 s", Duration::from_secs(30)),
+                ("1 min", Duration::from_secs(60)),
+            ]
+        );
+        // The label shows the available share.
+        assert_eq!(
+            values(VolumeThreshold::used_share),
+            [("5%", 0.95), ("10%", 0.90), ("20%", 0.80)]
+        );
+        assert_eq!(
+            values(BatteryThreshold::charge),
+            [("15%", 0.15), ("20%", 0.20), ("30%", 0.30)]
+        );
     }
 
     /// Earlier versions had the same limits without a setting.

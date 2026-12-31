@@ -549,6 +549,17 @@ mod tests {
     }
 
     #[test]
+    fn a_line_break_in_a_name_is_in_quotes() {
+        for line_break in ["\n", "\r"] {
+            let mut snapshot = fixtures::snapshot(0);
+            snapshot.disk.volumes[1].mount_point = format!("/Volumes/A{line_break}B").into();
+            let csv = Subject::System.csv(&recording([snapshot]), &TimeZone::UTC);
+            let name = format!(",\"volume_/Volumes/A{line_break}B_available_bytes\",");
+            assert!(csv.contains(&name), "{line_break:?}");
+        }
+    }
+
+    #[test]
     fn the_file_name_describes_the_content() {
         let mut snapshot = fixtures::snapshot(0);
         snapshot.processes = vec![fixtures::process(7, 1, "a:b", None)];
