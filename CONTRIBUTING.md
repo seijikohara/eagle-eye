@@ -1,6 +1,9 @@
 # Contribute to Eagle Eye
 
-This document is for Rust developers who want to change Eagle Eye.
+The document is for Rust developers who want to change Eagle Eye.
+
+- **Language:** Eagle Eye is a native app, written in Rust.
+- **User interface:** [GPUI](https://gpui.rs) draws the window on the GPU.
 
 ## Build from source
 
@@ -15,17 +18,22 @@ You need [rustup](https://rustup.rs) and the Xcode Command Line Tools.
 | Run the linter | `cargo clippy --workspace --all-targets --all-features` |
 | Render the images of the documentation | `cargo run --release --example screenshots --features fixtures -- docs/images` |
 
-A build on your own Mac needs no approval.
-If the build fails with `xcrun: error: invalid active developer path`, run `xcode-select --install`.
+- **Approval:** A build on your own Mac needs no approval.
+- **Missing tools:** If the build fails with `xcrun: error: invalid active developer path`, run `xcode-select --install`.
 
 ## Measure the performance
 
 A change must not make the monitor a load for the Mac.
-To measure the preparation of the frames for a Mac with about 450 processes, run this command before and after your change:
+The example `frame_cost` measures the preparation of the frames for a Mac with about 450 processes.
 
-```sh
-cargo run --release --example frame_cost --features fixtures
-```
+1. Run the command before your change:
+
+   ```sh
+   cargo run --release --example frame_cost --features fixtures
+   ```
+
+2. Run the command again after your change.
+3. Compare the results.
 
 The [README](README.md#performance) contains the results of the whole app.
 
@@ -34,10 +42,10 @@ The [README](README.md#performance) contains the results of the whole app.
 | Path | Content |
 | --- | --- |
 | `crates/eagle_eye` | The app: state, history, export, alerts, settings, and views |
-| `crates/eagle_eye_metrics` | The library that samples the system. It does not depend on GPUI. |
+| `crates/eagle_eye_metrics` | The library that samples the system. The library does not depend on GPUI. |
 | `script/bundle` | Creates and signs the app bundle |
 | `.github/workflows/ci.yml` | Checks each pull request and each commit on `develop` |
-| `.github/workflows/build.yml` | Tests a commit and builds the app bundle for the next two workflows |
+| `.github/workflows/build.yml` | Tests a commit and builds the app bundle for `nightly.yml` and `release.yml` |
 | `.github/workflows/nightly.yml` | Replaces the nightly build |
 | `.github/workflows/release.yml` | Publishes a release |
 
