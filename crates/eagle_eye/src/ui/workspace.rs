@@ -1,10 +1,14 @@
 //! The layout and the commands of the main window.
 
 use eagle_eye_metrics::Termination;
-use gpui::{
-    App, ClickEvent, Context, CursorStyle, DragMoveEvent, Edges, EmptyView, Entity, FocusHandle,
-    Focusable, IntoElement, Pixels, PromptButton, PromptLevel, Render, StyleRefinement,
-    Subscription, Window, div, prelude::*, px,
+use gpui_kit::{
+    AnyWindowHandle, App, Axis, ClickEvent, Context, DragMoveEvent, EmptyView, Entity, FocusHandle,
+    Focusable, Global, IntoElement, Pixels, PromptButton, PromptLevel, Render, StyleRefinement,
+    Subscription, WeakEntity, Window,
+    component::{ActiveTheme as _, resizable::resize_handle},
+    div,
+    prelude::*,
+    px,
 };
 
 use crate::{
@@ -13,24 +17,24 @@ use crate::{
     monitor::Monitor,
     resource::Resource,
     settings::Settings,
-    theme::{ActiveTheme as _, follow_appearance},
+    theme::follow_appearance,
     ui::{
-        components::window_root,
+        components::{TITLE_BAND_HEIGHT, window_root},
         crosshair::Crosshair,
         export_dialog::export,
         layout::{Arrangement, COLUMN, Divider, Layout, TITLE_BAR_HEIGHT},
         panel::Panel,
-        process_table::ProcessTable,
+        process_table::{ProcessTable, Toolbar},
         scroller::Scroller,
         title_bar::{Popover, SettingsSection, TitleBar},
     },
     window_frame::WindowFrame,
 };
 
-/// The distance from a border at which the pointer can grab it.
-const DIVIDER_MARGIN: Pixels = px(4.);
+/// The thickness of the line that GPUI Kit draws between two panels.
+const DIVIDER_WIDTH: Pixels = px(1.);
 
-/// The root view of the main window.
+/// The content of the main window.
 #[derive(Debug)]
 pub struct Workspace {
     pub(super) monitor: Entity<Monitor>,
@@ -38,12 +42,13 @@ pub struct Workspace {
     /// One panel for each resource, in the order of [`Resource::ALL`].
     pub(super) panels: [Entity<Panel>; Resource::ALL.len()],
     pub(super) process_table: Entity<ProcessTable>,
+    pub(super) toolbar: Entity<Toolbar>,
     /// The charts only observe the scroller, so the window owns it.
     _scroller: Entity<Scroller>,
     pub(super) menu_state: Option<MenuState>,
     /// Whether a dialog asks for a file, or the app writes one.
     is_exporting: bool,
-    _subscriptions: [Subscription; 4],
+    _subscriptions: [Subscription; 5],
 }
 
 impl Focusable for Workspace {
@@ -67,7 +72,12 @@ impl Workspace {
                         .update(cx, |title_bar, cx| title_bar.update_login_status(cx));
                 }
             }),
+            cx.on_focus_lost(window, Self::keep_focus),
         ];
+        cx.set_global(MainWindow {
+            window: window.window_handle(),
+            workspace: cx.weak_entity(),
+        });
         let mut workspace = Self {
             title_bar: cx.new(|cx| TitleBar::new(monitor.clone(), cx)),
             panels: Resource::ALL.map(|resource| {
@@ -81,6 +91,7 @@ impl Workspace {
                     )
                 })
             }),
+            toolbar: cx.new(|cx| Toolbar::new(process_table.clone(), cx)),
             process_table,
             monitor,
             _scroller: scroller,
@@ -91,6 +102,16 @@ impl Workspace {
         workspace.update_menus(cx);
         workspace.focus_handle(cx).focus(window, cx);
         workspace
+    }
+
+    /// Moves the keyboard focus to the list after the element with the focus disappeared.
+    /// The keys of the window work only while an element of the window has the focus.
+    ///
+    /// The dialogs of the app belong to macOS and keep their own keyboard focus.
+    fn keep_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_handle(cx).focus(window, cx);
+        // GPUI draws no frame for the new focus.
+        window.defer(cx, |window, _| window.refresh());
     }
 
     /// Rebuilds the menu bar only if a check mark changed.
@@ -147,8 +168,10 @@ impl Workspace {
         }
     }
 
-    /// Covers a border with an area that the pointer can grab. The area is
-    /// wider than the visible line.
+    /// Draws the line between two panels, which the user can drag.
+    ///
+    /// The panel groups of GPUI Kit keep sizes in pixels, and have no
+    /// proportional position to save. [`Layout`] therefore places the panels.
     fn render_divider(
         &self,
         divider: Divider,
@@ -156,53 +179,31 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let line = layout.divider(divider);
-        let is_vertical = divider.is_vertical();
-        let highlight = cx.theme().focus_ring;
-        let (horizontal, vertical) = if is_vertical {
-            (DIVIDER_MARGIN, px(0.))
+        let place = div().absolute();
+        let (place, axis) = if divider.is_vertical() {
+            let place = place
+                .left(line.left() - DIVIDER_WIDTH)
+                .top(line.top())
+                .w(DIVIDER_WIDTH)
+                .h(line.size.height);
+            (place, Axis::Horizontal)
         } else {
-            (px(0.), DIVIDER_MARGIN)
+            let place = place
+                .left(line.left())
+                .top(line.top() - DIVIDER_WIDTH)
+                .w(line.size.width)
+                .h(DIVIDER_WIDTH);
+            (place, Axis::Vertical)
         };
-        let area = line.extend(Edges {
-            top: vertical,
-            right: horizontal,
-            bottom: vertical,
-            left: horizontal,
-        });
-        div()
-            .id(("divider", divider as usize))
-            .group("divider")
-            .occlude()
-            .absolute()
-            .left(area.left())
-            .top(area.top())
-            .w(area.size.width)
-            .h(area.size.height)
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor(if is_vertical {
-                CursorStyle::ResizeColumn
-            } else {
-                CursorStyle::ResizeRow
-            })
-            .child(
-                div()
-                    .map(|this| {
-                        if is_vertical {
-                            this.w(px(2.)).h_full()
-                        } else {
-                            this.w_full().h(px(2.))
-                        }
-                    })
-                    .group_hover("divider", move |style| style.bg(highlight)),
-            )
-            .on_drag(divider, |_, _, _, cx| cx.new(|_| EmptyView))
-            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                if event.click_count() == 2 {
-                    this.arrange_panels(|panels| panels.with(divider, None), cx);
-                }
-            }))
+        place.child(
+            resize_handle(("divider", divider as usize), axis)
+                .on_drag(divider, |_, _, _, cx| cx.new(|_| EmptyView))
+                .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                    if event.click_count() == 2 {
+                        this.arrange_panels(|panels| panels.with(divider, None), cx);
+                    }
+                })),
+        )
     }
 
     fn cancel(&mut self, _: &Cancel, window: &mut Window, cx: &mut Context<Self>) {
@@ -256,24 +257,48 @@ fn show_export_error(error: &str, window: &mut Window, cx: &mut App) {
     drop(window.prompt(PromptLevel::Critical, title, Some(&detail), &answers, cx));
 }
 
+/// The main window and its view.
+///
+/// The root view of a window belongs to GPUI Kit, so the type of the root view
+/// does not identify the window. The handle to the view is weak, because the
+/// measurement stops when the window closes.
+struct MainWindow {
+    window: AnyWindowHandle,
+    workspace: WeakEntity<Workspace>,
+}
+
+impl Global for MainWindow {}
+
+impl MainWindow {
+    fn find(cx: &App) -> Option<&Self> {
+        cx.try_global::<Self>()
+            .filter(|main| cx.windows().contains(&main.window))
+    }
+}
+
+/// Returns whether the main window is open.
+pub fn has_main_window(cx: &App) -> bool {
+    MainWindow::find(cx).is_some()
+}
+
 /// Moves the main window to the front and shows its settings.
 pub fn show_settings(cx: &mut App) {
-    let window = cx
-        .windows()
-        .into_iter()
-        .find_map(|window| window.downcast::<Workspace>());
-    let Some(window) = window else {
+    let Some(main) = MainWindow::find(cx) else {
         return;
     };
+    let (window, workspace) = (main.window, main.workspace.clone());
     // GPUI cannot update a window before the command that it handles ends.
     cx.defer(move |cx| {
         window
-            .update(cx, |workspace, window, cx| {
+            .update(cx, |_, window, cx| {
                 window.activate_window();
-                workspace
-                    .title_bar
-                    .update(cx, |title_bar, cx| title_bar.show(Popover::Settings, cx));
+                workspace.update(cx, |workspace, cx| {
+                    workspace
+                        .title_bar
+                        .update(cx, |title_bar, cx| title_bar.show(Popover::Settings, cx));
+                })
             })
+            .flatten()
             .ok();
     });
 }
@@ -297,7 +322,6 @@ impl Render for Workspace {
         let can_export = !self.is_exporting && !monitor.history().is_empty();
         let selected = self.process_table.read(cx).selected;
         let theme = cx.theme();
-        let border = theme.border;
         let cached = StyleRefinement::default().size_full();
         let panel = |resource: Resource| {
             let size = layout.panel(resource);
@@ -305,7 +329,6 @@ impl Render for Workspace {
                 .flex_none()
                 .w(size.width)
                 .h(size.height)
-                .border_color(border)
                 .child(self.panels[resource as usize].clone())
         };
         let details = self.process_table.read(cx).details();
@@ -430,17 +453,15 @@ impl Render for Workspace {
                 div()
                     .flex_none()
                     .h(TITLE_BAR_HEIGHT)
-                    .child(self.title_bar.clone().cached(cached)),
+                    .child(self.title_bar.clone().cached(cached.clone())),
             )
             .child(
                 div()
                     .flex()
                     .flex_none()
                     .h(layout.top_height())
-                    .border_b_1()
-                    .border_color(border)
-                    .child(panel(Resource::Cpu).border_r_1())
-                    .child(panel(Resource::Gpu).border_r_1())
+                    .child(panel(Resource::Cpu))
+                    .child(panel(Resource::Gpu))
                     .child(panel(Resource::Energy)),
             )
             .child(
@@ -448,13 +469,13 @@ impl Render for Workspace {
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .child(div().flex().flex_col().flex_none().children(
-                        COLUMN.into_iter().enumerate().map(|(index, resource)| {
-                            panel(resource)
-                                .border_r_1()
-                                .when(index > 0, |this| this.border_t_1())
-                        }),
-                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_none()
+                            .children(COLUMN.into_iter().map(panel)),
+                    )
                     .child(
                         div()
                             .id("process-table")
@@ -462,15 +483,29 @@ impl Render for Workspace {
                             .flex()
                             .flex_1()
                             .min_w_0()
-                            .child(
-                                self.process_table
-                                    .clone()
-                                    .cached(StyleRefinement::default().flex_1().min_w_0().h_full()),
-                            )
                             // GPUI also draws the cached views inside a view
-                            // that it draws again. The details are therefore
-                            // next to the table, which changes when the pointer
-                            // enters another row.
+                            // that it draws again. The controls and the details
+                            // are therefore next to the list, which changes when
+                            // the pointer enters another row.
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .h(TITLE_BAND_HEIGHT)
+                                            .child(self.toolbar.clone().cached(cached.clone())),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_h_0()
+                                            .child(self.process_table.clone().cached(cached)),
+                                    ),
+                            )
                             .children(details.map(|details| {
                                 let width = layout.details_width();
                                 let style = StyleRefinement::default().flex_none();

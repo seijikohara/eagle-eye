@@ -1,17 +1,16 @@
 //! Commands, key bindings, and menus.
 
-use gpui::{
-    Action, App, ClickEvent, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, Window, actions,
+use gpui_kit::{
+    Action, App, ClickEvent, KeyBinding, Menu, MenuItem, NoAction, OsAction, SystemMenuType,
+    Window, actions, component::input,
 };
 
-use crate::{
-    monitor::Monitor,
-    process_list::Column,
-    ui::{information, text_input},
-};
+use crate::{monitor::Monitor, process_list::Column, ui::information};
 
 /// The key context of every window.
 pub const WINDOW_CONTEXT: &str = "EagleEye";
+/// The key context that GPUI Kit gives to the button of a popover.
+pub const POPOVER_BUTTON_CONTEXT: &str = "Popover";
 
 /// The website of the project.
 const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
@@ -84,10 +83,6 @@ actions!(
         ForceQuitProcess,
         /// Closes a list, then clears the filter, the selection, and the pause.
         Cancel,
-        /// Moves the keyboard focus to the next control.
-        FocusNextControl,
-        /// Moves the keyboard focus to the previous control.
-        FocusPreviousControl,
     ]
 );
 
@@ -98,8 +93,6 @@ pub struct SortBy(pub Column);
 
 /// Registers the commands that work without a window.
 pub fn init(cx: &mut App) {
-    text_input::init(cx);
-
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
@@ -107,10 +100,13 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &OpenWebsite, cx| cx.open_url(REPOSITORY));
 
     let window = Some(WINDOW_CONTEXT);
-    // Letters, Space, and arrows must reach a text field or a button that has
-    // the keyboard focus.
-    let outside_text = Some("EagleEye && !TextInput");
-    let outside_controls = Some("EagleEye && !TextInput && !Button");
+    // A text field, a button, or a group of options with the keyboard focus takes some
+    // keys itself. A group of options takes only the arrow keys without a modifier, and
+    // Space.
+    let outside_text = Some("EagleEye && !Input");
+    let outside_choices = Some("EagleEye && !Input && !Choices");
+    let outside_controls = Some("EagleEye && !Input && !Button && !Choices");
+    let text_field = Some("EagleEye > Input");
     cx.bind_keys([
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-h", Hide, None),
@@ -127,8 +123,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-6", SortBy(Column::Power), window),
         KeyBinding::new("space", TogglePause, outside_controls),
         KeyBinding::new("cmd-l", ReturnToLive, window),
-        KeyBinding::new("left", StepBack, outside_text),
-        KeyBinding::new("right", StepForward, outside_text),
+        KeyBinding::new("left", StepBack, outside_choices),
+        KeyBinding::new("right", StepForward, outside_choices),
         KeyBinding::new("cmd-=", ShorterRange, window),
         // The key that types a plus sign needs Shift on most keyboards.
         KeyBinding::new("cmd-+", ShorterRange, window),
@@ -143,10 +139,17 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-backspace", QuitProcess, outside_text),
         KeyBinding::new("alt-cmd-backspace", ForceQuitProcess, outside_text),
         KeyBinding::new("escape", Cancel, window),
-        KeyBinding::new("tab", FocusNextControl, window),
-        KeyBinding::new("shift-tab", FocusPreviousControl, window),
+        // The text field of GPUI Kit takes the following keys. The filter has a single
+        // line, so the arrow keys move the selection in the list.
+        KeyBinding::new("down", SelectNext, text_field),
+        KeyBinding::new("up", SelectPrevious, text_field),
+        KeyBinding::new("cmd-f", FindProcess, text_field),
+        // GPUI Kit also performs the actions of the two keys below while the keys repeat.
+        // The title bar handles the keys, and ignores the repetitions.
+        KeyBinding::new("enter", NoAction, Some(POPOVER_BUTTON_CONTEXT)),
+        KeyBinding::new("space", NoAction, Some(POPOVER_BUTTON_CONTEXT)),
     ]);
-    // The window with the facts uses some of these keys for scrolling, so its
+    // The window with the facts uses some of the keys above for scrolling, so its
     // key bindings come later.
     information::init(cx);
 }
@@ -217,10 +220,13 @@ impl MenuState {
                 MenuItem::action("Export the process history…", ExportProcessHistory),
             ]),
             Menu::new("Edit").items([
-                MenuItem::os_action("Cut", text_input::Cut, OsAction::Cut),
-                MenuItem::os_action("Copy", text_input::Copy, OsAction::Copy),
-                MenuItem::os_action("Paste", text_input::Paste, OsAction::Paste),
-                MenuItem::os_action("Select All", text_input::SelectAll, OsAction::SelectAll),
+                MenuItem::os_action("Undo", input::Undo, OsAction::Undo),
+                MenuItem::os_action("Redo", input::Redo, OsAction::Redo),
+                MenuItem::separator(),
+                MenuItem::os_action("Cut", input::Cut, OsAction::Cut),
+                MenuItem::os_action("Copy", input::Copy, OsAction::Copy),
+                MenuItem::os_action("Paste", input::Paste, OsAction::Paste),
+                MenuItem::os_action("Select All", input::SelectAll, OsAction::SelectAll),
             ]),
             Menu::new("View").items(view),
             Menu::new("Process").items([

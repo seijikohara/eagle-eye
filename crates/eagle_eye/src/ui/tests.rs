@@ -1,6 +1,7 @@
 //! Tests of the window as a whole.
 
 use std::{
+    cell::Cell,
     fs,
     io::{self, Write as _},
     path::PathBuf,
@@ -8,11 +9,15 @@ use std::{
     time::Duration,
 };
 
-use gpui::{
-    AppContext as _, Context, Entity, FocusHandle, Focusable as _, InteractiveElement as _,
-    IntoElement, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseExitEvent,
-    MouseUpEvent, Pixels, Point, Render, TestAppContext, VisualTestContext, Window, WindowHandle,
+use gpui_kit::{
+    AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable as _,
+    InteractiveElement as _, IntoElement, KeyUpEvent, Keystroke, Modifiers, MouseButton,
+    MouseDownEvent, MouseExitEvent, MouseUpEvent, Pixels, Point, Render, ScrollDelta, ScrollEvent,
+    TestAppContext, VisualTestContext, Window, WindowHandle,
+    base::Root,
+    component::ActiveTheme as _,
     point, px, size,
+    test::{TestEventExt as _, TestWindowExt as _},
 };
 
 use super::{
@@ -20,7 +25,7 @@ use super::{
     components::{PANEL_PADDING, TITLE_BAND_HEIGHT, VERSION, window_root},
     export_dialog::replace,
     layout::{Arrangement, Divider, Layout, TITLE_BAR_HEIGHT},
-    title_bar::{LOGIN_ITEM_NAME, Popover, SECTIONS_NAME, SettingsSection},
+    title_bar::{LOGIN_ITEM_NAME, Popover, SettingsSection},
 };
 use crate::{
     actions::{self, MenuState},
@@ -35,23 +40,30 @@ use crate::{
         AlertSettings, BatteryThreshold, BusyTime, ChartMotion, CpuThreshold, GpuThreshold,
         LineShape, Settings, UpdateInterval, VolumeThreshold,
     },
-    theme::{ActiveTheme as _, Theme},
+    theme::DrawingColors as _,
     window_frame::{MIN_SIZE, PREFERRED_SIZE},
 };
 
 const SECONDS: u64 = 600;
+/// The repetitions of a key that a test holds. After an odd number, a button that
+/// reacts to each of them returns to its first state.
+const REPEATS: usize = 3;
 
 fn open(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
     cx.update(|cx| {
-        cx.set_global(Theme::dark());
-        actions::init(cx);
+        crate::init(cx);
+        cx.set_reduce_motion(true);
     });
-    let (workspace, cx) = cx.add_window_view(|window, cx| {
+    let mut workspace = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
         let monitor = cx.new(|_| {
             Monitor::with_recording(fixtures::host(), (0..SECONDS).map(fixtures::snapshot))
         });
-        Workspace::new(monitor, window, cx)
+        let content = cx.new(|cx| Workspace::new(monitor, window, cx));
+        workspace = Some(content.clone());
+        Root::new(content, window, cx)
     });
+    let workspace = workspace.unwrap();
     cx.simulate_resize(PREFERRED_SIZE);
     cx.run_until_parked();
     (workspace, cx)
@@ -91,7 +103,38 @@ fn selected_pid(workspace: &Entity<Workspace>, cx: &VisualTestContext) -> Option
     })
 }
 
-#[gpui::test]
+fn popover(workspace: &Entity<Workspace>, cx: &VisualTestContext) -> Option<Popover> {
+    workspace.read_with(cx, |workspace, cx| workspace.title_bar.read(cx).popover)
+}
+
+/// Presses the Tab key until `is_focused` returns true.
+fn tab_until(cx: &mut VisualTestContext, is_focused: impl Fn(&mut Window) -> Option<bool>) {
+    let mut presses = 0;
+    while cx.update(|window, cx| {
+        window.render_frame(cx);
+        is_focused(window) != Some(true)
+    }) {
+        cx.simulate_keystrokes("tab");
+        presses += 1;
+        assert!(presses < 60, "the Tab key does not reach the control");
+    }
+}
+
+/// Moves the keyboard focus to a control that the window contains only once.
+fn tab_to(control: &'static str, cx: &mut VisualTestContext) {
+    tab_until(cx, |window| window.find(control).focused());
+}
+
+/// Holds a key down for some repetitions, and releases it.
+fn hold(key: &str, cx: &mut VisualTestContext) {
+    for repetition in 0..=REPEATS {
+        cx.update(|window, cx| window.key_down(key, repetition > 0, cx));
+    }
+    cx.update(|window, cx| window.key_up(key, cx));
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
 fn number_keys_sort_the_processes(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx);
     assert_eq!(names(&workspace, cx)[0], "clang");
@@ -103,7 +146,7 @@ fn number_keys_sort_the_processes(cx: &mut TestAppContext) {
     assert_eq!(names(&workspace, cx)[0], "Photos");
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn the_check_marks_of_the_menus_follow_the_window(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx);
     let menu_state = |cx: &mut VisualTestContext| {
@@ -126,7 +169,7 @@ fn the_check_marks_of_the_menus_follow_the_window(cx: &mut TestAppContext) {
     assert!(live != sorted && sorted != paused);
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn a_click_on_a_panel_name_sorts_the_processes(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx);
     // The memory panel is the first panel below the top row.
@@ -140,7 +183,7 @@ fn cpu_chart(x: f32) -> Point<Pixels> {
     point(px(x), px(150.))
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn a_click_on_the_chart_pins_the_moment(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx);
     let latest = latest_time(&workspace, cx);
@@ -155,7 +198,7 @@ fn a_click_on_the_chart_pins_the_moment(cx: &mut TestAppContext) {
     assert!(pinned_time(&workspace, cx).unwrap() < pinned - 60_000);
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn every_chart_marks_the_moment_below_the_pointer(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx);
     let mark = |cx: &VisualTestContext| {
@@ -185,7 +228,7 @@ fn every_chart_marks_the_moment_below_the_pointer(cx: &mut TestAppContext) {
     assert_eq!(mark(cx), None);
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn the_mark_disappears_with_the_pointer(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx);
     let has_mark = |cx: &VisualTestContext| {
@@ -217,7 +260,7 @@ fn the_mark_disappears_with_the_pointer(cx: &mut TestAppContext) {
     assert!(!has_mark(cx));
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn arrow_keys_move_the_pinned_moment(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx);
     let latest = latest_time(&workspace, cx);
@@ -229,7 +272,7 @@ fn arrow_keys_move_the_pinned_moment(cx: &mut TestAppContext) {
     assert_eq!(pinned_time(&workspace, cx), Some(latest));
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn the_filter_receives_keys_that_are_also_commands(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx);
     cx.simulate_keystrokes("cmd-f");
@@ -242,7 +285,90 @@ fn the_filter_receives_keys_that_are_also_commands(cx: &mut TestAppContext) {
     );
 }
 
-#[gpui::test]
+#[gpui_kit::test]
+fn the_arrow_keys_select_a_process_from_the_filter(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    cx.simulate_keystrokes("cmd-f");
+    cx.simulate_input("rustc");
+    let pids = workspace.read_with(cx, |workspace, cx| {
+        let rows = &workspace.process_table.read(cx).rows;
+        [0, 1].map(|index: usize| Some(rows[index].process.identity.id.pid()))
+    });
+    cx.simulate_keystrokes("down");
+    assert_eq!(selected_pid(&workspace, cx), pids[0]);
+    cx.simulate_keystrokes("down");
+    assert_eq!(selected_pid(&workspace, cx), pids[1]);
+    cx.simulate_keystrokes("up");
+    assert_eq!(selected_pid(&workspace, cx), pids[0]);
+
+    // The filter still has the keyboard focus. The command selects its text.
+    cx.simulate_keystrokes("cmd-f");
+    cx.simulate_input("photos");
+    assert_eq!(names(&workspace, cx), ["Photos"]);
+    assert_eq!(pinned_time(&workspace, cx), None);
+}
+
+#[gpui_kit::test]
+fn the_edit_commands_work_in_the_filter(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    cx.simulate_keystrokes("cmd-f");
+    cx.simulate_input("rustc");
+    cx.simulate_keystrokes("cmd-a cmd-x");
+    assert!(names(&workspace, cx).len() > 2);
+    cx.simulate_keystrokes("cmd-v");
+    assert_eq!(names(&workspace, cx), ["rustc", "rustc"]);
+    cx.simulate_keystrokes("cmd-z");
+    assert!(names(&workspace, cx).len() > 2);
+}
+
+#[gpui_kit::test]
+fn the_scrollbar_of_the_list_disappears_after_the_scrolling(cx: &mut TestAppContext) {
+    let (_, cx) = open(cx);
+    let requests_frames = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.simulate_next_frame(cx) > 0
+        })
+    };
+    let rows = cx.debug_bounds("process-rows").unwrap();
+    cx.simulate_event(ScrollEvent {
+        position: rows.center(),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-120.))),
+        ..ScrollEvent::default()
+    });
+    let was_active = requests_frames(cx);
+    // The list needs no new frames after the scrollbar disappeared.
+    for _ in 0..10 {
+        cx.executor().advance_clock(Duration::from_secs(1));
+        requests_frames(cx);
+    }
+    assert!(was_active);
+    assert!(!requests_frames(cx));
+}
+
+/// A cursor that blinks would draw the list of processes twice per second.
+#[gpui_kit::test]
+fn a_focused_filter_needs_no_new_frames(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    cx.simulate_keystrokes("cmd-f");
+    cx.simulate_input("rustc");
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    let filter = workspace.read_with(cx, |workspace, cx| {
+        workspace.process_table.read(cx).filter.clone()
+    });
+    let changes = Rc::new(Cell::new(0));
+    let _observation = cx.update(|_, cx| {
+        let changes = changes.clone();
+        cx.observe(&filter, move |_, _| changes.set(changes.get() + 1))
+    });
+    cx.executor().advance_clock(Duration::from_secs(5));
+    cx.run_until_parked();
+    assert_eq!(changes.get(), 0);
+}
+
+#[gpui_kit::test]
 fn space_activates_a_focused_button(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx);
     assert_eq!(names(&workspace, cx)[0], "clang");
@@ -256,7 +382,101 @@ fn space_activates_a_focused_button(cx: &mut TestAppContext) {
     assert_eq!(pinned_time(&workspace, cx), None, "Space must not pause");
 }
 
-#[gpui::test]
+/// Checks that a live window reacts to its keys.
+fn assert_keys_work(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    assert_eq!(pinned_time(workspace, cx), None);
+    cx.simulate_keystrokes("space");
+    assert!(pinned_time(workspace, cx).is_some(), "Space must pause");
+    cx.simulate_keystrokes("space cmd-f");
+    let all = names(workspace, cx).len();
+    cx.simulate_input("rustc");
+    assert_eq!(names(workspace, cx).len(), 2, "⌘F must focus the filter");
+    cx.simulate_keystrokes("escape");
+    assert_eq!(names(workspace, cx).len(), all);
+}
+
+/// Records a sample without the selected process.
+fn end_selected_process(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    let pid = selected_pid(workspace, cx).unwrap();
+    let mut snapshot = fixtures::snapshot(SECONDS);
+    (snapshot.processes).retain(|process| process.identity.id.pid() != pid);
+    let monitor = workspace.read_with(cx, |workspace, _| workspace.monitor.clone());
+    monitor.update(cx, |monitor, cx| monitor.record(snapshot, cx));
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn the_keys_work_after_the_pause_button_disappeared(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    tab_to("pause", cx);
+    cx.update(|window, cx| window.press("space", cx));
+    cx.run_until_parked();
+    assert!(pinned_time(&workspace, cx).is_some());
+    cx.simulate_keystrokes("escape");
+    assert_keys_work(&workspace, cx);
+    cx.simulate_keystrokes("cmd-w");
+    assert!(cx.windows().is_empty());
+}
+
+#[gpui_kit::test]
+fn the_keys_work_after_escape_closed_the_details(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    cx.simulate_keystrokes("down");
+    tab_to("quit-process", cx);
+    cx.simulate_keystrokes("escape");
+    assert_eq!(selected_pid(&workspace, cx), None);
+    assert_keys_work(&workspace, cx);
+}
+
+#[gpui_kit::test]
+fn the_keys_work_after_the_selected_process_ended(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    cx.simulate_keystrokes("down");
+    let selected = selected_pid(&workspace, cx);
+    tab_to("quit-process", cx);
+    end_selected_process(&workspace, cx);
+    assert_eq!(selected_pid(&workspace, cx), selected);
+    cx.simulate_keystrokes("cmd-backspace alt-cmd-backspace");
+    assert!(!cx.has_pending_prompt(), "another process must not end");
+    assert_keys_work(&workspace, cx);
+    assert_eq!(selected_pid(&workspace, cx), selected);
+    cx.simulate_keystrokes("escape");
+    assert_eq!(selected_pid(&workspace, cx), None);
+}
+
+#[gpui_kit::test]
+fn the_keys_work_after_the_process_ended_during_its_dialog(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    cx.simulate_keystrokes("down");
+    let selected = selected_pid(&workspace, cx);
+    tab_to("quit-process", cx);
+    cx.update(|window, cx| window.press("enter", cx));
+    assert!(cx.has_pending_prompt());
+    // The dialog of macOS is active instead of the window.
+    cx.deactivate_window();
+    end_selected_process(&workspace, cx);
+    cx.simulate_prompt_answer("Cancel");
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    assert_keys_work(&workspace, cx);
+    assert_eq!(selected_pid(&workspace, cx), selected);
+}
+
+#[gpui_kit::test]
+fn the_keys_work_after_a_popover_when_its_origin_disappeared(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    cx.simulate_keystrokes("down");
+    tab_to("quit-process", cx);
+    cx.simulate_keystrokes("cmd-,");
+    tab_to("restore-defaults", cx);
+    end_selected_process(&workspace, cx);
+    assert_eq!(popover(&workspace, cx), Some(Popover::Settings));
+    cx.simulate_keystrokes("escape");
+    assert_eq!(popover(&workspace, cx), None);
+    assert_keys_work(&workspace, cx);
+}
+
+#[gpui_kit::test]
 fn escape_undoes_one_choice_at_a_time(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx);
     cx.simulate_keystrokes("space down cmd-f");
@@ -275,29 +495,174 @@ fn escape_undoes_one_choice_at_a_time(cx: &mut TestAppContext) {
     assert_eq!(pinned_time(&workspace, cx), None);
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn the_settings_button_opens_and_closes_the_settings(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx);
-    let popover = |cx: &VisualTestContext| {
-        workspace.read_with(cx, |workspace, cx| workspace.title_bar.read(cx).popover)
-    };
-    let button = point(PREFERRED_SIZE.width - px(28.), TITLE_BAR_HEIGHT / 2.);
-    cx.simulate_click(button, Modifiers::default());
-    assert_eq!(popover(cx), Some(Popover::Settings));
-    cx.simulate_click(button, Modifiers::default());
-    assert_eq!(popover(cx), None);
+    click("settings-button", cx);
+    assert_eq!(popover(&workspace, cx), Some(Popover::Settings));
+    click("settings-button", cx);
+    assert_eq!(popover(&workspace, cx), None);
 
     cx.simulate_keystrokes("cmd-, shift-cmd-a");
-    assert_eq!(popover(cx), Some(Popover::Alerts));
+    assert_eq!(popover(&workspace, cx), Some(Popover::Alerts));
     cx.simulate_keystrokes("escape");
-    assert_eq!(popover(cx), None);
+    assert_eq!(popover(&workspace, cx), None);
 
     cx.simulate_keystrokes("cmd-,");
     cx.simulate_click(point(px(300.), px(700.)), Modifiers::default());
-    assert_eq!(popover(cx), None);
+    assert_eq!(popover(&workspace, cx), None);
 }
 
-#[gpui::test]
+#[gpui_kit::test]
+fn a_held_key_opens_or_closes_a_popover_once(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    let buttons = [
+        ("alerts", Popover::Alerts),
+        ("settings-button", Popover::Settings),
+    ];
+    for (button, name) in buttons {
+        for key in ["space", "enter"] {
+            tab_to(button, cx);
+            hold(key, cx);
+            assert_eq!(popover(&workspace, cx), Some(name), "{key} on {button}");
+            hold(key, cx);
+            assert_eq!(popover(&workspace, cx), None, "{key} on {button}");
+        }
+    }
+    assert_eq!(pinned_time(&workspace, cx), None);
+}
+
+#[gpui_kit::test]
+fn the_commands_work_while_a_popover_is_visible(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    click("settings-button", cx);
+    cx.simulate_keystrokes("space");
+    assert!(pinned_time(&workspace, cx).is_some());
+    cx.simulate_keystrokes("cmd-2");
+    assert_eq!(sort_column(&workspace, cx), Column::Memory);
+}
+
+#[gpui_kit::test]
+fn the_arrow_keys_move_the_time_after_a_click_on_an_option(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    cx.update(|window, cx| window.within("time-ranges").click(0usize, cx));
+    cx.run_until_parked();
+    let monitor = workspace.read_with(cx, |workspace, _| workspace.monitor.clone());
+    let state = |cx: &VisualTestContext| {
+        monitor.read_with(cx, |monitor, _| (monitor.range(), monitor.pinned_time()))
+    };
+    assert_eq!(state(cx), (TimeRange::ALL[0], None));
+    cx.simulate_keystrokes("left");
+    let (range, pinned) = state(cx);
+    assert_eq!(range, TimeRange::ALL[0]);
+    assert!(pinned.is_some());
+}
+
+#[gpui_kit::test]
+fn the_arrow_keys_reach_every_option_from_the_keyboard(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    let monitor = workspace.read_with(cx, |workspace, _| workspace.monitor.clone());
+    let selected = TimeRange::ALL
+        .iter()
+        .position(|&range| monitor.read_with(cx, |monitor, _| monitor.range()) == range)
+        .unwrap();
+    tab_until(cx, |window| {
+        window.within("time-ranges").find(selected).focused()
+    });
+    cx.update(|window, cx| {
+        window.press("right", cx);
+        window.press("space", cx);
+    });
+    cx.run_until_parked();
+    monitor.read_with(cx, |monitor, _| {
+        assert_eq!(monitor.range(), TimeRange::ALL[selected + 1]);
+        assert_eq!(
+            monitor.pinned_time(),
+            None,
+            "the keys belong to the options"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn the_process_commands_work_while_an_option_has_the_focus(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    let monitor = workspace.read_with(cx, |workspace, _| workspace.monitor.clone());
+    let range = |cx: &VisualTestContext| monitor.read_with(cx, |monitor, _| monitor.range());
+    let selected = range(cx);
+    let index = TimeRange::ALL
+        .iter()
+        .position(|&range| range == selected)
+        .unwrap();
+    cx.simulate_keystrokes("cmd-t down");
+    let all = names(&workspace, cx);
+    tab_until(cx, |window| {
+        window.within("time-ranges").find(index).focused()
+    });
+
+    cx.simulate_keystrokes("alt-left");
+    assert_eq!(names(&workspace, cx).len(), all.len() - 3);
+    cx.simulate_keystrokes("alt-right");
+    assert_eq!(names(&workspace, cx), all);
+    assert_eq!(range(cx), selected);
+
+    let name = &all[0];
+    for (keys, title) in [
+        ("cmd-backspace", format!("Quit “{name}”?")),
+        ("alt-cmd-backspace", format!("Force quit “{name}”?")),
+    ] {
+        cx.simulate_keystrokes(keys);
+        let prompt = cx.pending_prompt();
+        assert_eq!(prompt.map(|(title, _)| title), Some(title), "{keys}");
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+    }
+}
+
+/// The window of a test panics when an element starts to move it.
+#[gpui_kit::test]
+fn a_drag_on_a_control_of_the_title_bar_does_not_move_the_window(cx: &mut TestAppContext) {
+    let (_, cx) = open(cx);
+    let controls = ["pause", "alerts", "settings-button"].map(ElementId::from);
+    for control in controls.into_iter().chain([ElementId::from(0usize)]) {
+        let start = cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.within("title-bar").find(control).bounds().center()
+        });
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+        for distance in [4., 12., 40.] {
+            let position = start + point(px(0.), px(distance));
+            cx.simulate_mouse_move(position, MouseButton::Left, Modifiers::default());
+        }
+        let end = start + point(px(0.), px(40.));
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+        cx.simulate_keystrokes("escape");
+    }
+}
+
+/// A new frame of the title bar costs energy every second.
+#[gpui_kit::test]
+fn a_sample_does_not_draw_the_title_bar_again(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    let title_bar = workspace.read_with(cx, |workspace, _| workspace.title_bar.clone());
+    let changes = Rc::new(Cell::new(0));
+    let _observation = cx.update(|_, cx| {
+        let changes = changes.clone();
+        cx.observe(&title_bar, move |_, _| changes.set(changes.get() + 1))
+    });
+    let monitor = workspace.read_with(cx, |workspace, _| workspace.monitor.clone());
+    for second in SECONDS..SECONDS + 3 {
+        monitor.update(cx, |monitor, cx| {
+            monitor.record(fixtures::snapshot(second), cx);
+        });
+        cx.run_until_parked();
+    }
+    assert_eq!(changes.get(), 0);
+    cx.simulate_keystrokes("space");
+    assert_eq!(changes.get(), 1);
+}
+
+#[gpui_kit::test]
 fn the_charts_move_between_two_samples_until_the_pause(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx);
     let requests_frames = |cx: &mut VisualTestContext| {
@@ -305,6 +670,8 @@ fn the_charts_move_between_two_samples_until_the_pause(cx: &mut TestAppContext) 
         cx.run_until_parked();
         cx.update(|window, cx| window.simulate_next_frame(cx) > 0)
     };
+    // The tab bar measures its tabs one time after the first frame.
+    requests_frames(cx);
     assert!(!requests_frames(cx));
 
     let monitor = workspace.read_with(cx, |workspace, _| workspace.monitor.clone());
@@ -325,7 +692,7 @@ fn the_charts_move_between_two_samples_until_the_pause(cx: &mut TestAppContext) 
     assert!(requests_frames(cx));
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn a_border_moves_with_the_pointer(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx);
     let panels = |cx: &VisualTestContext| {
@@ -382,7 +749,7 @@ fn changed_settings() -> Settings {
     }
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn the_reset_of_the_panels_keeps_the_settings(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx);
     let monitor = workspace.read_with(cx, |workspace, _| workspace.monitor.clone());
@@ -399,7 +766,7 @@ fn the_reset_of_the_panels_keeps_the_settings(cx: &mut TestAppContext) {
     );
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn the_reset_restores_only_the_visible_section(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx);
     let monitor = workspace.read_with(cx, |workspace, _| workspace.monitor.clone());
@@ -408,7 +775,7 @@ fn the_reset_restores_only_the_visible_section(cx: &mut TestAppContext) {
     let item = show_login_item(FakeLoginItem::new(Status::On), &workspace, cx);
 
     monitor.update(cx, |monitor, cx| monitor.change_settings(changed, cx));
-    click_option(SECTIONS_NAME, 90., cx);
+    click_section(SettingsSection::Alerts, cx);
     cx.dispatch_action(actions::RestoreDefaults);
     let expected = Settings {
         alerts: AlertSettings::default(),
@@ -418,7 +785,7 @@ fn the_reset_restores_only_the_visible_section(cx: &mut TestAppContext) {
     assert_eq!(item.status(), Status::On);
 
     monitor.update(cx, |monitor, cx| monitor.change_settings(changed, cx));
-    click_option(SECTIONS_NAME, 12., cx);
+    click_section(SettingsSection::General, cx);
     cx.dispatch_action(actions::RestoreDefaults);
     let expected = Settings {
         alerts: changed.alerts,
@@ -428,32 +795,51 @@ fn the_reset_restores_only_the_visible_section(cx: &mut TestAppContext) {
     assert_eq!(item.status(), Status::Off);
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn a_click_changes_a_setting(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx);
     cx.simulate_keystrokes("cmd-,");
-    click_option("Update interval", 12., cx);
+    click_option("Update interval", "0.5 s", cx);
     let settings = workspace.read_with(cx, |workspace, cx| workspace.monitor.read(cx).settings());
     assert_eq!(settings.interval, UpdateInterval::HalfSecond);
 }
 
-/// Clicks the option at the distance `x` from the left edge of a setting.
-fn click_option(setting: &'static str, x: f32, cx: &mut VisualTestContext) {
-    let options = cx.debug_bounds(setting).unwrap();
-    let option = point(options.left() + px(x), options.center().y);
-    cx.simulate_click(option, Modifiers::default());
+/// Clicks an option of a setting.
+fn click_option(setting: &'static str, option: &'static str, cx: &mut VisualTestContext) {
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.within(setting).click(option, cx);
+    });
+    cx.run_until_parked();
+}
+
+/// Clicks a control that the window contains only once.
+fn click(control: &'static str, cx: &mut VisualTestContext) {
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.click(control, cx);
+    });
+    cx.run_until_parked();
+}
+
+/// Shows a section of the settings.
+fn click_section(section: SettingsSection, cx: &mut VisualTestContext) {
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.within("Section").click(section as usize, cx);
+    });
+    cx.run_until_parked();
 }
 
 /// Shows the settings of the alerts.
 fn show_alert_settings(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
     cx.simulate_keystrokes("cmd-,");
-    // "Alerts" is the second section.
-    click_option(SECTIONS_NAME, 90., cx);
+    click_section(SettingsSection::Alerts, cx);
     let section = workspace.read_with(cx, |workspace, cx| workspace.title_bar.read(cx).section);
     assert_eq!(section, SettingsSection::Alerts);
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn a_click_changes_the_settings_of_the_alerts(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx);
     show_alert_settings(&workspace, cx);
@@ -464,22 +850,21 @@ fn a_click_changes_the_settings_of_the_alerts(cx: &mut TestAppContext) {
     };
     for condition in Condition::ALL {
         assert!(alerts(cx).is_on(condition));
-        // "Off" is the first option, and "On" is next to it.
-        click_option(condition.label(), 12., cx);
+        click(condition.label(), cx);
         assert!(!alerts(cx).is_on(condition), "{condition:?}");
-        click_option(condition.label(), 48., cx);
+        click(condition.label(), cx);
         assert!(alerts(cx).is_on(condition), "{condition:?}");
     }
     assert_eq!(alerts(cx), AlertSettings::default());
 
-    for setting in [
-        "CPU threshold",
-        "GPU threshold",
-        "Busy time",
-        "Available space",
-        "Remaining charge",
+    for (setting, option) in [
+        ("CPU threshold", "70%"),
+        ("GPU threshold", "70%"),
+        ("Busy time", "5 s"),
+        ("Available space", "5%"),
+        ("Remaining charge", "15%"),
     ] {
-        click_option(setting, 12., cx);
+        click_option(setting, option, cx);
     }
     let expected = AlertSettings {
         cpu: CpuThreshold::Low,
@@ -495,15 +880,21 @@ fn a_click_changes_the_settings_of_the_alerts(cx: &mut TestAppContext) {
     assert_eq!(alerts(cx), AlertSettings::default());
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn the_settings_fit_into_the_smallest_window(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx);
     cx.simulate_resize(MIN_SIZE);
     show_alert_settings(&workspace, cx);
-    let alerts = cx.debug_bounds("settings").unwrap();
+    let settings = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.find("settings").bounds()
+        })
+    };
+    let alerts = settings(cx);
     assert!(alerts.bottom() < MIN_SIZE.height, "{alerts:?}");
-    click_option(SECTIONS_NAME, 12., cx);
-    let general = cx.debug_bounds("settings").unwrap();
+    click_section(SettingsSection::General, cx);
+    let general = settings(cx);
     assert!(general.bottom() < MIN_SIZE.height, "{general:?}");
 }
 
@@ -524,32 +915,26 @@ fn show_login_item(
     item
 }
 
-/// Clicks one of the two options of the login item.
-fn click_login_item(is_enabled: bool, cx: &mut VisualTestContext) {
-    // "Off" is the first option, and "On" is next to it.
-    click_option(LOGIN_ITEM_NAME, if is_enabled { 48. } else { 12. }, cx);
-}
-
 fn login_status(workspace: &Entity<Workspace>, cx: &VisualTestContext) -> Status {
     workspace.read_with(cx, |workspace, cx| {
         workspace.title_bar.read(cx).login_status
     })
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn a_click_changes_the_login_item(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx);
     let item = show_login_item(FakeLoginItem::default(), &workspace, cx);
 
-    click_login_item(true, cx);
+    click(LOGIN_ITEM_NAME, cx);
     assert_eq!(login_status(&workspace, cx), Status::On);
 
-    click_login_item(false, cx);
+    click(LOGIN_ITEM_NAME, cx);
     assert_eq!(login_status(&workspace, cx), Status::Off);
     assert_eq!(*item.calls.borrow(), ["register", "unregister"]);
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn the_settings_show_why_the_login_item_did_not_change(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx);
     let item = FakeLoginItem {
@@ -563,7 +948,7 @@ fn the_settings_show_why_the_login_item_did_not_change(cx: &mut TestAppContext) 
         })
     };
 
-    click_login_item(true, cx);
+    click(LOGIN_ITEM_NAME, cx);
     assert_eq!(error(cx).as_deref(), Some("Operation not permitted"));
     assert_eq!(login_status(&workspace, cx), Status::Off);
 
@@ -571,7 +956,7 @@ fn the_settings_show_why_the_login_item_did_not_change(cx: &mut TestAppContext) 
     assert_eq!(error(cx), None);
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn the_settings_follow_the_system_settings(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx);
     let item = show_login_item(FakeLoginItem::new(Status::On), &workspace, cx);
@@ -584,7 +969,7 @@ fn the_settings_follow_the_system_settings(cx: &mut TestAppContext) {
     assert_eq!(login_status(&workspace, cx), Status::Blocked);
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn the_reset_removes_the_login_item(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx);
     let item = show_login_item(FakeLoginItem::new(Status::On), &workspace, cx);
@@ -597,7 +982,7 @@ fn the_reset_removes_the_login_item(cx: &mut TestAppContext) {
     assert_eq!(login_status(&workspace, cx), Status::Off);
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn a_second_click_removes_the_selection(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx);
     // The first row is below the toolbar and the header of the table.
@@ -612,7 +997,7 @@ fn a_second_click_removes_the_selection(cx: &mut TestAppContext) {
     assert_eq!(selected_pid(&workspace, cx), None);
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn the_details_have_a_chart_for_each_measurement(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx);
     cx.simulate_keystrokes("down");
@@ -624,7 +1009,7 @@ fn the_details_have_a_chart_for_each_measurement(cx: &mut TestAppContext) {
     assert_eq!(columns, Column::MEASUREMENTS);
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn the_details_have_a_close_button(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx);
     cx.simulate_keystrokes("down");
@@ -637,7 +1022,7 @@ fn the_details_have_a_close_button(cx: &mut TestAppContext) {
     cx.update(|window, cx| assert!(workspace.focus_handle(cx).is_focused(window)));
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn a_click_on_the_details_leaves_the_filter(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx);
     cx.simulate_keystrokes("down cmd-f");
@@ -651,7 +1036,7 @@ fn a_click_on_the_details_leaves_the_filter(cx: &mut TestAppContext) {
     assert!(selected_pid(&workspace, cx).is_some());
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn the_selection_follows_the_process(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx);
     cx.simulate_keystrokes("down down");
@@ -661,7 +1046,7 @@ fn the_selection_follows_the_process(cx: &mut TestAppContext) {
     assert_eq!(selected_pid(&workspace, cx), selected);
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn the_tree_hides_and_shows_children(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx);
     cx.simulate_keystrokes("cmd-t down");
@@ -673,7 +1058,7 @@ fn the_tree_hides_and_shows_children(cx: &mut TestAppContext) {
     assert_eq!(names(&workspace, cx), all);
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn ending_a_process_needs_a_confirmation(cx: &mut TestAppContext) {
     let (_, cx) = open(cx);
     cx.simulate_keystrokes("cmd-backspace");
@@ -694,7 +1079,7 @@ fn ending_a_process_needs_a_confirmation(cx: &mut TestAppContext) {
     assert_eq!(title, "“clang” did not quit");
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn the_filter_can_hide_the_process_that_ends(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx);
     cx.simulate_keystrokes("down cmd-f");
@@ -705,7 +1090,7 @@ fn the_filter_can_hide_the_process_that_ends(cx: &mut TestAppContext) {
     assert_eq!(title, "Quit “clang”?");
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn nobody_can_end_the_kernel(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx);
     let kernel = fixtures::process(0, 0, "kernel_task", None);
@@ -723,7 +1108,7 @@ fn nobody_can_end_the_kernel(cx: &mut TestAppContext) {
     assert!(!cx.has_pending_prompt());
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn zoom_commands_change_the_time_range(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx);
     let range = |cx: &VisualTestContext| {
@@ -735,7 +1120,7 @@ fn zoom_commands_change_the_time_range(cx: &mut TestAppContext) {
     assert_eq!(range(cx), TimeRange::OneMinute);
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn the_path_appears_only_in_a_wide_window(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx);
     let has_path = |width: f32, cx: &mut VisualTestContext| {
@@ -748,7 +1133,7 @@ fn the_path_appears_only_in_a_wide_window(cx: &mut TestAppContext) {
     assert!(has_path(1_600., cx));
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn the_preferred_window_shows_a_chart_for_each_measurement(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx);
     cx.simulate_resize(PREFERRED_SIZE);
@@ -767,7 +1152,7 @@ fn the_preferred_window_shows_a_chart_for_each_measurement(cx: &mut TestAppConte
     });
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn the_smallest_window_accepts_every_command(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx);
     cx.simulate_resize(MIN_SIZE);
@@ -777,7 +1162,7 @@ fn the_smallest_window_accepts_every_command(cx: &mut TestAppContext) {
     assert!(pinned_time(&workspace, cx).is_some());
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn the_names_stay_readable_next_to_the_details(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx);
     cx.simulate_resize(MIN_SIZE);
@@ -789,7 +1174,7 @@ fn the_names_stay_readable_next_to_the_details(cx: &mut TestAppContext) {
     }
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn the_columns_fill_the_table(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx);
     for size in [MIN_SIZE, PREFERRED_SIZE, size(px(3_840.), px(2_130.))] {
@@ -821,7 +1206,7 @@ fn column_width(
     })
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn the_about_command_shows_the_version(cx: &mut TestAppContext) {
     let (_, cx) = open(cx);
     cx.dispatch_action(actions::About);
@@ -852,9 +1237,10 @@ impl Render for OtherWindow {
     }
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn every_window_has_the_window_commands(cx: &mut TestAppContext) {
-    open(cx);
+    let (_, cx) = open(cx);
+    let main = cx.windows()[0];
     let other = OtherWindow::open(cx);
     other
         .update(cx, |_, window, cx| {
@@ -866,12 +1252,11 @@ fn every_window_has_the_window_commands(cx: &mut TestAppContext) {
         })
         .unwrap();
 
-    cx.simulate_keystrokes(other.into(), "cmd-w");
-    assert_eq!(cx.windows().len(), 1);
-    assert!(cx.windows()[0].downcast::<Workspace>().is_some());
+    cx.cx.simulate_keystrokes(other.into(), "cmd-w");
+    assert_eq!(cx.windows(), [main]);
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn another_window_shows_the_settings_in_the_main_window(cx: &mut TestAppContext) {
     cx.update(crate::handle_commands_of_every_window);
     let (workspace, cx) = open(cx);
@@ -895,12 +1280,12 @@ fn another_window_shows_the_settings_in_the_main_window(cx: &mut TestAppContext)
 
 /// Returns whether the menu item of a command is available. macOS dims an item
 /// without a handler.
-fn is_available(action: &dyn gpui::Action, cx: &mut VisualTestContext) -> bool {
+fn is_available(action: &dyn gpui_kit::Action, cx: &mut VisualTestContext) -> bool {
     cx.run_until_parked();
     cx.update(|window, cx| window.is_action_available(action, cx))
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn only_a_paused_window_can_return_to_live_data(cx: &mut TestAppContext) {
     let (_, cx) = open(cx);
     assert!(!is_available(&actions::ReturnToLive, cx));
@@ -910,7 +1295,7 @@ fn only_a_paused_window_can_return_to_live_data(cx: &mut TestAppContext) {
     assert!(!is_available(&actions::ReturnToLive, cx));
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn the_time_range_changes_only_up_to_its_limits(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx);
     for (range, can_be_shorter, can_be_longer) in [
@@ -930,7 +1315,7 @@ fn the_time_range_changes_only_up_to_its_limits(cx: &mut TestAppContext) {
     }
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn a_window_that_fills_the_screen_cannot_be_reset(cx: &mut TestAppContext) {
     let (_, cx) = open(cx);
     assert!(is_available(&actions::ResetWindow, cx));
@@ -941,7 +1326,7 @@ fn a_window_that_fills_the_screen_cannot_be_reset(cx: &mut TestAppContext) {
 }
 
 /// macOS plays the alert sound if a key belongs to a dimmed menu item.
-#[gpui::test]
+#[gpui_kit::test]
 fn keys_without_a_modifier_always_have_a_handler(cx: &mut TestAppContext) {
     let (_, cx) = open(cx);
     for is_paused in [false, true] {
@@ -952,7 +1337,7 @@ fn keys_without_a_modifier_always_have_a_handler(cx: &mut TestAppContext) {
     }
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn a_value_that_looks_like_zero_is_faint(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx);
     workspace.read_with(cx, |workspace, cx| {
@@ -962,9 +1347,9 @@ fn a_value_that_looks_like_zero_is_faint(cx: &mut TestAppContext) {
             row.process.usage.as_mut().unwrap().cpu_percent = cpu;
             table.cell(Column::Cpu, &row, cx).color
         };
-        assert_eq!(color(0.), cx.theme().text_faint);
-        assert_eq!(color(0.04), cx.theme().text_faint);
-        assert_eq!(color(0.06), cx.theme().text);
+        assert_eq!(color(0.), cx.theme().faint());
+        assert_eq!(color(0.04), cx.theme().faint());
+        assert_eq!(color(0.06), cx.theme().foreground);
     });
 
     cx.simulate_keystrokes("down");
@@ -973,11 +1358,15 @@ fn a_value_that_looks_like_zero_is_faint(cx: &mut TestAppContext) {
         let mut row = table.rows[0].clone();
         row.process.usage = None;
         let cell = table.cell(Column::Cpu, &row, cx);
-        assert_eq!(cell.color, cx.theme().text_muted, "the row is selected");
+        assert_eq!(
+            cell.color,
+            cx.theme().muted_foreground,
+            "the row is selected"
+        );
     });
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn the_areas_below_the_top_row_share_the_title_line(cx: &mut TestAppContext) {
     let (_, cx) = open(cx);
     cx.simulate_keystrokes("down");
@@ -1004,7 +1393,7 @@ fn the_areas_below_the_top_row_share_the_title_line(cx: &mut TestAppContext) {
     }
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn the_filter_stays_inside_a_narrow_table(cx: &mut TestAppContext) {
     let (_, cx) = open(cx);
     cx.simulate_resize(MIN_SIZE);
@@ -1015,7 +1404,7 @@ fn the_filter_stays_inside_a_narrow_table(cx: &mut TestAppContext) {
     assert!(difference.abs() < px(1.), "{filter:?}");
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn every_chart_stays_readable_in_the_smallest_panels(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx);
     let monitor = workspace.read_with(cx, |workspace, _| workspace.monitor.clone());
@@ -1044,7 +1433,7 @@ fn every_chart_stays_readable_in_the_smallest_panels(cx: &mut TestAppContext) {
     }
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn every_chart_is_wider_than_high(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx);
     for size in [
@@ -1100,7 +1489,7 @@ impl Drop for TemporaryFolder {
     }
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn the_export_saves_the_recorded_samples(cx: &mut TestAppContext) {
     let folder = TemporaryFolder::new("export");
     let (workspace, cx) = open(cx);
@@ -1124,7 +1513,7 @@ fn the_export_saves_the_recorded_samples(cx: &mut TestAppContext) {
     assert!(is_available(&actions::ExportHistory, cx));
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn the_export_of_a_process_needs_a_selection(cx: &mut TestAppContext) {
     let folder = TemporaryFolder::new("process-export");
     let (_, cx) = open(cx);
@@ -1140,7 +1529,7 @@ fn the_export_of_a_process_needs_a_selection(cx: &mut TestAppContext) {
     assert!(csv.starts_with("time,cpu_percent_of_one_core,"));
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn a_cancelled_export_saves_nothing(cx: &mut TestAppContext) {
     let (_, cx) = open(cx);
     cx.dispatch_action(actions::ExportHistory);
@@ -1149,7 +1538,7 @@ fn a_cancelled_export_saves_nothing(cx: &mut TestAppContext) {
     assert!(!cx.has_pending_prompt());
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn a_failed_export_shows_the_reason(cx: &mut TestAppContext) {
     let folder = TemporaryFolder::new("failed-export");
     let (_, cx) = open(cx);
@@ -1194,7 +1583,7 @@ fn an_export_replaces_the_existing_file() {
     assert_eq!(folder.names(), ["history.csv"]);
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn an_empty_history_cannot_be_exported(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx);
     let monitor = cx.new(|_| Monitor::with_recording(fixtures::host(), []));

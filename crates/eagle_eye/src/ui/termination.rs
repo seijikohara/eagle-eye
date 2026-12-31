@@ -3,10 +3,13 @@
 use std::io::ErrorKind;
 
 use eagle_eye_metrics::{ProcessSample, Termination, terminate};
-use gpui::{App, PromptButton, PromptLevel, Window};
+use gpui_kit::{App, PromptButton, PromptLevel, Window};
 
 /// Ends `process` after a confirmation. Does nothing for the kernel, which
 /// nobody can end.
+///
+/// The dialog belongs to macOS. It stays above the window, and its keys are the keys
+/// of every other app.
 pub fn confirm_termination(
     process: &ProcessSample,
     termination: Termination,

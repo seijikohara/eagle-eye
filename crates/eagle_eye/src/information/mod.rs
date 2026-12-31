@@ -14,7 +14,7 @@ use std::{collections::HashMap, fmt, time::SystemTime};
 use eagle_eye_metrics::{
     Battery, CoreGroup, Drive, HostInfo, InterfaceInfo, InterfaceKind, SystemConfiguration, Volume,
 };
-use gpui::{App, AppContext as _, Task};
+use gpui_kit::{App, AppContext as _, Task};
 
 pub use self::{displays::Display, graphics::Graphics, locale::Locale, software::Software};
 use crate::format;

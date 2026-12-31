@@ -1,14 +1,14 @@
 //! The readings beside or below a chart, drawn by one element.
 
-use gpui::{
-    App, Bounds, Corners, Hsla, IntoElement, Pixels, Window, canvas, fill, point, prelude::*, px,
-    size,
+use gpui_kit::{
+    App, Bounds, Corners, Hsla, IntoElement, Pixels, Window, canvas, component::ActiveTheme as _,
+    fill, point, prelude::*, px, size,
 };
 
 use super::text::TextFormat;
 use crate::{
     facts::{Fact, Leader},
-    theme::{ActiveTheme as _, Theme},
+    theme::DrawingColors as _,
 };
 
 const LINE_HEIGHT: Pixels = px(17.);
@@ -92,6 +92,9 @@ impl LeaderForm {
 ///
 /// The height does not depend on the number of processes. The number changes
 /// often, and a chart above the list must not change its height with it.
+///
+/// The description list of GPUI Kit has no bars. It also creates several elements for
+/// each fact, and every sample changes most of the facts.
 pub struct FactList {
     facts: Vec<Fact>,
     leaders: Vec<Leader>,
@@ -161,10 +164,14 @@ impl FactList {
 
     fn paint(self, bounds: Bounds<Pixels>, color: Hsla, window: &mut Window, cx: &mut App) {
         let text = TextFormat::new(window);
+        let theme = cx.theme();
         let painter = Painter {
             values: text.clone().tabular(),
             text,
-            theme: cx.theme().clone(),
+            text_color: theme.foreground,
+            muted_color: theme.muted_foreground,
+            faint_color: theme.faint(),
+            grid_color: theme.chart_grid,
             color,
         };
         let mut area = bounds;
@@ -193,23 +200,25 @@ impl FactList {
 struct Painter {
     text: TextFormat,
     values: TextFormat,
-    theme: Theme,
+    text_color: Hsla,
+    muted_color: Hsla,
+    faint_color: Hsla,
+    grid_color: Hsla,
     color: Hsla,
 }
 
 impl Painter {
     fn paint_fact(&self, fact: Fact, area: Bounds<Pixels>, window: &mut Window) {
-        let theme = &self.theme;
         let (left, right) = (area.left(), area.right());
         let mut top = area.top();
 
         let center = top + LINE_HEIGHT / 2.;
         let value = self.values.shape(fact.value, window);
         let value_left = right - value.width();
-        value.paint_in_layer(value_left, center, theme.text, window);
+        value.paint_in_layer(value_left, center, self.text_color, window);
         let width = value_left - VALUE_GAP - left;
         let label = self.text.shape_within(width, fact.label, window);
-        label.paint_in_layer(left, center, theme.text_muted, window);
+        label.paint_in_layer(left, center, self.muted_color, window);
         top += LINE_HEIGHT;
 
         if let Some(level) = fact.level {
@@ -220,7 +229,7 @@ impl Painter {
                 let radii = Corners::all(LEVEL_THICKNESS / 2.).clamp_radii_for_quad_size(size);
                 fill(bounds, color).corner_radii(radii)
             };
-            window.paint_quad(bar(1., theme.grid));
+            window.paint_quad(bar(1., self.grid_color));
             window.paint_quad(bar(level.clamp(0., 1.), self.color));
         }
         if !fact.cores.is_empty() {
@@ -230,7 +239,7 @@ impl Painter {
         if let Some(detail) = fact.detail {
             let format = self.text.clone().size(DETAIL_SIZE);
             let detail = format.shape_within(area.size.width, detail, window);
-            detail.paint_in_layer(left, top + DETAIL_HEIGHT / 2., theme.text_faint, window);
+            detail.paint_in_layer(left, top + DETAIL_HEIGHT / 2., self.faint_color, window);
         }
     }
 
@@ -251,7 +260,7 @@ impl Painter {
                 let label = labels.shape(format!("{:.0}", load * 100.), window);
                 let left = left + (width - label.width()) / 2.;
                 let center = bottom + CORE_LABEL_HEIGHT / 2.;
-                label.paint_in_layer(left, center, self.theme.text_faint, window);
+                label.paint_in_layer(left, center, self.faint_color, window);
             }
         }
     }
@@ -263,7 +272,7 @@ impl Painter {
         };
         let center = area.top() + LINE_HEIGHT / 2.;
         let title = self.values.shape("Top", window);
-        title.paint_in_layer(area.left(), center, self.theme.text_faint, window);
+        title.paint_in_layer(area.left(), center, self.faint_color, window);
         let left = area.left() + title.width() + LEADER_GAP;
         self.paint_leader(leader, left, area.right(), center, window);
     }
@@ -276,7 +285,7 @@ impl Painter {
         let format = self.text.clone().size(DETAIL_SIZE);
         let heading = format.shape("Top processes", window);
         let center = area.top() + LINE_HEIGHT / 2.;
-        heading.paint_in_layer(area.left(), center, self.theme.text_faint, window);
+        heading.paint_in_layer(area.left(), center, self.faint_color, window);
         let mut center = area.top() + LINE_HEIGHT + LEADER_PITCH / 2.;
         for leader in leaders {
             self.paint_leader(leader, area.left(), area.right(), center, window);
@@ -294,10 +303,10 @@ impl Painter {
     ) {
         let value = self.values.shape(leader.value, window);
         let value_left = right - value.width();
-        value.paint_in_layer(value_left, center, self.theme.text, window);
+        value.paint_in_layer(value_left, center, self.text_color, window);
         let width = value_left - LEADER_GAP - left;
         let name = self.values.shape_within(width, leader.name, window);
-        name.paint_in_layer(left, center, self.theme.text_muted, window);
+        name.paint_in_layer(left, center, self.muted_color, window);
     }
 }
 

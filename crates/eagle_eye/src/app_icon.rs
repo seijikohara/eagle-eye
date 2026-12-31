@@ -2,7 +2,7 @@
 
 use std::{path::Path, sync::Arc};
 
-use gpui::RenderImage;
+use gpui_kit::RenderImage;
 use image::{Frame, RgbaImage};
 use objc2::rc::autoreleasepool;
 use objc2_app_kit::{NSImage, NSWorkspace};

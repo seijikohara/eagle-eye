@@ -1,66 +1,84 @@
-//! Icons that are part of the executable.
+//! The icons that are part of the executable.
 
 use std::borrow::Cow;
 
-use gpui::{AssetSource, SharedString};
+use gpui_kit::{
+    AssetSource, Result, SharedString,
+    assets::{Assets as ComponentAssets, IconNamed, icon_assets},
+};
 
-/// Defines the icons and the files that contain them.
+/// Defines the icons that the executable contains.
+///
+/// The catalog of the library has more icons than its bundle. An icon outside
+/// the bundle would be invisible, so the app has a type for its own icons.
 macro_rules! icons {
-    ($($name:ident => $file:literal),+ $(,)?) => {
-        /// An icon of the user interface.
+    ($($name:ident),+ $(,)?) => {
+        icon_assets!(AppIcons, [$($name),+]);
+
+        /// An icon of the app.
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-        pub enum Icon {
+        pub enum IconName {
             $($name),+
         }
 
-        impl Icon {
-            const FILES: &[(&str, &[u8])] = &[
-                $(($file, include_bytes!(concat!("../assets/", $file)))),+
-            ];
-
-            pub fn path(self) -> SharedString {
+        impl IconNamed for IconName {
+            fn path(self) -> SharedString {
                 match self {
-                    $(Self::$name => $file.into()),+
+                    $(Self::$name => gpui_kit::assets::IconName::$name.path()),+
                 }
             }
         }
+
+        #[cfg(test)]
+        const ALL: &[IconName] = &[$(IconName::$name),+];
     };
 }
 
-icons! {
-    ArrowDown => "icons/arrow-down.svg",
-    ArrowUp => "icons/arrow-up.svg",
-    Bell => "icons/bell.svg",
-    Check => "icons/check.svg",
-    ChevronDown => "icons/chevron-down.svg",
-    ChevronRight => "icons/chevron-right.svg",
-    Close => "icons/close.svg",
-    Command => "icons/command.svg",
-    Pause => "icons/pause.svg",
-    Play => "icons/play.svg",
-    Search => "icons/search.svg",
-    Settings => "icons/settings.svg",
-    Tree => "icons/tree.svg",
-    Warning => "icons/warning.svg",
-}
+icons![
+    ArrowDown,
+    ArrowUp,
+    Bell,
+    Check,
+    ChevronDown,
+    ChevronRight,
+    ListTree,
+    Pause,
+    Play,
+    Search,
+    SlidersHorizontal,
+    SquareTerminal,
+    TriangleAlert,
+    X,
+];
 
-/// Supplies the embedded files to GPUI.
+/// The icons of the app and of the components.
 #[derive(Clone, Copy, Debug)]
 pub struct Assets;
 
 impl AssetSource for Assets {
-    fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
-        Ok(Icon::FILES
-            .iter()
-            .find(|(file, _)| *file == path)
-            .map(|&(_, content)| Cow::Borrowed(content)))
+    fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        match AppIcons.load(path)? {
+            Some(icon) => Ok(Some(icon)),
+            None => ComponentAssets.load(path),
+        }
     }
 
-    fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
-        Ok(Icon::FILES
-            .iter()
-            .filter(|(file, _)| file.starts_with(path))
-            .map(|&(file, _)| file.into())
-            .collect())
+    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
+        let mut paths = AppIcons.list(path)?;
+        paths.extend(ComponentAssets.list(path)?);
+        Ok(paths)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_executable_contains_every_icon() {
+        for icon in ALL {
+            let content = Assets.load(&icon.path()).unwrap();
+            assert!(content.is_some_and(|content| content.starts_with(b"<svg")));
+        }
     }
 }

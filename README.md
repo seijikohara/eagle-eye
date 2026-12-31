@@ -148,16 +148,16 @@ Eagle Eye limits its own load on the Mac:
 
 | Window | CPU time to prepare a frame for a new sample |
 | --- | --- |
-| 1440 x 900 points | 1.6 ms |
-| 3840 x 2130 points | 3.2 ms |
+| 1440 x 900 points | 1.9 ms |
+| 3840 x 2130 points | 4.0 ms |
 
 <details>
 <summary>Conditions of the measurements</summary>
 
 - **Mac:** MacBook Pro with an M2 Pro chip and about 730 processes
 - **Window:** 1440 x 900 points on a display without Retina resolution, unless a table names another size
-- **Visible window:** The results come from version 2026.12.25-1. Later versions need less time for a frame in the measured window.
-- **Time for a frame:** The values are medians with about 450 processes.
+- **Visible window:** The results come from version 2026.12.25-1.
+- **Time for a frame:** The values are medians with about 450 processes in the list, from December 31, 2026. Other programs used all cores of the CPU during the measurement.
 
 </details>
 

@@ -2,7 +2,7 @@
 
 use std::{collections::HashMap, mem};
 
-use gpui::{AppContext as _, Context};
+use gpui_kit::{AppContext as _, Context};
 
 use crate::app_icon::{self, AppIcon};
 
@@ -18,6 +18,8 @@ pub enum ProcessIcon {
 }
 
 /// Loads each icon once, when a row shows it for the first time.
+///
+/// GPUI Kit has no access to the icons of the installed apps.
 #[derive(Default)]
 pub struct AppIcons {
     /// The icons by the path of the app.
@@ -80,9 +82,9 @@ impl AppIcons {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::TestAppContext;
+    use gpui_kit::TestAppContext;
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn a_background_thread_loads_the_icon(cx: &mut TestAppContext) {
         let icons = cx.new(|_| AppIcons::default());
         let icon = |executable: &str, cx: &mut TestAppContext| {
