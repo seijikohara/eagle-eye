@@ -63,10 +63,34 @@ Each sample has one line, and the oldest sample is first.
 
 - **Time:** The first column contains the local time in the ISO 8601 format, with the offset from UTC.
 - **Units:** The name of each column contains the unit, such as `power_cpu_watts`.
-- **Missing values:** A field is empty if macOS did not report the value.
+- **Missing values:** Most fields are empty if macOS did not report the value. Some fields contain 0, as the [table of the missing values](#missing-values-in-the-file) shows.
 - **Existing file:** The export replaces an existing file only after it saved all samples. After a failure, the existing file stays unchanged.
 - **Processes:** The fields of a process are empty if the process was not among the busiest at the time of the sample.
 - **Private names:** The columns for the free space contain the mount points of your volumes. Check the names before you share the file.
+
+#### Missing values in the file
+
+The table shows the content of a field if macOS did not report the value.
+The mark `*` stands for the rest of a column name.
+
+| File | Columns | Content |
+| --- | --- | --- |
+| All panels | `cpu_*`, `load_average_*` | 0 |
+| All panels | `memory_*` except `memory_pressure`, `swap_*` | 0 |
+| All panels | `network_*` | 0 |
+| All panels | `disk_*_per_second` | 0 |
+| All panels | `disk_*_since_startup_bytes` | The last reported value, or 0 before the first one |
+| All panels | `gpu_percent`, `memory_pressure` | Empty |
+| All panels | `gpu_renderer_percent`, `gpu_tiler_percent`, `gpu_memory_*` | Empty if `gpu_percent` is empty, otherwise 0 |
+| All panels | `interface_*`, `volume_*` | Empty |
+| All panels | `power_cpu_watts`, `power_gpu_watts`, `power_neural_engine_watts` | Empty, or 0 if macOS reported the energy counters without the component |
+| All panels | `power_chip_watts` | Empty, or the sum of the reported components |
+| All panels | `power_whole_mac_watts`, `chip_temperature_celsius`, `thermal_pressure` | Empty |
+| All panels | `battery_is_charging`, `battery_is_plugged_in` | Empty if `battery_charge_percent` is empty, otherwise `false` |
+| All panels | Other `battery_*` | Empty |
+| Selected process | `gpu_percent` | 0 |
+| Selected process | `neural_engine_memory_bytes` | Empty, or 0 before macOS 15 |
+| Selected process | All other columns | Empty |
 
 ### Find a process
 
