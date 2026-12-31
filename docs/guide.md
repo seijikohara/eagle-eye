@@ -101,7 +101,7 @@ A process can keep this memory while the Neural Engine is idle.
 
 The bell in the title bar becomes a colored warning sign while one of these conditions exists:
 
-- The CPU or the GPU stays busy for 15 seconds.
+- The CPU or the GPU stays busy for the selected time.
 - The memory pressure rises.
 - A volume is almost full.
 - The Mac slows down because of heat.
@@ -109,6 +109,8 @@ The bell in the title bar becomes a colored warning sign while one of these cond
 
 Click the button to see the last alerts.
 Click an alert to see the window as it was when the condition began.
+
+To turn off an alert or to change its limit, open the [settings of the alerts](#settings-of-the-alerts).
 
 ## See the configuration of the Mac
 
@@ -141,7 +143,8 @@ Eagle Eye keeps your settings, the size of each panel, and the size and position
 Only one instance of the app runs at a time. A second start shows the window of the first one.
 The app quits when you close its main window.
 
-To open the settings, press <kbd>⌘,</kbd> or click the last button in the title bar:
+To open the settings, press <kbd>⌘,</kbd> or click the last button in the title bar.
+The section **General** contains the following settings:
 
 | Setting | Values | Effect |
 | --- | --- | --- |
@@ -166,6 +169,25 @@ Drag a border to change the size of the panels next to it.
 | All borders | **Window** > **Reset Panel Sizes** |
 | The window | **Window** > **Reset Window Size and Position** |
 | All settings and borders | **Restore defaults** in the settings |
+
+### Settings of the alerts
+
+The section **Alerts** of the settings contains a switch for each alert. All alerts are on by default.
+
+Four alerts also have a limit:
+
+| Setting | Values | Effect |
+| --- | --- | --- |
+| CPU threshold | 70%, **85%**, 95% | The CPU is busy at or above the load |
+| GPU threshold | 70%, 85%, **95%** | The GPU is busy at or above the load |
+| Busy time | 5 s, **15 s**, 30 s, 1 min | The CPU or the GPU raises an alert after the time |
+| Available space | 5%, **10%**, 20% | A volume raises an alert at or below the free share |
+| Remaining charge | 15%, **20%**, 30% | The battery raises an alert at or below the charge, without a power adapter |
+
+- **Start:** A change applies to the next sample.
+- **Active alerts:** An active alert ends if you turn it off, or if the value is within the changed limit.
+- **Past alerts:** The list keeps the alerts that ended.
+- **Critical alerts:** The limits of a critical alert are fixed: a CPU load of 97%, 3% of free space, and a charge of 10%.
 
 ## Keyboard shortcuts
 

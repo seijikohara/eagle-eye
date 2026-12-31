@@ -13,17 +13,21 @@ use super::{
     Workspace,
     components::{PANEL_PADDING, TITLE_BAND_HEIGHT, VERSION, window_root},
     layout::{Arrangement, Divider, Layout, TITLE_BAR_HEIGHT},
-    title_bar::{LOGIN_ITEM_NAME, Popover},
+    title_bar::{LOGIN_ITEM_NAME, Popover, SECTIONS_NAME, SettingsSection},
 };
 use crate::{
     actions::{self, MenuState},
+    alerts::Condition,
     fixtures,
     history::Millis,
     login_item::{LoginItem as _, Status, fake::FakeLoginItem},
     monitor::Monitor,
     process_list::Column,
     resource::{Resource, TimeRange},
-    settings::{ChartMotion, Settings, UpdateInterval},
+    settings::{
+        AlertSettings, BatteryThreshold, BusyTime, ChartMotion, CpuThreshold, GpuThreshold,
+        Settings, UpdateInterval, VolumeThreshold,
+    },
     theme::{ActiveTheme as _, Theme},
     window_frame::{MIN_SIZE, PREFERRED_SIZE},
 };
@@ -378,14 +382,79 @@ fn the_reset_restores_all_settings(cx: &mut TestAppContext) {
 fn a_click_changes_a_setting(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx);
     cx.simulate_keystrokes("cmd-,");
-    // The first option of the first setting.
-    let option = point(
-        PREFERRED_SIZE.width - PANEL_PADDING - px(296. - 28.),
-        TITLE_BAR_HEIGHT + px(44.),
-    );
-    cx.simulate_click(option, Modifiers::default());
+    click_option("Update interval", 12., cx);
     let settings = workspace.read_with(cx, |workspace, cx| workspace.monitor.read(cx).settings());
     assert_eq!(settings.interval, UpdateInterval::HalfSecond);
+}
+
+/// Clicks the option at the distance `x` from the left edge of a setting.
+fn click_option(setting: &'static str, x: f32, cx: &mut VisualTestContext) {
+    let options = cx.debug_bounds(setting).unwrap();
+    let option = point(options.left() + px(x), options.center().y);
+    cx.simulate_click(option, Modifiers::default());
+}
+
+/// Shows the settings of the alerts.
+fn show_alert_settings(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    cx.simulate_keystrokes("cmd-,");
+    // "Alerts" is the second section.
+    click_option(SECTIONS_NAME, 90., cx);
+    let section = workspace.read_with(cx, |workspace, cx| workspace.title_bar.read(cx).section);
+    assert_eq!(section, SettingsSection::Alerts);
+}
+
+#[gpui::test]
+fn a_click_changes_the_settings_of_the_alerts(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    show_alert_settings(&workspace, cx);
+    let alerts = |cx: &VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            workspace.monitor.read(cx).settings().alerts
+        })
+    };
+    for condition in Condition::ALL {
+        assert!(alerts(cx).is_on(condition));
+        // "Off" is the first option, and "On" is next to it.
+        click_option(condition.label(), 12., cx);
+        assert!(!alerts(cx).is_on(condition), "{condition:?}");
+        click_option(condition.label(), 48., cx);
+        assert!(alerts(cx).is_on(condition), "{condition:?}");
+    }
+    assert_eq!(alerts(cx), AlertSettings::default());
+
+    for setting in [
+        "CPU threshold",
+        "GPU threshold",
+        "Busy time",
+        "Available space",
+        "Remaining charge",
+    ] {
+        click_option(setting, 12., cx);
+    }
+    let expected = AlertSettings {
+        cpu: CpuThreshold::Low,
+        gpu: GpuThreshold::Low,
+        busy_time: BusyTime::FiveSeconds,
+        volume: VolumeThreshold::FivePercent,
+        battery: BatteryThreshold::FifteenPercent,
+        ..AlertSettings::default()
+    };
+    assert_eq!(alerts(cx), expected);
+
+    cx.dispatch_action(actions::RestoreDefaults);
+    assert_eq!(alerts(cx), AlertSettings::default());
+}
+
+#[gpui::test]
+fn the_settings_fit_into_the_smallest_window(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    cx.simulate_resize(MIN_SIZE);
+    show_alert_settings(&workspace, cx);
+    let alerts = cx.debug_bounds("settings").unwrap();
+    assert!(alerts.bottom() < MIN_SIZE.height, "{alerts:?}");
+    click_option(SECTIONS_NAME, 12., cx);
+    let general = cx.debug_bounds("settings").unwrap();
+    assert!(general.bottom() < MIN_SIZE.height, "{general:?}");
 }
 
 /// Replaces the login item of the app, and shows the settings.
@@ -407,11 +476,8 @@ fn show_login_item(
 
 /// Clicks one of the two options of the login item.
 fn click_login_item(is_enabled: bool, cx: &mut VisualTestContext) {
-    let options = cx.debug_bounds(LOGIN_ITEM_NAME).unwrap();
     // "Off" is the first option, and "On" is next to it.
-    let x = if is_enabled { px(48.) } else { px(12.) };
-    let option = point(options.left() + x, options.center().y);
-    cx.simulate_click(option, Modifiers::default());
+    click_option(LOGIN_ITEM_NAME, if is_enabled { 48. } else { 12. }, cx);
 }
 
 fn login_status(workspace: &Entity<Workspace>, cx: &VisualTestContext) -> Status {

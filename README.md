@@ -25,7 +25,7 @@ It is a native app, written in Rust. [GPUI](https://gpui.rs) draws the window on
 - **One screen:** The CPU, GPU, memory, network, disk, and energy use are visible at the same time as the processes. A larger window shows more of them.
 - **One hour of history:** Click a chart to see the whole window as it was at that moment. You can also save the history as a CSV file.
 - **Details of each process:** The list shows the CPU, memory, GPU, network, disk, and power of each process, with small charts.
-- **Alerts:** The title bar shows a warning when the Mac is busy, hot, or low on memory, disk space, or battery.
+- **Alerts:** The title bar shows a warning when the Mac is busy, hot, or low on memory, disk space, or battery. You select the alerts and their limits.
 - **System information:** A separate window describes the Mac, its processor, its displays, its storage, and macOS.
 - **Low overhead:** With the default settings, the app needs about 2% of one CPU core.
 
@@ -106,7 +106,7 @@ If the command reports an error, delete the archive and download it again.
 | Find a process | Press <kbd>⌘F</kbd>, and enter a name, a user, or a PID |
 | Find the process that uses a resource most | Click the name of the panel |
 | See which process started another one | Press <kbd>⌘T</kbd> |
-| Change the update interval or the charts | Press <kbd>⌘,</kbd> |
+| Change the update interval, the charts, or the alerts | Press <kbd>⌘,</kbd> |
 | See the configuration of the Mac and the version of macOS | Press <kbd>⌘I</kbd> |
 
 The [user guide](docs/guide.md) explains the panels, the alerts, the settings, and all keyboard shortcuts.

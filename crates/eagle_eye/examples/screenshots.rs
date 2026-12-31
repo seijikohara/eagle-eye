@@ -30,8 +30,8 @@ use eagle_eye::{
     window_frame::{MIN_SIZE, PREFERRED_SIZE},
 };
 use gpui::{
-    Action, AnyWindowHandle, AppContext as _, HeadlessAppContext, Modifiers, Pixels, Size, Task,
-    point, px, size,
+    Action, AnyWindowHandle, AppContext as _, HeadlessAppContext, Modifiers, Pixels, Point, Size,
+    Task, point, px, size,
 };
 use image::{
     DynamicImage,
@@ -49,6 +49,9 @@ const ULTRA_HD: Size<Pixels> = size(px(3_840.), px(2_130.));
 /// A System Information window with a single column.
 const NARROW: Size<Pixels> = size(px(480.), px(736.));
 
+/// The button that shows the settings of the alerts in the smallest window.
+const ALERT_SETTINGS: Point<Pixels> = point(px(738.), px(72.));
+
 /// The number of background services in the additional images.
 const SERVICES: usize = 400;
 
@@ -62,6 +65,8 @@ struct Scene {
     actions: Vec<Box<dyn Action>>,
     /// A pointer position, as a share of the window size.
     pointer: Option<(f32, f32)>,
+    /// A place that receives a click after the actions.
+    click: Option<Point<Pixels>>,
 }
 
 impl Scene {
@@ -74,6 +79,7 @@ impl Scene {
             services: 0,
             actions: Vec::new(),
             pointer: None,
+            click: None,
         }
     }
 }
@@ -119,6 +125,12 @@ fn main() -> Result<()> {
                 Box::new(actions::ToggleSettings),
             ],
             ..Scene::new("settings-dark", Theme::dark)
+        });
+        scenes.push(Scene {
+            size: MIN_SIZE,
+            actions: vec![Box::new(actions::ToggleSettings)],
+            click: Some(ALERT_SETTINGS),
+            ..Scene::new("settings-alerts-light", Theme::light)
         });
         scenes.push(Scene {
             actions: vec![Box::new(actions::ToggleAlerts)],
@@ -220,6 +232,24 @@ fn render(scene: &Scene, directory: &Path) -> Result<()> {
         cx.update_window(window.into(), |_, window, cx| {
             window.draw(cx).clear(cx);
             window.dispatch_action(action.boxed_clone(), cx);
+        })?;
+        cx.run_until_parked();
+    }
+    if let Some(position) = scene.click {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.draw(cx).clear(cx);
+            let press = gpui::MouseDownEvent {
+                position,
+                click_count: 1,
+                ..gpui::MouseDownEvent::default()
+            };
+            let release = gpui::MouseUpEvent {
+                position,
+                click_count: 1,
+                ..gpui::MouseUpEvent::default()
+            };
+            window.dispatch_event(gpui::PlatformInput::MouseDown(press), cx);
+            window.dispatch_event(gpui::PlatformInput::MouseUp(release), cx);
         })?;
         cx.run_until_parked();
     }

@@ -5,7 +5,10 @@ use std::time::Duration;
 use objc2::rc::Retained;
 use objc2_foundation::{NSString, NSUserDefaults};
 
-use crate::ui::layout::{Arrangement, Divider};
+use crate::{
+    alerts::Condition,
+    ui::layout::{Arrangement, Divider},
+};
 
 /// A setting with a fixed list of values.
 pub trait Choice: Copy + Default + PartialEq + 'static {
@@ -122,12 +125,249 @@ impl Choice for LineShape {
     }
 }
 
+/// The CPU load that counts as busy.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CpuThreshold {
+    Low,
+    #[default]
+    Medium,
+    High,
+}
+
+impl Choice for CpuThreshold {
+    const KEY: &'static str = "AlertCpuThreshold";
+    const ALL: &'static [Self] = &[Self::Low, Self::Medium, Self::High];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Low => "70%",
+            Self::Medium => "85%",
+            Self::High => "95%",
+        }
+    }
+}
+
+impl CpuThreshold {
+    /// Returns the load between 0 and 1.
+    pub fn share(self) -> f32 {
+        match self {
+            Self::Low => 0.70,
+            Self::Medium => 0.85,
+            Self::High => 0.95,
+        }
+    }
+}
+
+/// The GPU load that counts as busy.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GpuThreshold {
+    Low,
+    Medium,
+    #[default]
+    High,
+}
+
+impl Choice for GpuThreshold {
+    const KEY: &'static str = "AlertGpuThreshold";
+    const ALL: &'static [Self] = &[Self::Low, Self::Medium, Self::High];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Low => "70%",
+            Self::Medium => "85%",
+            Self::High => "95%",
+        }
+    }
+}
+
+impl GpuThreshold {
+    /// Returns the load between 0 and 1.
+    pub fn share(self) -> f32 {
+        match self {
+            Self::Low => 0.70,
+            Self::Medium => 0.85,
+            Self::High => 0.95,
+        }
+    }
+}
+
+/// How long the CPU or the GPU must stay busy before it raises an alert.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BusyTime {
+    FiveSeconds,
+    #[default]
+    FifteenSeconds,
+    ThirtySeconds,
+    OneMinute,
+}
+
+impl Choice for BusyTime {
+    const KEY: &'static str = "AlertBusyTime";
+    const ALL: &'static [Self] = &[
+        Self::FiveSeconds,
+        Self::FifteenSeconds,
+        Self::ThirtySeconds,
+        Self::OneMinute,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::FiveSeconds => "5 s",
+            Self::FifteenSeconds => "15 s",
+            Self::ThirtySeconds => "30 s",
+            Self::OneMinute => "1 min",
+        }
+    }
+}
+
+impl BusyTime {
+    pub fn duration(self) -> Duration {
+        Duration::from_secs(match self {
+            Self::FiveSeconds => 5,
+            Self::FifteenSeconds => 15,
+            Self::ThirtySeconds => 30,
+            Self::OneMinute => 60,
+        })
+    }
+}
+
+/// The available share of a volume that raises an alert.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum VolumeThreshold {
+    FivePercent,
+    #[default]
+    TenPercent,
+    TwentyPercent,
+}
+
+impl Choice for VolumeThreshold {
+    const KEY: &'static str = "AlertVolumeThreshold";
+    const ALL: &'static [Self] = &[Self::FivePercent, Self::TenPercent, Self::TwentyPercent];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::FivePercent => "5%",
+            Self::TenPercent => "10%",
+            Self::TwentyPercent => "20%",
+        }
+    }
+}
+
+impl VolumeThreshold {
+    /// Returns the used share of the volume, between 0 and 1.
+    pub fn used_share(self) -> f32 {
+        match self {
+            Self::FivePercent => 0.95,
+            Self::TenPercent => 0.90,
+            Self::TwentyPercent => 0.80,
+        }
+    }
+}
+
+/// The battery charge that raises an alert.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BatteryThreshold {
+    FifteenPercent,
+    #[default]
+    TwentyPercent,
+    ThirtyPercent,
+}
+
+impl Choice for BatteryThreshold {
+    const KEY: &'static str = "AlertBatteryThreshold";
+    const ALL: &'static [Self] = &[
+        Self::FifteenPercent,
+        Self::TwentyPercent,
+        Self::ThirtyPercent,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::FifteenPercent => "15%",
+            Self::TwentyPercent => "20%",
+            Self::ThirtyPercent => "30%",
+        }
+    }
+}
+
+impl BatteryThreshold {
+    /// Returns the charge between 0 and 1.
+    pub fn charge(self) -> f32 {
+        match self {
+            Self::FifteenPercent => 0.15,
+            Self::TwentyPercent => 0.20,
+            Self::ThirtyPercent => 0.30,
+        }
+    }
+}
+
+/// When the app raises an alert.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AlertSettings {
+    /// Whether each condition raises an alert, in the order of
+    /// [`Condition::ALL`].
+    pub switches: [bool; Condition::ALL.len()],
+    pub cpu: CpuThreshold,
+    pub gpu: GpuThreshold,
+    pub busy_time: BusyTime,
+    pub volume: VolumeThreshold,
+    pub battery: BatteryThreshold,
+}
+
+impl Default for AlertSettings {
+    fn default() -> Self {
+        Self {
+            switches: [true; Condition::ALL.len()],
+            cpu: CpuThreshold::default(),
+            gpu: GpuThreshold::default(),
+            busy_time: BusyTime::default(),
+            volume: VolumeThreshold::default(),
+            battery: BatteryThreshold::default(),
+        }
+    }
+}
+
+impl AlertSettings {
+    /// Returns whether `condition` raises an alert.
+    pub fn is_on(&self, condition: Condition) -> bool {
+        self.switches[condition as usize]
+    }
+
+    pub fn switch(&mut self, condition: Condition, is_on: bool) {
+        self.switches[condition as usize] = is_on;
+    }
+
+    fn load() -> Self {
+        Self {
+            switches: Condition::ALL
+                .map(|condition| is_switched_on(read_text(switch_key(condition)).as_deref())),
+            cpu: read(),
+            gpu: read(),
+            busy_time: read(),
+            volume: read(),
+            battery: read(),
+        }
+    }
+
+    fn save(self) {
+        for condition in Condition::ALL {
+            write_text(switch_key(condition), switch_label(self.is_on(condition)));
+        }
+        write(self.cpu);
+        write(self.gpu);
+        write(self.busy_time);
+        write(self.volume);
+        write(self.battery);
+    }
+}
+
 /// The choices of the user.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Settings {
     pub interval: UpdateInterval,
     pub motion: ChartMotion,
     pub lines: LineShape,
+    pub alerts: AlertSettings,
     pub panels: Arrangement,
 }
 
@@ -147,6 +387,7 @@ impl Settings {
             interval: read(),
             motion: read(),
             lines: read(),
+            alerts: AlertSettings::load(),
         }
     }
 
@@ -155,6 +396,7 @@ impl Settings {
         write(self.interval);
         write(self.motion);
         write(self.lines);
+        self.alerts.save();
         let defaults = NSUserDefaults::standardUserDefaults();
         for divider in Divider::ALL {
             let key = divider_key(divider);
@@ -176,6 +418,28 @@ fn divider_key(divider: Divider) -> Retained<NSString> {
         Divider::ProcessTable => "DividerProcessTable",
         Divider::Details => "DividerProcessDetails",
     })
+}
+
+/// Returns the name of the switch of `condition` in the user defaults.
+fn switch_key(condition: Condition) -> &'static str {
+    match condition {
+        Condition::CpuLoad => "AlertCpuLoad",
+        Condition::MemoryPressure => "AlertMemoryPressure",
+        Condition::GpuLoad => "AlertGpuLoad",
+        Condition::VolumeSpace => "AlertVolumeSpace",
+        Condition::Heat => "AlertHeat",
+        Condition::BatteryCharge => "AlertBatteryCharge",
+    }
+}
+
+/// Returns the text of a switch. The user defaults contain the same text.
+pub fn switch_label(is_on: bool) -> &'static str {
+    if is_on { "On" } else { "Off" }
+}
+
+/// Reads the text of a switch, which is on by default.
+fn is_switched_on(text: Option<&str>) -> bool {
+    text != Some(switch_label(false))
 }
 
 fn read<T: Choice>() -> T {
@@ -220,6 +484,11 @@ mod tests {
         assert_labels_identify_the_choices::<UpdateInterval>();
         assert_labels_identify_the_choices::<ChartMotion>();
         assert_labels_identify_the_choices::<LineShape>();
+        assert_labels_identify_the_choices::<CpuThreshold>();
+        assert_labels_identify_the_choices::<GpuThreshold>();
+        assert_labels_identify_the_choices::<BusyTime>();
+        assert_labels_identify_the_choices::<VolumeThreshold>();
+        assert_labels_identify_the_choices::<BatteryThreshold>();
     }
 
     fn labels<T: Choice>() -> Vec<&'static str> {
@@ -236,6 +505,28 @@ mod tests {
         assert_eq!(labels::<ChartMotion>(), ["Off", "30 fps", "60 fps"]);
         assert_eq!(LineShape::KEY, "ChartLines");
         assert_eq!(labels::<LineShape>(), ["Straight", "Curved"]);
+        assert_eq!(CpuThreshold::KEY, "AlertCpuThreshold");
+        assert_eq!(labels::<CpuThreshold>(), ["70%", "85%", "95%"]);
+        assert_eq!(GpuThreshold::KEY, "AlertGpuThreshold");
+        assert_eq!(labels::<GpuThreshold>(), ["70%", "85%", "95%"]);
+        assert_eq!(BusyTime::KEY, "AlertBusyTime");
+        assert_eq!(labels::<BusyTime>(), ["5 s", "15 s", "30 s", "1 min"]);
+        assert_eq!(VolumeThreshold::KEY, "AlertVolumeThreshold");
+        assert_eq!(labels::<VolumeThreshold>(), ["5%", "10%", "20%"]);
+        assert_eq!(BatteryThreshold::KEY, "AlertBatteryThreshold");
+        assert_eq!(labels::<BatteryThreshold>(), ["15%", "20%", "30%"]);
+        assert_eq!(
+            Condition::ALL.map(switch_key),
+            [
+                "AlertCpuLoad",
+                "AlertMemoryPressure",
+                "AlertGpuLoad",
+                "AlertVolumeSpace",
+                "AlertHeat",
+                "AlertBatteryCharge",
+            ]
+        );
+        assert_eq!([true, false].map(switch_label), ["On", "Off"]);
         assert_eq!(
             Divider::ALL.map(|divider| divider_key(divider).to_string()),
             [
@@ -248,5 +539,30 @@ mod tests {
                 "DividerProcessDetails",
             ]
         );
+    }
+
+    #[test]
+    fn an_alert_is_off_only_if_the_user_turned_it_off() {
+        assert!(is_switched_on(None));
+        assert!(is_switched_on(Some("Unknown")));
+        for is_on in [true, false] {
+            assert_eq!(is_switched_on(Some(switch_label(is_on))), is_on);
+        }
+    }
+
+    /// Earlier versions had the same limits without a setting.
+    #[test]
+    fn the_default_limits_stay_the_same() {
+        let alerts = AlertSettings::default();
+        assert!(
+            Condition::ALL
+                .iter()
+                .all(|&condition| alerts.is_on(condition))
+        );
+        assert_eq!(alerts.cpu.share(), 0.85);
+        assert_eq!(alerts.gpu.share(), 0.95);
+        assert_eq!(alerts.busy_time.duration(), Duration::from_secs(15));
+        assert_eq!(alerts.volume.used_share(), 0.90);
+        assert_eq!(alerts.battery.charge(), 0.20);
     }
 }
