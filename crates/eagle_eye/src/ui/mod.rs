@@ -3,6 +3,7 @@
 mod app_icons;
 mod components;
 mod crosshair;
+mod export_dialog;
 mod fact_list;
 pub mod information;
 mod inspector;

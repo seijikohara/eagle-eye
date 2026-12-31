@@ -141,7 +141,7 @@ impl Monitor {
             self.moving_end = None;
             self.pin = None;
         }
-        let alerts_changed = self.alerts.update(&snapshot);
+        let alerts_changed = self.alerts.update(&snapshot, &self.settings.alerts);
         self.trends.record(&snapshot);
         self.history.push(Arc::new(snapshot));
         alerts_changed
@@ -314,7 +314,8 @@ impl Monitor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{fixtures, process_list::Column, settings::ChartMotion};
+    use crate::{alerts::Condition, fixtures, process_list::Column, settings::ChartMotion};
+    use eagle_eye_metrics::MemoryPressure;
     use gpui::{Entity, TestAppContext};
 
     fn monitor(cx: &mut TestAppContext, seconds: u64) -> Entity<Monitor> {
@@ -436,6 +437,31 @@ mod tests {
             monitor.record(fixtures::snapshot(30), cx);
             assert_eq!(monitor.pinned_time(), None);
             assert_eq!(monitor.history.oldest_time(), Some(latest(monitor)));
+        });
+    }
+
+    #[gpui::test]
+    fn a_changed_alert_setting_applies_to_the_next_sample(cx: &mut TestAppContext) {
+        let monitor = monitor(cx, 0);
+        monitor.update(cx, |monitor, cx| {
+            let snapshot = |second| {
+                let mut snapshot = fixtures::snapshot(second);
+                snapshot.memory.pressure = Some(MemoryPressure::Warning);
+                snapshot
+            };
+            monitor.record(snapshot(0), cx);
+            let before: Vec<_> = monitor.alerts().iter().cloned().collect();
+            assert_eq!(before.len(), 1);
+
+            let mut settings = Settings::default();
+            settings.alerts.switch(Condition::MemoryPressure, false);
+            monitor.change_settings(settings, cx);
+            let after: Vec<_> = monitor.alerts().iter().cloned().collect();
+            assert_eq!(after, before);
+
+            monitor.record(snapshot(1), cx);
+            assert_eq!(monitor.severity(Resource::Memory), None);
+            assert_eq!(monitor.alerts().iter().count(), 1);
         });
     }
 
