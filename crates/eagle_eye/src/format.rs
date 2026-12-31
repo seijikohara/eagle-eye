@@ -114,7 +114,7 @@ fn local(time: SystemTime, format: &str) -> String {
         |_| UNAVAILABLE.to_owned(),
         |timestamp| {
             timestamp
-                .to_zoned(TimeZone::system())
+                .to_zoned_datetime(TimeZone::system())
                 .strftime(format)
                 .to_string()
         },

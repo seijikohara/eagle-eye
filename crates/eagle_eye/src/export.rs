@@ -380,7 +380,7 @@ fn whole(value: f64) -> String {
 
 fn local(time: SystemTime, format: &str, time_zone: &TimeZone) -> Option<String> {
     let timestamp = Timestamp::try_from(time).ok()?;
-    let time = timestamp.to_zoned(time_zone.clone());
+    let time = timestamp.to_zoned_datetime(time_zone.clone());
     Some(time.strftime(format).to_string())
 }
 
