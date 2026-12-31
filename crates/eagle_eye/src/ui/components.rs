@@ -1,9 +1,9 @@
 //! Stateless building blocks that several views use.
 
 use gpui_kit::{
-    AnyView, App, ClickEvent, Div, ElementId, Hsla, MouseButton, Pixels, PromptButton, PromptLevel,
-    Role, SharedString, Stateful, Toggled, Window, canvas,
-    component::{ActiveTheme as _, Icon, Sizable as _, Theme, ThemeStyled as _},
+    AnyView, App, Div, ElementId, Hsla, MouseButton, Pixels, PromptButton, PromptLevel, Role,
+    SharedString, Stateful, Window, canvas,
+    component::{ActiveTheme as _, Theme, tooltip::Tooltip},
     div,
     prelude::*,
     px, relative,
@@ -11,8 +11,7 @@ use gpui_kit::{
 
 use crate::{
     actions::{About, CloseWindow, Minimize, WINDOW_CONTEXT, Zoom},
-    assets::IconName,
-    theme::{BODY, CAPTION, NUMERAL_FONT, tabular_digits},
+    theme::{BODY, NUMERAL_FONT, tabular_digits},
     ui::text::TextFormat,
 };
 
@@ -26,8 +25,8 @@ pub const VERSION: &str = match option_env!("EAGLE_EYE_VERSION") {
 /// Identifies the build. `script/bundle` passes the value to the compiler.
 const BUILD: Option<&str> = option_env!("EAGLE_EYE_BUILD");
 
-/// The height of buttons and text fields.
-pub const CONTROL_HEIGHT: Pixels = px(24.);
+/// The largest width of a tooltip. The command line of a process can be long.
+const TOOLTIP_WIDTH: Pixels = px(480.);
 
 /// The horizontal space between the content and the edge of a panel.
 pub const PANEL_PADDING: Pixels = px(16.);
@@ -44,8 +43,6 @@ pub const BUTTON_CONTEXT: &str = "Button";
 /// The key context of a group of options. Without it, the key bindings of the
 /// window would take the arrow keys.
 pub const CHOICES_CONTEXT: &str = "Choices";
-
-type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 /// Creates the root element of a window, with the commands and the text style
 /// that every window has.
@@ -96,110 +93,18 @@ pub fn control(
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
-/// A button with an icon, a text, or both.
-#[derive(IntoElement)]
-pub struct Button {
-    id: ElementId,
-    label: SharedString,
-    icon: Option<(IconName, Option<Hsla>)>,
-    shows_label: bool,
-    toggled: Option<bool>,
-    is_destructive: bool,
-    on_click: Option<ClickHandler>,
-}
-
-impl Button {
-    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
-        Self {
-            id: id.into(),
-            label: label.into(),
-            icon: None,
-            shows_label: true,
-            toggled: None,
-            is_destructive: false,
-            on_click: None,
-        }
-    }
-
-    /// Creates a button that shows only an icon. A tooltip shows the label.
-    pub fn icon_only(
-        id: impl Into<ElementId>,
-        label: impl Into<SharedString>,
-        icon: IconName,
-    ) -> Self {
-        Self {
-            shows_label: false,
-            ..Self::new(id, label).icon(icon)
-        }
-    }
-
-    pub fn icon(mut self, icon: IconName) -> Self {
-        self.icon = Some((icon, None));
-        self
-    }
-
-    /// Turns the button into an on/off control.
-    pub fn toggled(mut self, toggled: bool) -> Self {
-        self.toggled = Some(toggled);
-        self
-    }
-
-    pub fn destructive(mut self) -> Self {
-        self.is_destructive = true;
-        self
-    }
-
-    pub fn on_click(
-        mut self,
-        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.on_click = Some(Box::new(handler));
-        self
-    }
-}
-
-impl RenderOnce for Button {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = cx.theme();
-        let is_on = self.toggled == Some(true);
-        let text_color = if self.is_destructive {
-            theme.danger
-        } else if is_on || self.shows_label {
-            theme.foreground
-        } else {
-            theme.muted_foreground
-        };
-        let (background, hover) = (theme.secondary, theme.list_hover);
-        let hint = (!self.shows_label).then(|| self.label.clone());
-        control(self.id, Role::Button, self.label.clone(), theme)
-            .when_some(self.toggled, |this, toggled| {
-                this.aria_toggled(Toggled::from(toggled))
-            })
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap_1p5()
-            .h(CONTROL_HEIGHT)
-            .min_w(CONTROL_HEIGHT)
-            .when(self.shows_label, |this| this.px_2p5())
-            .rounded(px(6.))
-            .text_color(text_color)
-            .when(self.shows_label || is_on, |this| this.bg(background))
-            .when(!self.shows_label && !is_on, |this| {
-                this.hover(move |style| style.bg(hover))
-            })
-            .active(|style| style.opacity(0.7))
-            .when_some(self.icon, |this, (name, color)| {
-                this.child(
-                    Icon::new(name)
-                        .small()
-                        .text_color(color.unwrap_or(text_color)),
-                )
-            })
-            .when(self.shows_label, |this| this.child(self.label))
-            .when_some(hint, |this, hint| this.tooltip(tooltip(hint)))
-            .when_some(self.on_click, |this, handler| this.on_click(handler))
-    }
+/// Creates the area for buttons and switches of GPUI Kit.
+///
+/// The area keeps the Space key for its controls. A press inside the area does not
+/// reach the element behind it. In the title bar, that element moves the window.
+pub fn controls() -> Div {
+    div()
+        .key_context(BUTTON_CONTEXT)
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap_2()
 }
 
 /// Creates a line with a label and its value. A long value ends with an
@@ -230,23 +135,13 @@ pub fn fact_row(
 }
 
 /// Returns the content for the `tooltip` method of an element, which shows
-/// `text` next to the pointer.
+/// `text` next to the pointer. A long text continues on the next lines.
 pub fn tooltip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView {
     let text = text.into();
-    move |_, cx| cx.new(|_| Tooltip(text.clone())).into()
-}
-
-/// A short explanation next to the pointer.
-struct Tooltip(SharedString);
-
-impl Render for Tooltip {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .popover_style(cx)
-            .px_2()
-            .py_1()
-            .text_size(CAPTION)
-            .child(self.0.clone())
+    move |window, cx| {
+        Tooltip::new(text.clone())
+            .max_w(TOOLTIP_WIDTH)
+            .build(window, cx)
     }
 }
 

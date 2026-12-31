@@ -4,7 +4,10 @@ use eagle_eye_metrics::{ProcessDetails, ProcessId, ProcessSample, ProcessState, 
 use gpui_kit::{
     Bounds, Context, Div, Entity, EventEmitter, FontWeight, Hsla, IntoElement, Pixels, Render,
     Role, SharedString, Subscription, Task, Window, canvas,
-    component::{ActiveTheme as _, Icon, Sizable as _, Theme},
+    component::{
+        ActiveTheme as _, Icon, Sizable as _, Theme,
+        button::{Button, ButtonVariants as _},
+    },
     div, fill, img, point,
     prelude::*,
     px,
@@ -20,7 +23,7 @@ use crate::{
     trends::RecentUse,
     ui::{
         app_icons::{AppIcons, ProcessIcon},
-        components::{Button, PANEL_PADDING, TITLE_BAND_HEIGHT, fact_row, tooltip},
+        components::{PANEL_PADDING, TITLE_BAND_HEIGHT, controls, fact_row, tooltip},
     },
 };
 
@@ -379,12 +382,7 @@ fn render_icon(process_icon: &ProcessIcon, theme: &Theme) -> Div {
 }
 
 /// Shows the name on the title line of the panels.
-fn render_title(
-    name: String,
-    process_icon: Option<ProcessIcon>,
-    close: Button,
-    theme: &Theme,
-) -> Div {
+fn render_title(name: String, process_icon: Option<ProcessIcon>, close: Div, theme: &Theme) -> Div {
     div()
         .flex()
         .flex_none()
@@ -405,7 +403,7 @@ fn render_title(
 }
 
 /// Explains why the sample has no readings for the selected process.
-fn render_missing_process(close: Button, theme: &Theme) -> Div {
+fn render_missing_process(close: Div, theme: &Theme) -> Div {
     let message = "This sample does not contain the selected process. The process ended, or it \
                    was not among the busiest.";
     div()
@@ -426,13 +424,19 @@ fn render_missing_process(close: Button, theme: &Theme) -> Div {
 }
 
 fn render_buttons() -> Div {
-    div()
-        .flex()
-        .gap_2()
-        .child(Button::new("quit-process", "Quit…").on_click(actions::dispatch(QuitProcess)))
+    controls()
         .child(
-            Button::new("force-quit-process", "Force quit…")
-                .destructive()
+            Button::new("quit-process")
+                .outline()
+                .small()
+                .label("Quit…")
+                .on_click(actions::dispatch(QuitProcess)),
+        )
+        .child(
+            Button::new("force-quit-process")
+                .danger()
+                .small()
+                .label("Force quit…")
                 .on_click(actions::dispatch(ForceQuitProcess)),
         )
 }
@@ -456,8 +460,14 @@ impl Render for Inspector {
                 .update(cx, |icons, cx| icons.icon(executable, cx))
         });
         let theme = cx.theme();
-        let close = Button::icon_only("close-details", "Close the details", IconName::X)
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(Closed)));
+        let close = controls().child(
+            Button::new("close-details")
+                .ghost()
+                .small()
+                .icon(IconName::X)
+                .tooltip("Close the details")
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(Closed))),
+        );
         let panel = div()
             .id("inspector")
             .role(Role::Complementary)

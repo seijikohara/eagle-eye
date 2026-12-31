@@ -18,7 +18,9 @@ use gpui_kit::{
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
-use crate::{assets::IconName, ui::components::CONTROL_HEIGHT};
+use crate::assets::IconName;
+
+const CONTROL_HEIGHT: Pixels = px(24.);
 
 const KEY_CONTEXT: &str = "TextInput";
 const CARET_WIDTH: Pixels = px(1.5);

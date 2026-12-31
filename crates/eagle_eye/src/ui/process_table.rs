@@ -7,7 +7,10 @@ use gpui_kit::{
     AnyElement, App, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, FontWeight, Hsla,
     IntoElement, Pixels, Render, Role, ScrollStrategy, Stateful, Subscription,
     UniformListScrollHandle, Window, canvas,
-    component::{ActiveTheme as _, Icon, Sizable as _, Theme},
+    component::{
+        ActiveTheme as _, Icon, Selectable as _, Sizable as _, Theme,
+        button::{Button, ButtonVariants as _},
+    },
     div,
     prelude::{FluentBuilder, *},
     px, uniform_list,
@@ -22,7 +25,7 @@ use crate::{
     trends::Trend,
     ui::{
         app_icons::{AppIcons, ProcessIcon},
-        components::{Button, PANEL_PADDING, TITLE_BAND_HEIGHT, control},
+        components::{PANEL_PADDING, TITLE_BAND_HEIGHT, control, controls},
         inspector::{Closed, Inspector},
         layout::Layout,
         process_row::{
@@ -302,13 +305,16 @@ impl ProcessTable {
                     .min_w_0()
                     .ml_auto()
                     .child(
-                        Button::icon_only(
-                            "tree",
-                            "Show child processes below their parent",
-                            IconName::ListTree,
-                        )
-                        .toggled(self.options.is_tree)
-                        .on_click(actions::dispatch(ToggleTree)),
+                        controls().child(
+                            Button::new("tree")
+                                .ghost()
+                                .small()
+                                .icon(IconName::ListTree)
+                                .tooltip("Show child processes below their parent")
+                                .selected(self.options.is_tree)
+                                .toggled(self.options.is_tree)
+                                .on_click(actions::dispatch(ToggleTree)),
+                        ),
                     )
                     .child(
                         div()

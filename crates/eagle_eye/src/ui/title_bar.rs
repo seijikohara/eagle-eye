@@ -4,8 +4,8 @@ use std::rc::Rc;
 
 use eagle_eye_metrics::HostInfo;
 use gpui_kit::{
-    Anchor, App, Context, Div, Entity, FontWeight, Hsla, IntoElement, MouseButton, Pixels, Render,
-    Role, SharedString, Stateful, Subscription, TestSupportExt as _, Window,
+    Anchor, App, Context, Div, Entity, FontWeight, Hsla, IntoElement, Pixels, Render, Role,
+    SharedString, Stateful, Subscription, TestSupportExt as _, Window,
     component::{
         ActiveTheme as _, Icon, Sizable as _, TitleBar as KitTitleBar,
         button::{Button, ButtonVariants as _},
@@ -35,7 +35,7 @@ use crate::{
     settings::{Choice, Settings},
     theme::{BODY, CAPTION, DrawingColors as _, tabular_digits},
     ui::{
-        components::{BUTTON_CONTEXT, CHOICES_CONTEXT, PANEL_PADDING, control},
+        components::{CHOICES_CONTEXT, PANEL_PADDING, control, controls},
         layout::TITLE_BAR_HEIGHT,
     },
 };
@@ -616,20 +616,6 @@ fn setting(
                 ),
         )
         .child(div().flex_none().child(control))
-}
-
-/// Creates the area for controls in the title bar.
-///
-/// A press inside the area does not move the window. Without the area, a double
-/// click on a button would also zoom the window.
-fn controls() -> Div {
-    div()
-        .key_context(BUTTON_CONTEXT)
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap_2()
 }
 
 impl Render for TitleBar {

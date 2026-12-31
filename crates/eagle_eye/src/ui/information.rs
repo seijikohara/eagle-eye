@@ -4,7 +4,7 @@ use gpui_kit::{
     Action, AnyWindowHandle, App, ClipboardItem, Context, Div, FocusHandle, FontWeight, Global,
     IntoElement, KeyBinding, Pixels, Render, Role, ScrollHandle, Size, Stateful, Subscription,
     Task, TitlebarOptions, Window, WindowBounds, WindowOptions, canvas,
-    component::{ActiveTheme as _, Theme},
+    component::{ActiveTheme as _, Sizable as _, Theme, button::Button},
     div, fill, linear_color_stop, linear_gradient, point,
     prelude::*,
     px, size,
@@ -15,7 +15,7 @@ use crate::{
     information::{Fact, Group, Information, Readings, Section},
     theme::{CAPTION, NUMERAL_FONT, follow_appearance, tabular_digits},
     ui::{
-        components::{Button, PANEL_PADDING, window_root},
+        components::{PANEL_PADDING, controls, window_root},
         text_input::Copy,
     },
     window_frame::fit,
@@ -290,7 +290,15 @@ fn render_header(information: &Information, theme: &Theme) -> Div {
                         .child(information.summary.clone()),
                 ),
         )
-        .child(Button::new("copy", "Copy").on_click(actions::dispatch(Copy)))
+        .child(
+            controls().child(
+                Button::new("copy")
+                    .outline()
+                    .small()
+                    .label("Copy")
+                    .on_click(actions::dispatch(Copy)),
+            ),
+        )
 }
 
 /// Fades out the lower edge of the window while the facts continue below it.
