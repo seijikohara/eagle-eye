@@ -176,6 +176,9 @@ fn lane_clusters(resource: Resource, monitor: &Monitor) -> &[CoreCluster] {
 ///
 /// The view is separate from the crosshair. GPUI therefore reuses the drawn
 /// chart while the pointer moves.
+///
+/// The charts of GPUI Kit have no time axis, no areas on both sides of a baseline,
+/// and no line that several charts share.
 pub struct Plot {
     resource: Resource,
     monitor: Entity<Monitor>,

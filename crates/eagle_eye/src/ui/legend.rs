@@ -40,6 +40,10 @@ impl Entry {
     }
 }
 
+/// The parts of a chart with their colors and values.
+///
+/// GPUI Kit creates several elements for each part of a legend. One element for all
+/// parts takes less time in every sample.
 pub struct Legend(Vec<Entry>);
 
 impl Legend {

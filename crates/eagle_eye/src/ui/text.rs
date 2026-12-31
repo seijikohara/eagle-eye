@@ -15,6 +15,8 @@ use crate::theme::tabular_digits;
 const ELLIPSIS: &str = "…";
 
 /// The font and the size of a text.
+///
+/// GPUI Kit has only text elements, which GPUI lays out in every frame.
 #[derive(Clone)]
 pub struct TextFormat {
     font: Font,

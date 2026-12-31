@@ -67,6 +67,7 @@ pub fn window_root(theme: &Theme) -> Div {
         .line_height(relative(1.35))
 }
 
+/// Shows the dialog of macOS. It is modal for the window and follows the system.
 fn show_version(window: &mut Window, cx: &mut App) {
     let title = format!("Eagle Eye {VERSION}");
     let answers = [PromptButton::ok("OK")];
@@ -76,7 +77,9 @@ fn show_version(window: &mut Window, cx: &mut App) {
 
 /// Creates the base of a control that reacts to clicks, Return, and Space.
 ///
-/// Every control has a name for screen readers and a visible focus ring.
+/// Every control has a name for screen readers and a visible focus ring. A button
+/// of GPUI Kit centers its content. A column header is above its values instead, and
+/// an alert has several lines.
 pub fn control(
     id: impl Into<ElementId>,
     role: Role,
@@ -139,7 +142,9 @@ pub fn tooltip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) 
     }
 }
 
-/// A reading in large numerals with a smaller unit.
+/// A reading in large numerals with a smaller unit on the same baseline.
+///
+/// GPUI Kit has no text with two sizes on one baseline.
 #[derive(IntoElement)]
 pub struct Reading {
     pub text: String,

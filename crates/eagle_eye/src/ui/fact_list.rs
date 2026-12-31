@@ -92,6 +92,9 @@ impl LeaderForm {
 ///
 /// The height does not depend on the number of processes. The number changes
 /// often, and a chart above the list must not change its height with it.
+///
+/// The description list of GPUI Kit has no bars. It also creates several elements for
+/// each fact, and every sample changes most of the facts.
 pub struct FactList {
     facts: Vec<Fact>,
     leaders: Vec<Leader>,

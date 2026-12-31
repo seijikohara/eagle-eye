@@ -18,6 +18,8 @@ pub enum ProcessIcon {
 }
 
 /// Loads each icon once, when a row shows it for the first time.
+///
+/// GPUI Kit has no access to the icons of the installed apps.
 #[derive(Default)]
 pub struct AppIcons {
     /// The icons by the path of the app.
