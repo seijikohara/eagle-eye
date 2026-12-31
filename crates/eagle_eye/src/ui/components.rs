@@ -1,16 +1,18 @@
 //! Stateless building blocks that several views use.
 
-use gpui::{
+use gpui_kit::{
     AnyView, App, ClickEvent, Div, ElementId, Hsla, MouseButton, Pixels, PromptButton, PromptLevel,
-    Role, SharedString, Stateful, Toggled, Window, canvas, div, prelude::*, px, relative, svg,
+    Role, SharedString, Stateful, Toggled, Window, canvas,
+    component::{ActiveTheme as _, Theme, ThemeStyled as _},
+    div,
+    prelude::*,
+    px, relative, svg,
 };
 
 use crate::{
-    actions::{
-        About, CloseWindow, FocusNextControl, FocusPreviousControl, Minimize, WINDOW_CONTEXT, Zoom,
-    },
+    actions::{About, CloseWindow, Minimize, WINDOW_CONTEXT, Zoom},
     assets::Icon,
-    theme::{ActiveTheme as _, NUMERAL_FONT, Theme, tabular_digits},
+    theme::{BODY, CAPTION, NUMERAL_FONT, tabular_digits},
     ui::text::TextFormat,
 };
 
@@ -53,12 +55,10 @@ pub fn window_root(theme: &Theme) -> Div {
         .on_action(|_: &CloseWindow, window, _| window.remove_window())
         .on_action(|_: &Minimize, window, _| window.minimize_window())
         .on_action(|_: &Zoom, window, _| window.zoom_window())
-        .on_action(|_: &FocusNextControl, window, cx| window.focus_next(cx))
-        .on_action(|_: &FocusPreviousControl, window, cx| window.focus_prev(cx))
         .size_full()
-        .bg(theme.panel)
-        .text_color(theme.text)
-        .text_size(px(12.5))
+        .bg(theme.background)
+        .text_color(theme.foreground)
+        .text_size(BODY)
         .line_height(relative(1.35))
 }
 
@@ -87,7 +87,7 @@ pub fn control(
     label: impl Into<SharedString>,
     theme: &Theme,
 ) -> Stateful<Div> {
-    let focus_ring = theme.focus_ring;
+    let focus_ring = theme.ring;
     div()
         .id(id)
         .role(role)
@@ -95,7 +95,7 @@ pub fn control(
         .key_context(BUTTON_CONTEXT)
         .tab_index(0)
         .border_1()
-        .border_color(gpui::transparent_black())
+        .border_color(gpui_kit::transparent_black())
         .focus_visible(move |style| style.border_color(focus_ring))
         // In the title bar, the event would also move the window.
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -171,13 +171,13 @@ impl RenderOnce for Button {
         let theme = cx.theme();
         let is_on = self.toggled == Some(true);
         let text_color = if self.is_destructive {
-            theme.critical
+            theme.danger
         } else if is_on || self.shows_label {
-            theme.text
+            theme.foreground
         } else {
-            theme.text_muted
+            theme.muted_foreground
         };
-        let (background, hover) = (theme.control, theme.hover);
+        let (background, hover) = (theme.secondary, theme.list_hover);
         let hint = (!self.shows_label).then(|| self.label.clone());
         control(self.id, Role::Button, self.label.clone(), theme)
             .when_some(self.toggled, |this, toggled| {
@@ -215,7 +215,7 @@ pub fn radio_group<T: Copy + PartialEq + 'static>(
     theme: &Theme,
     on_select: impl Fn(T, &mut App) + Clone + 'static,
 ) -> Stateful<Div> {
-    let (selection, hover) = (theme.control, theme.hover);
+    let (selection, hover) = (theme.secondary, theme.list_hover);
     div()
         .id(label)
         .role(Role::RadioGroup)
@@ -234,9 +234,9 @@ pub fn radio_group<T: Copy + PartialEq + 'static>(
                 .px_2()
                 .rounded(px(6.))
                 .text_color(if is_selected {
-                    theme.text
+                    theme.foreground
                 } else {
-                    theme.text_muted
+                    theme.muted_foreground
                 })
                 .map(|this| {
                     if is_selected {
@@ -265,7 +265,7 @@ pub fn fact_row(
             div()
                 .flex_none()
                 .w(label_width)
-                .text_color(theme.text_muted)
+                .text_color(theme.muted_foreground)
                 .child(label.into()),
         )
         .child(
@@ -289,29 +289,13 @@ struct Tooltip(SharedString);
 
 impl Render for Tooltip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        floating(cx.theme())
+        div()
+            .popover_style(cx)
             .px_2()
             .py_1()
-            .text_size(px(11.))
+            .text_size(CAPTION)
             .child(self.0.clone())
     }
-}
-
-/// Creates a surface that appears above other content.
-pub fn floating(theme: &Theme) -> Div {
-    div()
-        .bg(theme.floating)
-        .border_1()
-        .border_color(theme.border)
-        .rounded(px(7.))
-        .shadow(vec![gpui::BoxShadow {
-            color: theme.shadow,
-            offset: gpui::point(px(0.), px(4.)),
-            blur_radius: px(14.),
-            spread_radius: px(0.),
-            inset: false,
-        }])
-        .text_color(theme.text)
 }
 
 /// A reading in large numerals with a smaller unit.
@@ -334,7 +318,7 @@ impl RenderOnce for Reading {
             .shape(number.to_owned(), window);
         let unit_left = number.width() + self.size * gap;
         let width = unit_left + unit.width();
-        let unit_color = cx.theme().text_muted;
+        let unit_color = cx.theme().muted_foreground;
         canvas(
             |_, _, _| (),
             move |bounds, (), window, _| {

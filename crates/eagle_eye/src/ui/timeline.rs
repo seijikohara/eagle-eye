@@ -3,11 +3,14 @@
 use std::{mem, sync::Arc};
 
 use eagle_eye_metrics::Snapshot;
-use gpui::{
+use gpui_kit::{
     App, Bounds, Context, CursorStyle, DispatchPhase, Entity, Hitbox, HitboxBehavior, IntoElement,
     MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
-    Render, Role, StyleRefinement, Subscription, Window, anchored, canvas, deferred, div, fill,
-    point, prelude::*, px, size,
+    Render, Role, StyleRefinement, Subscription, Window, anchored, canvas,
+    component::{ActiveTheme as _, ThemeStyled as _},
+    deferred, div, fill, point,
+    prelude::*,
+    px, size,
 };
 
 use crate::{
@@ -16,9 +19,8 @@ use crate::{
     history::{Millis, system_time},
     monitor::Monitor,
     resource::Resource,
-    theme::{ActiveTheme as _, tabular_digits},
+    theme::{CAPTION, DrawingColors as _, tabular_digits},
     ui::{
-        components::floating,
         crosshair::{Crosshair, Mark},
         plot::{LABEL_LINE_HEIGHT, LaneCount, Plot, PlotAreas, label_format},
         scroller::Scroller,
@@ -113,8 +115,8 @@ impl Timeline {
             .filter(|(mark, ..)| mark.source != resource)
             .map(|(_, time, snapshot)| (time, resource.headline(&snapshot)));
         let theme = cx.theme();
-        let (pin_color, mark_color) = (theme.text, theme.text_faint);
-        let (tag_color, tag_background) = (theme.text, theme.raised);
+        let (pin_color, mark_color) = (theme.foreground, theme.faint());
+        let (tag_color, tag_background) = (theme.foreground, theme.secondary);
         let timeline = cx.entity();
         canvas(
             move |bounds, window, _| {
@@ -180,7 +182,7 @@ impl Timeline {
             .marked_sample(cx)
             .filter(|(mark, ..)| mark.source == resource)?;
         let theme = cx.theme();
-        let row = |swatch: Option<gpui::Hsla>, label: String, value: String| {
+        let row = |swatch: Option<gpui_kit::Hsla>, label: String, value: String| {
             div()
                 .flex()
                 .items_center()
@@ -192,7 +194,7 @@ impl Timeline {
                     div()
                         .flex_1()
                         .truncate()
-                        .text_color(theme.text_muted)
+                        .text_color(theme.muted_foreground)
                         .child(label),
                 )
                 .child(div().flex_none().child(value))
@@ -204,18 +206,19 @@ impl Timeline {
                 resource.part_value(part, &snapshot).to_string(),
             )
         });
-        let readout = floating(theme)
+        let readout = div()
+            .popover_style(cx)
             .w(READOUT_WIDTH)
             .px_2p5()
             .py_2()
             .flex()
             .flex_col()
             .gap_1()
-            .text_size(px(11.5))
+            .text_size(CAPTION)
             .font_features(tabular_digits())
             .child(
                 div()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                     .child(format::clock(system_time(time))),
             )
             .children(parts)

@@ -13,9 +13,8 @@ publish = false
 [workspace.dependencies]
 eagle_eye_metrics = { path = "crates/eagle_eye_metrics" }
 
-# `gpui` and `gpui_platform` share types. Upgrade both crates together.
-gpui = "0.3.0"
-gpui_platform = { version = "0.3.0", features = ["font-kit"] }
+# The library contains GPUI, so the app always has a matching version of both.
+gpui-kit = "1.2.0"
 
 anyhow = "1"
 block2 = "0.6"
@@ -71,6 +70,7 @@ objc2-service-management = { version = "0.3", default-features = false, features
     "std",
 ] }
 raw-window-handle = "0.6"
+serde_json = "1"
 unicode-segmentation = "1"
 
 [workspace.lints.rust]

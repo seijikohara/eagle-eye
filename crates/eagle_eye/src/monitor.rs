@@ -3,7 +3,7 @@
 use std::{sync::Arc, time::Duration};
 
 use eagle_eye_metrics::{HostInfo, Sampler, Snapshot};
-use gpui::{AppContext as _, Context, Task};
+use gpui_kit::{AppContext as _, Context, Task};
 
 use crate::{
     alerts::{AlertLog, Severity},
@@ -316,7 +316,7 @@ mod tests {
     use super::*;
     use crate::{alerts::Condition, fixtures, process_list::Column, settings::ChartMotion};
     use eagle_eye_metrics::MemoryPressure;
-    use gpui::{Entity, TestAppContext};
+    use gpui_kit::{Entity, TestAppContext};
 
     fn monitor(cx: &mut TestAppContext, seconds: u64) -> Entity<Monitor> {
         cx.new(|_| Monitor::with_recording(fixtures::host(), (0..seconds).map(fixtures::snapshot)))
@@ -326,7 +326,7 @@ mod tests {
         monitor.history.latest_time().unwrap()
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn pinned_charts_do_not_move(cx: &mut TestAppContext) {
         let monitor = monitor(cx, 120);
         monitor.update(cx, |monitor, cx| {
@@ -341,7 +341,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn live_charts_move_between_two_samples(cx: &mut TestAppContext) {
         let monitor = monitor(cx, 120);
         monitor.update(cx, |monitor, cx| {
@@ -365,7 +365,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn pinned_charts_do_not_move_between_two_samples(cx: &mut TestAppContext) {
         let monitor = monitor(cx, 120);
         monitor.update(cx, |monitor, cx| {
@@ -382,7 +382,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn the_whole_window_shows_the_pinned_sample(cx: &mut TestAppContext) {
         let monitor = monitor(cx, 120);
         monitor.update(cx, |monitor, cx| {
@@ -392,7 +392,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn a_long_pause_keeps_the_pinned_sample(cx: &mut TestAppContext) {
         const LONGER_THAN_THE_HISTORY: u64 = 4_000;
         let monitor = monitor(cx, 10);
@@ -407,7 +407,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn the_process_charts_end_at_the_displayed_sample(cx: &mut TestAppContext) {
         let monitor = monitor(cx, 120);
         monitor.update(cx, |monitor, cx| {
@@ -429,7 +429,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn the_recording_starts_again_if_the_clock_moves_back(cx: &mut TestAppContext) {
         let monitor = monitor(cx, 600);
         monitor.update(cx, |monitor, cx| {
@@ -440,7 +440,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn a_changed_alert_setting_applies_to_the_next_sample(cx: &mut TestAppContext) {
         let monitor = monitor(cx, 0);
         monitor.update(cx, |monitor, cx| {
@@ -465,7 +465,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn stepping_past_the_left_edge_moves_the_charts(cx: &mut TestAppContext) {
         let monitor = monitor(cx, 600);
         monitor.update(cx, |monitor, cx| {
@@ -477,7 +477,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn a_shorter_range_keeps_the_pinned_moment_visible(cx: &mut TestAppContext) {
         let monitor = monitor(cx, 600);
         monitor.update(cx, |monitor, cx| {
@@ -488,7 +488,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn pause_toggles_between_the_latest_sample_and_live_data(cx: &mut TestAppContext) {
         let monitor = monitor(cx, 10);
         monitor.update(cx, |monitor, cx| {
@@ -499,7 +499,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn an_empty_history_cannot_be_paused(cx: &mut TestAppContext) {
         let monitor = monitor(cx, 0);
         monitor.update(cx, |monitor, cx| {

@@ -1,6 +1,6 @@
 //! Commands, key bindings, and menus.
 
-use gpui::{
+use gpui_kit::{
     Action, App, ClickEvent, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, Window, actions,
 };
 
@@ -84,10 +84,6 @@ actions!(
         ForceQuitProcess,
         /// Closes a list, then clears the filter, the selection, and the pause.
         Cancel,
-        /// Moves the keyboard focus to the next control.
-        FocusNextControl,
-        /// Moves the keyboard focus to the previous control.
-        FocusPreviousControl,
     ]
 );
 
@@ -143,8 +139,6 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-backspace", QuitProcess, outside_text),
         KeyBinding::new("alt-cmd-backspace", ForceQuitProcess, outside_text),
         KeyBinding::new("escape", Cancel, window),
-        KeyBinding::new("tab", FocusNextControl, window),
-        KeyBinding::new("shift-tab", FocusPreviousControl, window),
     ]);
     // The window with the facts uses some of these keys for scrolling, so its
     // key bindings come later.

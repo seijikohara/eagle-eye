@@ -1,10 +1,11 @@
 //! The layout and the commands of the main window.
 
 use eagle_eye_metrics::Termination;
-use gpui::{
-    App, ClickEvent, Context, CursorStyle, DragMoveEvent, Edges, EmptyView, Entity, FocusHandle,
-    Focusable, IntoElement, Pixels, PromptButton, PromptLevel, Render, StyleRefinement,
-    Subscription, Window, div, prelude::*, px,
+use gpui_kit::{
+    AnyWindowHandle, App, ClickEvent, Context, CursorStyle, DragMoveEvent, Edges, EmptyView,
+    Entity, FocusHandle, Focusable, Global, IntoElement, Pixels, PromptButton, PromptLevel, Render,
+    StyleRefinement, Subscription, WeakEntity, Window, component::ActiveTheme as _, div,
+    prelude::*, px,
 };
 
 use crate::{
@@ -13,7 +14,7 @@ use crate::{
     monitor::Monitor,
     resource::Resource,
     settings::Settings,
-    theme::{ActiveTheme as _, follow_appearance},
+    theme::follow_appearance,
     ui::{
         components::window_root,
         crosshair::Crosshair,
@@ -30,7 +31,7 @@ use crate::{
 /// The distance from a border at which the pointer can grab it.
 const DIVIDER_MARGIN: Pixels = px(4.);
 
-/// The root view of the main window.
+/// The content of the main window.
 #[derive(Debug)]
 pub struct Workspace {
     pub(super) monitor: Entity<Monitor>,
@@ -68,6 +69,10 @@ impl Workspace {
                 }
             }),
         ];
+        cx.set_global(MainWindow {
+            window: window.window_handle(),
+            workspace: cx.weak_entity(),
+        });
         let mut workspace = Self {
             title_bar: cx.new(|cx| TitleBar::new(monitor.clone(), cx)),
             panels: Resource::ALL.map(|resource| {
@@ -157,7 +162,7 @@ impl Workspace {
     ) -> impl IntoElement {
         let line = layout.divider(divider);
         let is_vertical = divider.is_vertical();
-        let highlight = cx.theme().focus_ring;
+        let highlight = cx.theme().ring;
         let (horizontal, vertical) = if is_vertical {
             (DIVIDER_MARGIN, px(0.))
         } else {
@@ -256,24 +261,48 @@ fn show_export_error(error: &str, window: &mut Window, cx: &mut App) {
     drop(window.prompt(PromptLevel::Critical, title, Some(&detail), &answers, cx));
 }
 
+/// The main window and its view.
+///
+/// The root view of a window belongs to GPUI Kit, so the type of the root view
+/// does not identify the window. The handle to the view is weak, because the
+/// measurement stops when the window closes.
+struct MainWindow {
+    window: AnyWindowHandle,
+    workspace: WeakEntity<Workspace>,
+}
+
+impl Global for MainWindow {}
+
+impl MainWindow {
+    fn find(cx: &App) -> Option<&Self> {
+        cx.try_global::<Self>()
+            .filter(|main| cx.windows().contains(&main.window))
+    }
+}
+
+/// Returns whether the main window is open.
+pub fn has_main_window(cx: &App) -> bool {
+    MainWindow::find(cx).is_some()
+}
+
 /// Moves the main window to the front and shows its settings.
 pub fn show_settings(cx: &mut App) {
-    let window = cx
-        .windows()
-        .into_iter()
-        .find_map(|window| window.downcast::<Workspace>());
-    let Some(window) = window else {
+    let Some(main) = MainWindow::find(cx) else {
         return;
     };
+    let (window, workspace) = (main.window, main.workspace.clone());
     // GPUI cannot update a window before the command that it handles ends.
     cx.defer(move |cx| {
         window
-            .update(cx, |workspace, window, cx| {
+            .update(cx, |_, window, cx| {
                 window.activate_window();
-                workspace
-                    .title_bar
-                    .update(cx, |title_bar, cx| title_bar.show(Popover::Settings, cx));
+                workspace.update(cx, |workspace, cx| {
+                    workspace
+                        .title_bar
+                        .update(cx, |title_bar, cx| title_bar.show(Popover::Settings, cx));
+                })
             })
+            .flatten()
             .ok();
     });
 }

@@ -6,7 +6,9 @@
 
 use std::{collections::HashMap, mem, sync::Arc};
 
-use gpui::{Font, Hsla, LineLayout, Pixels, SharedString, TextRun, TruncateFrom, Window, point};
+use gpui_kit::{
+    Font, Hsla, LineLayout, Pixels, SharedString, TextRun, TruncateFrom, Window, point,
+};
 
 use crate::theme::tabular_digits;
 

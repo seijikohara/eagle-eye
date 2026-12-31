@@ -4,7 +4,7 @@
 //! display shows the menu bar, AppKit does not recognize that display at the
 //! next start and moves the window to the main display.
 
-use gpui::{Pixels, Size, Window, px, size};
+use gpui_kit::{Pixels, Size, Window, px, size};
 use objc2::{MainThreadMarker, rc::Retained};
 use objc2_app_kit::{NSScreen, NSView, NSWindow};
 use objc2_foundation::{NSPoint, NSRect, NSSize};

@@ -3,9 +3,13 @@
 use std::rc::Rc;
 
 use eagle_eye_metrics::HostInfo;
-use gpui::{
+use gpui_kit::{
     App, Context, Div, Entity, FontWeight, Hsla, IntoElement, MouseButton, MouseDownEvent, Pixels,
-    Render, Role, SharedString, Stateful, Subscription, Window, deferred, div, prelude::*, px,
+    Render, Role, SharedString, Stateful, Subscription, Window,
+    component::{ActiveTheme as _, ThemeStyled as _},
+    deferred, div,
+    prelude::*,
+    px,
 };
 
 use crate::{
@@ -22,9 +26,9 @@ use crate::{
     process_list::Column,
     resource::TimeRange,
     settings::{Choice, Settings, switch_label},
-    theme::{ActiveTheme as _, tabular_digits},
+    theme::{CAPTION, DrawingColors as _, tabular_digits},
     ui::{
-        components::{Button, CONTROL_HEIGHT, PANEL_PADDING, control, floating, icon, radio_group},
+        components::{Button, CONTROL_HEIGHT, PANEL_PADDING, control, icon, radio_group},
         layout::TITLE_BAR_HEIGHT,
     },
 };
@@ -185,8 +189,8 @@ impl TitleBar {
             .child(
                 div()
                     .truncate()
-                    .text_size(px(11.5))
-                    .text_color(theme.text_muted)
+                    .text_size(CAPTION)
+                    .text_color(theme.muted_foreground)
                     .child(host_summary(host)),
             )
     }
@@ -220,7 +224,8 @@ impl TitleBar {
                     .ok();
             },
         );
-        let settings = floating(cx.theme())
+        let settings = div()
+            .popover_style(cx)
             .id("settings")
             .debug_selector(|| "settings".to_owned())
             .role(Role::Group)
@@ -277,8 +282,8 @@ impl TitleBar {
                     .pt_3()
                     .border_t_1()
                     .border_color(cx.theme().border)
-                    .text_size(px(11.))
-                    .text_color(cx.theme().text_muted)
+                    .text_size(CAPTION)
+                    .text_color(cx.theme().muted_foreground)
                     .child("More frames, shorter intervals, and curves use more energy."),
             )
             .child(self.render_login_item(cx))
@@ -286,7 +291,7 @@ impl TitleBar {
 
     fn render_alert_settings(&self, surface: Stateful<Div>, cx: &Context<Self>) -> Stateful<Div> {
         let settings = self.monitor.read(cx).settings().alerts;
-        let muted = cx.theme().text_muted;
+        let muted = cx.theme().muted_foreground;
         surface
             .child(
                 self.render_alert_switch(Condition::CpuLoad, cx)
@@ -387,7 +392,7 @@ impl TitleBar {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let options = self.setting_options(name, selected, change, cx);
-        labeled_options(name, options, explanation, cx.theme().text_muted)
+        labeled_options(name, options, explanation, cx.theme().muted_foreground)
     }
 
     fn setting_options<T: Choice>(
@@ -428,16 +433,16 @@ impl TitleBar {
         )
         .debug_selector(|| LOGIN_ITEM_NAME.to_owned());
         let (explanation, color) = match (&self.login_error, self.login_status) {
-            (Some(error), _) => (error.clone(), theme.critical),
+            (Some(error), _) => (error.clone(), theme.danger),
             (None, Status::Blocked) => (
                 "The System Settings block the start. Select On to open them, and allow \
                  Eagle Eye there."
                     .into(),
-                theme.text_muted,
+                theme.muted_foreground,
             ),
             (None, Status::Off | Status::On) => (
                 "macOS starts Eagle Eye when you log in.".into(),
-                theme.text_muted,
+                theme.muted_foreground,
             ),
         };
         labeled_options(LOGIN_ITEM_NAME, options, explanation, color)
@@ -453,7 +458,8 @@ impl TitleBar {
             .take(LISTED_ALERTS)
             .cloned()
             .collect();
-        floating(theme)
+        div()
+            .popover_style(cx)
             .id("alerts")
             .role(Role::List)
             .aria_label("Alerts")
@@ -463,7 +469,7 @@ impl TitleBar {
                 this.child(
                     div()
                         .p_2()
-                        .text_color(theme.text_muted)
+                        .text_color(theme.muted_foreground)
                         .child("No alerts since Eagle Eye started."),
                 )
             })
@@ -478,14 +484,14 @@ impl TitleBar {
     fn render_alert(&self, index: usize, alert: Alert, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let sort = SortBy(Column::for_resource(alert.condition.resource()));
-        let hover = theme.hover;
+        let hover = theme.list_hover;
         let (mark, period) = match alert.ended_at {
             None => (
                 icon(Icon::Warning, theme.severity(alert.severity)),
                 format!("Since {}", format::clock(system_time(alert.started_at))),
             ),
             Some(ended_at) => (
-                icon(Icon::Check, theme.text_faint),
+                icon(Icon::Check, theme.faint()),
                 format!(
                     "{} to {}",
                     format::clock(system_time(alert.started_at)),
@@ -511,8 +517,8 @@ impl TitleBar {
             .child(
                 div().flex_1().child(alert.message).child(
                     div()
-                        .text_size(px(11.))
-                        .text_color(theme.text_muted)
+                        .text_size(CAPTION)
+                        .text_color(theme.muted_foreground)
                         .font_features(tabular_digits())
                         .child(period),
                 ),
@@ -534,7 +540,7 @@ fn limit_row(name: &'static str, options: Stateful<Div>, text_color: Hsla) -> Di
         .flex()
         .items_center()
         .justify_between()
-        .child(div().text_size(px(11.)).text_color(text_color).child(name))
+        .child(div().text_size(CAPTION).text_color(text_color).child(name))
         .child(options)
 }
 
@@ -553,7 +559,7 @@ fn labeled_options(
         .child(options.ml(px(-8.)))
         .child(
             div()
-                .text_size(px(11.))
+                .text_size(CAPTION)
                 .text_color(text_color)
                 .child(text.into()),
         )
@@ -600,7 +606,7 @@ impl Render for TitleBar {
             .when_some(pinned, |this, time| {
                 this.child(
                     div()
-                        .text_color(theme.text_muted)
+                        .text_color(theme.muted_foreground)
                         .font_features(tabular_digits())
                         .child(format!("Paused at {}", format::clock(system_time(time)))),
                 )

@@ -1,16 +1,19 @@
 //! The System Information window.
 
-use gpui::{
+use gpui_kit::{
     Action, AnyWindowHandle, App, ClipboardItem, Context, Div, FocusHandle, FontWeight, Global,
     IntoElement, KeyBinding, Pixels, Render, Role, ScrollHandle, Size, Stateful, Subscription,
-    Task, TitlebarOptions, Window, WindowBounds, WindowOptions, canvas, div, fill,
-    linear_color_stop, linear_gradient, point, prelude::*, px, size,
+    Task, TitlebarOptions, Window, WindowBounds, WindowOptions, canvas,
+    component::{ActiveTheme as _, Theme},
+    div, fill, linear_color_stop, linear_gradient, point,
+    prelude::*,
+    px, size,
 };
 
 use crate::{
     actions,
     information::{Fact, Group, Information, Readings, Section},
-    theme::{ActiveTheme as _, NUMERAL_FONT, Theme, follow_appearance, tabular_digits},
+    theme::{CAPTION, NUMERAL_FONT, follow_appearance, tabular_digits},
     ui::{
         components::{Button, PANEL_PADDING, window_root},
         text_input::Copy,
@@ -82,6 +85,14 @@ struct Opening(Option<Task<()>>);
 
 impl Global for Opening {}
 
+/// The window that opened last.
+///
+/// The root view of a window belongs to GPUI Kit, so the type of the root view
+/// does not identify the window.
+struct LastWindow(AnyWindowHandle);
+
+impl Global for LastWindow {}
+
 /// Shows the window. If the window is already open, it moves to the front.
 pub fn show(read: Read, cx: &mut App) {
     if let Some(window) = find(cx) {
@@ -98,7 +109,7 @@ pub fn show(read: Read, cx: &mut App) {
     if opening.as_ref().is_some_and(|task| !task.is_ready()) {
         return;
     }
-    let window = cx.open_window(window_options(cx), move |window, cx| {
+    let window = gpui_kit::open_window(window_options(cx), cx, move |window, cx| {
         cx.new(|cx| InformationWindow::new(read, window, cx))
     });
     let opening = cx.spawn(async move |_| {
@@ -110,9 +121,8 @@ pub fn show(read: Read, cx: &mut App) {
 }
 
 fn find(cx: &App) -> Option<AnyWindowHandle> {
-    cx.windows()
-        .into_iter()
-        .find(|window| window.downcast::<InformationWindow>().is_some())
+    let window = cx.try_global::<LastWindow>()?.0;
+    cx.windows().contains(&window).then_some(window)
 }
 
 /// The window opens on the display of the active window.
@@ -134,7 +144,7 @@ fn window_options(cx: &App) -> WindowOptions {
     }
 }
 
-/// The root view of the window.
+/// The content of the window.
 ///
 /// It never uses the monitor, so it causes no work between two readings, and
 /// the measurement stops when the main window closes.
@@ -151,6 +161,7 @@ pub struct InformationWindow {
 
 impl InformationWindow {
     pub fn new(read: Read, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.set_global(LastWindow(window.window_handle()));
         let focus_handle = cx.focus_handle();
         // The commands of the window need the keyboard focus.
         focus_handle.focus(window, cx);
@@ -275,7 +286,7 @@ fn render_header(information: &Information, theme: &Theme) -> Div {
                         .id("summary")
                         .role(Role::Label)
                         .aria_label(information.summary.clone())
-                        .text_color(theme.text_muted)
+                        .text_color(theme.muted_foreground)
                         .child(information.summary.clone()),
                 ),
         )
@@ -284,7 +295,7 @@ fn render_header(information: &Information, theme: &Theme) -> Div {
 
 /// Fades out the lower edge of the window while the facts continue below it.
 fn render_fade(scroll_handle: ScrollHandle, theme: &Theme) -> impl IntoElement {
-    let background = theme.panel;
+    let background = theme.background;
     canvas(
         |_, _, _| (),
         // The facts have their size only after the layout, so the check cannot
@@ -389,7 +400,7 @@ fn render_fact(index: usize, fact: &Fact, theme: &Theme) -> Stateful<Div> {
             div()
                 .flex_none()
                 .w(LABEL_WIDTH)
-                .text_color(theme.text_muted)
+                .text_color(theme.muted_foreground)
                 .child(fact.label.clone()),
         )
         .child(
@@ -407,8 +418,8 @@ fn render_fact(index: usize, fact: &Fact, theme: &Theme) -> Stateful<Div> {
                     div()
                         .max_w_full()
                         .pb(DETAIL_BASELINE)
-                        .text_size(px(11.))
-                        .text_color(theme.text_muted)
+                        .text_size(CAPTION)
+                        .text_color(theme.muted_foreground)
                         .child(detail)
                 })),
         )
@@ -418,7 +429,10 @@ fn render_fact(index: usize, fact: &Fact, theme: &Theme) -> Stateful<Div> {
 mod tests {
     use std::cell::Cell;
 
-    use gpui::{EmptyView, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext, WindowHandle};
+    use gpui_kit::{
+        EmptyView, Entity, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext, WindowHandle,
+        base::Root,
+    };
 
     use super::*;
     use crate::{
@@ -447,21 +461,20 @@ mod tests {
 
     fn init(cx: &mut TestAppContext) {
         cx.update(|cx| {
-            cx.set_global(Theme::dark());
+            crate::init(cx);
             cx.set_global(ReadingCount::default());
-            actions::init(cx);
             cx.on_action(|_: &SystemInformation, cx| show(read, cx));
         });
     }
 
-    fn open(cx: &mut TestAppContext) -> WindowHandle<InformationWindow> {
+    fn open(cx: &mut TestAppContext) -> WindowHandle<Root> {
         init(cx);
         cx.update(|cx| cx.dispatch_action(&SystemInformation));
         cx.run_until_parked();
         windows(cx)[0]
     }
 
-    fn windows(cx: &TestAppContext) -> Vec<WindowHandle<InformationWindow>> {
+    fn windows(cx: &TestAppContext) -> Vec<WindowHandle<Root>> {
         let windows = cx.windows();
         windows
             .iter()
@@ -469,9 +482,14 @@ mod tests {
             .collect()
     }
 
+    fn content(window: WindowHandle<Root>, cx: &TestAppContext) -> Entity<InformationWindow> {
+        let content = window.read_with(cx, |root, _| root.view().clone());
+        content.unwrap().downcast().unwrap()
+    }
+
     fn is_available(
         action: &dyn Action,
-        window: WindowHandle<InformationWindow>,
+        window: WindowHandle<Root>,
         cx: &mut TestAppContext,
     ) -> bool {
         window
@@ -490,7 +508,7 @@ mod tests {
         cx.read_from_clipboard()?.text()
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn the_command_opens_a_single_window(cx: &mut TestAppContext) {
         init(cx);
         // The second request arrives before the window exists.
@@ -510,7 +528,7 @@ mod tests {
         assert_eq!(windows(cx).len(), 1);
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn the_command_moves_the_window_to_the_front(cx: &mut TestAppContext) {
         let information = open(cx);
         let other = cx.add_window(|_, _| EmptyView);
@@ -520,7 +538,7 @@ mod tests {
         assert_eq!(cx.update(|cx| cx.active_window()), Some(information.into()));
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn a_window_that_becomes_active_reads_the_facts_again(cx: &mut TestAppContext) {
         let window = open(cx);
         let count = reading_count(cx);
@@ -531,7 +549,7 @@ mod tests {
         assert_eq!(reading_count(cx), count + 1);
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn the_window_copies_every_fact(cx: &mut TestAppContext) {
         let window = open(cx);
         let expected = Information::new(&fixtures::readings()).to_string();
@@ -549,7 +567,7 @@ mod tests {
         assert_eq!(clipboard(&cx), Some(expected));
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn the_menus_offer_only_commands_that_have_an_effect(cx: &mut TestAppContext) {
         let window = open(cx);
         let effective: [&dyn Action; 6] = [
@@ -570,30 +588,31 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn there_is_nothing_to_copy_before_the_first_reading(cx: &mut TestAppContext) {
         init(cx);
         let window = cx.add_window(|window, cx| {
-            InformationWindow::new(|cx| cx.background_spawn(std::future::pending()), window, cx)
+            let content = cx.new(|cx| {
+                InformationWindow::new(|cx| cx.background_spawn(std::future::pending()), window, cx)
+            });
+            Root::new(content, window, cx)
         });
         cx.run_until_parked();
         assert!(!is_available(&Copy, window, cx));
         assert!(is_available(&CloseWindow, window, cx));
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn the_keys_of_a_document_scroll(cx: &mut TestAppContext) {
         let window = open(cx);
         cx.simulate_window_resize(window.into(), MIN_SIZE);
         cx.run_until_parked();
         let mut offset_after = |keys: &str| {
             cx.simulate_keystrokes(window.into(), keys);
-            window
-                .read_with(cx, |this, _| {
-                    let handle = &this.scroll_handle;
-                    (-handle.offset().y, handle.max_offset().y)
-                })
-                .unwrap()
+            content(window, cx).read_with(cx, |this, _| {
+                let handle = &this.scroll_handle;
+                (-handle.offset().y, handle.max_offset().y)
+            })
         };
         let (top, limit) = offset_after("up");
         assert_eq!(top, px(0.));
@@ -611,22 +630,20 @@ mod tests {
         assert_eq!(offset_after("cmd-up").0, px(0.));
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn a_wide_window_needs_less_scrolling(cx: &mut TestAppContext) {
         let window = open(cx);
         let hidden_height = |width| {
             cx.simulate_window_resize(window.into(), size(width, PREFERRED_SIZE.height));
             cx.run_until_parked();
-            window
-                .read_with(cx, |this, _| this.scroll_handle.max_offset().y)
-                .unwrap()
+            content(window, cx).read_with(cx, |this, _| this.scroll_handle.max_offset().y)
         };
         let two_columns = hidden_height(MIN_WIDTH_FOR_COLUMNS);
         let one_column = hidden_height(MIN_WIDTH_FOR_COLUMNS - px(1.));
         assert!(one_column > two_columns + PREFERRED_SIZE.height / 2.);
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn a_single_column_has_no_gap_in_a_high_window(cx: &mut TestAppContext) {
         let window = open(cx);
         let mut cx = VisualTestContext::from_window(window.into(), cx);
@@ -637,16 +654,14 @@ mod tests {
         assert!(below.top() - above.bottom() <= px(1.));
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn the_lower_edge_fades_only_above_hidden_facts(cx: &mut TestAppContext) {
         let window = open(cx);
         let mut fades = |height, keys| {
             cx.simulate_window_resize(window.into(), size(MIN_SIZE.width, height));
             cx.simulate_keystrokes(window.into(), keys);
             cx.run_until_parked();
-            window
-                .read_with(cx, |this, _| has_facts_below(&this.scroll_handle))
-                .unwrap()
+            content(window, cx).read_with(cx, |this, _| has_facts_below(&this.scroll_handle))
         };
         assert!(fades(MIN_SIZE.height, "home"));
         assert!(!fades(MIN_SIZE.height, "end"));

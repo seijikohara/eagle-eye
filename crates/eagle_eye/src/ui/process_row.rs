@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use gpui::{
+use gpui_kit::{
     App, Bounds, Hsla, Pixels, Point, RenderImage, SharedString, TransformationMatrix, Window,
     fill, point, px, size,
 };

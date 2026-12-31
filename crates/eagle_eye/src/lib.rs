@@ -27,9 +27,9 @@ pub mod trends;
 pub mod ui;
 pub mod window_frame;
 
-use gpui::{
+use gpui_kit::{
     App, AppContext as _, Entity, QuitMode, TaskExt as _, TitlebarOptions, Window, WindowBounds,
-    WindowOptions, point, px,
+    WindowOptions, component::TitleBar, point, px,
 };
 
 use crate::{
@@ -37,7 +37,6 @@ use crate::{
     assets::Assets,
     monitor::Monitor,
     settings::Settings,
-    theme::Theme,
     ui::Workspace,
     window_frame::{MIN_SIZE, PREFERRED_SIZE, WindowFrame, default_size},
 };
@@ -48,34 +47,43 @@ pub fn run() {
     if single_instance::show_earlier_instance() {
         return;
     }
-    gpui_platform::application()
+    gpui_kit::application()
         .with_assets(Assets)
         .with_quit_mode(QuitMode::Explicit)
         .run(|cx: &mut App| {
-            cx.set_global(Theme::for_appearance(cx.window_appearance()));
-            actions::init(cx);
+            init(cx);
             handle_commands_of_every_window(cx);
             on_main_window_closed(cx, App::quit);
-            let window = cx.open_window(window_options(cx), |window, cx| {
+            let window = gpui_kit::open_window(window_options(cx), cx, |window, cx| {
                 let monitor = cx.new(Monitor::new);
                 keep_settings(&monitor, cx);
                 cx.new(|cx| Workspace::new(monitor, window, cx))
             });
             cx.spawn(async move |cx| {
-                let window = window.await?;
+                let (window, workspace) = window.await?;
                 let frame = window.update(cx, |_, window, _| WindowFrame::new(window))?;
                 if let Some(frame) = frame {
                     frame.restore();
                     frame.show();
                 }
                 window.update(cx, |_, window, cx| {
-                    cx.observe_window_bounds(window, |_, window, _| save_frame(window))
-                        .detach();
+                    workspace.update(cx, |_, cx| {
+                        cx.observe_window_bounds(window, |_, window, _| save_frame(window))
+                            .detach();
+                    });
                 })
             })
             .detach_and_log_err(cx);
             cx.activate(true);
         });
+}
+
+/// Prepares the components, the colors, and the commands. Every window needs
+/// them.
+pub fn init(cx: &mut App) {
+    gpui_kit::init(cx);
+    theme::init(cx);
+    actions::init(cx);
 }
 
 /// Handles the commands of the app menu that open a window or a part of one.
@@ -89,17 +97,11 @@ fn handle_commands_of_every_window(cx: &mut App) {
 /// again, so the app must not continue with only another window.
 fn on_main_window_closed(cx: &App, quit: impl Fn(&App) + 'static) {
     cx.on_window_closed(move |cx, _| {
-        if !has_main_window(cx) {
+        if !ui::has_main_window(cx) {
             quit(cx);
         }
     })
     .detach();
-}
-
-fn has_main_window(cx: &App) -> bool {
-    cx.windows()
-        .iter()
-        .any(|window| window.downcast::<Workspace>().is_some())
 }
 
 /// Restores the settings of the previous start, and saves all later changes.
@@ -136,11 +138,10 @@ fn window_options(cx: &App) -> WindowOptions {
         window_min_size: Some(MIN_SIZE),
         titlebar: Some(TitlebarOptions {
             title: Some("Eagle Eye".into()),
-            appears_transparent: true,
             traffic_light_position: Some(point(px(16.), px(15.))),
+            ..TitleBar::title_bar_options()
         }),
-        app_owns_titlebar_drag: true,
-        ..WindowOptions::default()
+        ..TitleBar::window_options()
     }
 }
 
@@ -148,16 +149,15 @@ fn window_options(cx: &App) -> WindowOptions {
 mod tests {
     use std::{cell::Cell, rc::Rc};
 
-    use gpui::{Task, TestAppContext, px, size};
+    use gpui_kit::{Task, TestAppContext, base::Root, px, size};
 
     use super::*;
     use crate::ui::information::InformationWindow;
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn the_app_quits_with_its_main_window(cx: &mut TestAppContext) {
         cx.update(|cx| {
-            cx.set_global(Theme::dark());
-            actions::init(cx);
+            init(cx);
         });
         let quits = Rc::new(Cell::new(0));
         cx.update(|cx| {
@@ -168,11 +168,15 @@ mod tests {
         let monitor = cx.new(|_| Monitor::with_recording(fixtures::host(), []));
         let weak_monitor = monitor.downgrade();
         let main = cx.open_window(window_size, |window, cx| {
-            Workspace::new(monitor, window, cx)
+            let workspace = cx.new(|cx| Workspace::new(monitor, window, cx));
+            Root::new(workspace, window, cx)
         });
         let [closed_first, other] = [(); 2].map(|()| {
             cx.open_window(window_size, |window, cx| {
-                InformationWindow::new(|_| Task::ready(fixtures::readings()), window, cx)
+                let content = cx.new(|cx| {
+                    InformationWindow::new(|_| Task::ready(fixtures::readings()), window, cx)
+                });
+                Root::new(content, window, cx)
             })
         });
         cx.run_until_parked();

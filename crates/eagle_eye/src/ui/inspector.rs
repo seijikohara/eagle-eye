@@ -1,9 +1,13 @@
 //! The details of the selected process.
 
 use eagle_eye_metrics::{ProcessDetails, ProcessId, ProcessSample, ProcessState, process_details};
-use gpui::{
+use gpui_kit::{
     Bounds, Context, Div, Entity, EventEmitter, FontWeight, Hsla, IntoElement, Pixels, Render,
-    Role, SharedString, Subscription, Task, Window, canvas, div, fill, img, point, prelude::*, px,
+    Role, SharedString, Subscription, Task, Window, canvas,
+    component::{ActiveTheme as _, Theme},
+    div, fill, img, point,
+    prelude::*,
+    px,
 };
 
 use crate::{
@@ -12,7 +16,7 @@ use crate::{
     format,
     process_list::Column,
     resource::Resource,
-    theme::{ActiveTheme as _, Theme, tabular_digits},
+    theme::{CAPTION, DrawingColors as _, TITLE, tabular_digits},
     trends::RecentUse,
     ui::{
         app_icons::{AppIcons, ProcessIcon},
@@ -197,11 +201,11 @@ struct Chart {
 impl Chart {
     fn render(self, theme: &Theme) -> Div {
         let Self { shares, .. } = self;
-        let (color, grid) = (theme.resource(self.resource), theme.grid);
+        let (color, grid) = (theme.resource(self.resource), theme.chart_grid);
         let value_color = if self.is_zero {
-            theme.text_faint
+            theme.faint()
         } else {
-            theme.text
+            theme.foreground
         };
         div()
             .flex()
@@ -212,7 +216,7 @@ impl Chart {
                     .flex()
                     .justify_between()
                     .h(CHART_LABEL_HEIGHT)
-                    .child(div().text_color(theme.text_muted).child(self.label))
+                    .child(div().text_color(theme.muted_foreground).child(self.label))
                     .child(
                         div()
                             .text_color(value_color)
@@ -366,7 +370,7 @@ fn render_icon(process_icon: &ProcessIcon, theme: &Theme) -> Div {
     match process_icon {
         ProcessIcon::App(app) => place.child(img(app.large.clone()).size(ICON_SIZE)),
         ProcessIcon::Loading => place.size(ICON_SIZE),
-        ProcessIcon::Generic => place.child(icon(Icon::Command, theme.text_faint)),
+        ProcessIcon::Generic => place.child(icon(Icon::Command, theme.faint())),
     }
 }
 
@@ -389,7 +393,7 @@ fn render_title(
                 .debug_selector(|| "process-details-title".to_owned())
                 .flex_1()
                 .min_w_0()
-                .text_size(px(14.))
+                .text_size(TITLE)
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(name),
         )
@@ -411,7 +415,7 @@ fn render_missing_process(close: Button, theme: &Theme) -> Div {
                 .flex_1()
                 .min_w_0()
                 .pt_1()
-                .text_color(theme.text_muted)
+                .text_color(theme.muted_foreground)
                 .child(message),
         )
         .child(close)
@@ -432,8 +436,8 @@ fn render_buttons() -> Div {
 fn render_command(command: SharedString, theme: &Theme) -> impl IntoElement {
     div()
         .id("command")
-        .text_size(px(11.))
-        .text_color(theme.text_muted)
+        .text_size(CAPTION)
+        .text_color(theme.muted_foreground)
         .line_clamp(6)
         .text_ellipsis()
         .child(command.clone())
@@ -484,7 +488,7 @@ impl Render for Inspector {
                 this.child(render_facts(use_facts, theme))
             })
             .when(process.usage.is_none(), |this| {
-                this.child(div().text_size(px(11.)).text_color(theme.text_faint).child(
+                this.child(div().text_size(CAPTION).text_color(theme.faint()).child(
                     "macOS shows the other readings of this process only to administrators.",
                 ))
             })
@@ -499,7 +503,7 @@ impl Render for Inspector {
 mod tests {
     use std::sync::Arc;
 
-    use gpui::{TestAppContext, size};
+    use gpui_kit::{TestAppContext, size};
 
     use super::*;
     use crate::{
@@ -507,7 +511,7 @@ mod tests {
         trends::{SAMPLES, Trends},
     };
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn another_process_replaces_all_facts(cx: &mut TestAppContext) {
         let icons = cx.new(|_| AppIcons::default());
         let inspector = cx.new(|cx| Inspector::new(icons, cx));
@@ -542,7 +546,7 @@ mod tests {
         assert_eq!(show(2, Vec::new()), ("0".to_owned(), 0, false));
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn only_a_process_that_uses_the_neural_engine_has_its_memory(cx: &mut TestAppContext) {
         let icons = cx.new(|_| AppIcons::default());
         let inspector = cx.new(|cx| Inspector::new(icons, cx));

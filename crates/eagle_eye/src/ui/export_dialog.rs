@@ -10,7 +10,7 @@ use std::{
 };
 
 use eagle_eye_metrics::Snapshot;
-use gpui::{App, AppContext as _, Task};
+use gpui_kit::{App, AppContext as _, Task};
 use jiff::tz::TimeZone;
 
 use crate::export::Subject;

@@ -21,7 +21,7 @@ mod timeline;
 mod title_bar;
 mod workspace;
 
-pub use workspace::{Workspace, show_settings};
+pub use workspace::{Workspace, has_main_window, show_settings};
 
 #[cfg(test)]
 mod tests;

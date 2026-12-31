@@ -1,8 +1,9 @@
 //! The chart and the readings of one resource.
 
-use gpui::{
+use gpui_kit::{
     App, Bounds, Context, Div, Entity, FontWeight, IntoElement, Pixels, Render, Role, SharedString,
-    Size, StyleRefinement, Subscription, Window, canvas, div, prelude::*, px,
+    Size, StyleRefinement, Subscription, Window, canvas, component::ActiveTheme as _, div,
+    prelude::*, px,
 };
 
 use crate::{
@@ -14,7 +15,7 @@ use crate::{
     monitor::Monitor,
     process_list::Column,
     resource::Resource,
-    theme::ActiveTheme as _,
+    theme::DrawingColors as _,
     ui::{
         components::{PANEL_PADDING, Reading, control, icon, tooltip},
         crosshair::Crosshair,
@@ -217,7 +218,7 @@ impl Readings {
         let mark = severity.map(|severity| icon(Icon::Warning, theme.severity(severity)));
         let column = Column::for_resource(self.resource);
         let hint: SharedString = format!("Sort the processes by {}", column.label()).into();
-        let hover = theme.hover;
+        let hover = theme.list_hover;
         div()
             .flex()
             .flex_none()
@@ -296,7 +297,7 @@ impl Readings {
             } else {
                 px(24.)
             },
-            color: severity.map_or(theme.text, |severity| theme.severity(severity)),
+            color: severity.map_or(theme.foreground, |severity| theme.severity(severity)),
         };
         div()
             .flex()
@@ -400,7 +401,7 @@ impl Render for Readings {
 
 #[cfg(test)]
 mod tests {
-    use gpui::size;
+    use gpui_kit::size;
 
     use super::*;
     use crate::ui::layout::Arrangement;

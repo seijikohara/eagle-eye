@@ -3,10 +3,12 @@
 use std::{cell::RefCell, ops::Range, rc::Rc};
 
 use eagle_eye_metrics::{ProcessId, ProcessSample, Termination};
-use gpui::{
+use gpui_kit::{
     AnyElement, App, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, FontWeight, Hsla,
     IntoElement, Pixels, Render, Role, ScrollStrategy, Stateful, Subscription,
-    UniformListScrollHandle, Window, canvas, div,
+    UniformListScrollHandle, Window, canvas,
+    component::{ActiveTheme as _, Theme},
+    div,
     prelude::{FluentBuilder, *},
     px, uniform_list,
 };
@@ -16,7 +18,7 @@ use crate::{
     assets::Icon,
     monitor::Monitor,
     process_list::{Column, Direction, Options, Row, Sort, arrange},
-    theme::{ActiveTheme as _, Theme, tabular_digits},
+    theme::{CAPTION, DrawingColors as _, tabular_digits},
     trends::Trend,
     ui::{
         app_icons::{AppIcons, ProcessIcon},
@@ -288,7 +290,7 @@ impl ProcessTable {
                 this.child(
                     div()
                         .flex_none()
-                        .text_color(theme.text_muted)
+                        .text_color(theme.muted_foreground)
                         .font_features(tabular_digits())
                         .child(count),
                 )
@@ -321,7 +323,7 @@ impl ProcessTable {
     fn render_no_match(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         div()
             .p(PANEL_PADDING)
-            .text_color(cx.theme().text_muted)
+            .text_color(cx.theme().muted_foreground)
             .child(format!(
                 "No process matches “{}”. Press Escape to clear the filter.",
                 self.options.filter
@@ -338,7 +340,7 @@ impl ProcessTable {
             .flex_none()
             .h(ROW_HEIGHT)
             .px(PANEL_PADDING)
-            .text_size(px(11.))
+            .text_size(CAPTION)
             .border_b_1()
             .border_color(theme.border)
             .children(self.columns.iter().map(|&placement| {
@@ -368,16 +370,16 @@ impl ProcessTable {
                         this.ml(px(-1.)).w(placement.width + px(1.))
                     })
                     .text_color(if is_sorted {
-                        theme.text
+                        theme.foreground
                     } else {
-                        theme.text_muted
+                        theme.muted_foreground
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.options.sort = this.options.sort.toggled(column);
                         this.refresh(cx);
                     }))
                     .when(is_sorted, |this| {
-                        this.child(icon(direction, theme.text_muted))
+                        this.child(icon(direction, theme.muted_foreground))
                     })
                     .child(column.label())
             }))
@@ -414,7 +416,7 @@ impl ProcessTable {
         let theme = cx.theme();
         let id = row.process.identity.id;
         let is_selected = self.selected == Some(id);
-        let (raised, hover) = (theme.raised, theme.hover);
+        let (raised, hover) = (theme.list_active, theme.list_hover);
         let indent = if self.options.is_tree {
             INDENT * row.depth as f32
         } else {
@@ -503,7 +505,7 @@ impl ProcessTable {
             .aria_label(label)
             .aria_expanded(is_expanded)
             .w(TOGGLE_WIDTH)
-            .child(icon(name, cx.theme().text_muted))
+            .child(icon(name, cx.theme().muted_foreground))
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
                 this.set_expanded(id, !is_expanded, cx);
@@ -514,9 +516,9 @@ impl ProcessTable {
     /// faint color has too little contrast on the background of the selected row.
     fn quiet_color(&self, row: &Row, theme: &Theme) -> Hsla {
         if self.selected == Some(row.process.identity.id) {
-            theme.text_muted
+            theme.muted_foreground
         } else {
-            theme.text_faint
+            theme.faint()
         }
     }
 
@@ -524,11 +526,11 @@ impl ProcessTable {
         let theme = cx.theme();
         let is_sorted = self.options.sort.column == column;
         let color = match column.value(&row.process) {
-            _ if column == Column::Name => theme.text,
+            _ if column == Column::Name => theme.foreground,
             None if column.is_measurement() => self.quiet_color(row, theme),
             Some(value) if value < column.smallest_shown_value() => self.quiet_color(row, theme),
-            Some(_) if is_sorted => theme.text,
-            _ => theme.text_muted,
+            Some(_) if is_sorted => theme.foreground,
+            _ => theme.muted_foreground,
         };
         Cell {
             text: column.text(&row.process).into(),

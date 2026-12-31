@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 
-use gpui::{AssetSource, SharedString};
+use gpui_kit::{AssetSource, SharedString};
 
 /// Defines the icons and the files that contain them.
 macro_rules! icons {
@@ -49,14 +49,14 @@ icons! {
 pub struct Assets;
 
 impl AssetSource for Assets {
-    fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+    fn load(&self, path: &str) -> gpui_kit::Result<Option<Cow<'static, [u8]>>> {
         Ok(Icon::FILES
             .iter()
             .find(|(file, _)| *file == path)
             .map(|&(_, content)| Cow::Borrowed(content)))
     }
 
-    fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
+    fn list(&self, path: &str) -> gpui_kit::Result<Vec<SharedString>> {
         Ok(Icon::FILES
             .iter()
             .filter(|(file, _)| file.starts_with(path))

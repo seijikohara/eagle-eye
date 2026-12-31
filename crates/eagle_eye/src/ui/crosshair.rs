@@ -1,6 +1,6 @@
 //! The moment below the pointer.
 
-use gpui::Context;
+use gpui_kit::Context;
 
 use crate::resource::Resource;
 
@@ -53,9 +53,9 @@ impl Crosshair {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{AppContext as _, TestAppContext};
+    use gpui_kit::{AppContext as _, TestAppContext};
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn a_chart_removes_only_its_own_mark(cx: &mut TestAppContext) {
         let crosshair = cx.new(|_| Crosshair::default());
         crosshair.update(cx, |crosshair, cx| {
