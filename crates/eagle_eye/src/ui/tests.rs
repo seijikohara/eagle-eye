@@ -249,6 +249,63 @@ fn the_filter_receives_keys_that_are_also_commands(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_arrow_keys_select_a_process_from_the_filter(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    cx.simulate_keystrokes("cmd-f");
+    cx.simulate_input("rustc");
+    let pids = workspace.read_with(cx, |workspace, cx| {
+        let rows = &workspace.process_table.read(cx).rows;
+        [0, 1].map(|index: usize| Some(rows[index].process.identity.id.pid()))
+    });
+    cx.simulate_keystrokes("down");
+    assert_eq!(selected_pid(&workspace, cx), pids[0]);
+    cx.simulate_keystrokes("down");
+    assert_eq!(selected_pid(&workspace, cx), pids[1]);
+    cx.simulate_keystrokes("up");
+    assert_eq!(selected_pid(&workspace, cx), pids[0]);
+
+    // The filter still has the keyboard focus. The command selects its text.
+    cx.simulate_keystrokes("cmd-f");
+    cx.simulate_input("photos");
+    assert_eq!(names(&workspace, cx), ["Photos"]);
+    assert_eq!(pinned_time(&workspace, cx), None);
+}
+
+#[gpui_kit::test]
+fn the_edit_commands_work_in_the_filter(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    cx.simulate_keystrokes("cmd-f");
+    cx.simulate_input("rustc");
+    cx.simulate_keystrokes("cmd-a cmd-x");
+    assert!(names(&workspace, cx).len() > 2);
+    cx.simulate_keystrokes("cmd-v");
+    assert_eq!(names(&workspace, cx), ["rustc", "rustc"]);
+    cx.simulate_keystrokes("cmd-z");
+    assert!(names(&workspace, cx).len() > 2);
+}
+
+/// A cursor that blinks would draw the list of processes twice per second.
+#[gpui_kit::test]
+fn a_focused_filter_needs_no_new_frames(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    cx.simulate_keystrokes("cmd-f");
+    cx.simulate_input("rustc");
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    let filter = workspace.read_with(cx, |workspace, cx| {
+        workspace.process_table.read(cx).filter.clone()
+    });
+    let changes = Rc::new(Cell::new(0));
+    let _observation = cx.update(|_, cx| {
+        let changes = changes.clone();
+        cx.observe(&filter, move |_, _| changes.set(changes.get() + 1))
+    });
+    cx.executor().advance_clock(Duration::from_secs(5));
+    cx.run_until_parked();
+    assert_eq!(changes.get(), 0);
+}
+
+#[gpui_kit::test]
 fn space_activates_a_focused_button(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx);
     assert_eq!(names(&workspace, cx)[0], "clang");

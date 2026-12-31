@@ -2,13 +2,10 @@
 
 use gpui_kit::{
     Action, App, ClickEvent, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, Window, actions,
+    component::input,
 };
 
-use crate::{
-    monitor::Monitor,
-    process_list::Column,
-    ui::{information, text_input},
-};
+use crate::{monitor::Monitor, process_list::Column, ui::information};
 
 /// The key context of every window.
 pub const WINDOW_CONTEXT: &str = "EagleEye";
@@ -94,8 +91,6 @@ pub struct SortBy(pub Column);
 
 /// Registers the commands that work without a window.
 pub fn init(cx: &mut App) {
-    text_input::init(cx);
-
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
@@ -105,8 +100,9 @@ pub fn init(cx: &mut App) {
     let window = Some(WINDOW_CONTEXT);
     // Letters, Space, and arrows must reach a text field, a button, or a group of
     // options that has the keyboard focus.
-    let outside_text = Some("EagleEye && !TextInput && !Choices");
-    let outside_controls = Some("EagleEye && !TextInput && !Button && !Choices");
+    let outside_text = Some("EagleEye && !Input && !Choices");
+    let outside_controls = Some("EagleEye && !Input && !Button && !Choices");
+    let text_field = Some("EagleEye > Input");
     cx.bind_keys([
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-h", Hide, None),
@@ -139,6 +135,11 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-backspace", QuitProcess, outside_text),
         KeyBinding::new("alt-cmd-backspace", ForceQuitProcess, outside_text),
         KeyBinding::new("escape", Cancel, window),
+        // The text field of GPUI Kit takes these keys. The filter has a single line,
+        // so the arrow keys move the selection in the list.
+        KeyBinding::new("down", SelectNext, text_field),
+        KeyBinding::new("up", SelectPrevious, text_field),
+        KeyBinding::new("cmd-f", FindProcess, text_field),
     ]);
     // The window with the facts uses some of these keys for scrolling, so its
     // key bindings come later.
@@ -211,10 +212,13 @@ impl MenuState {
                 MenuItem::action("Export the process history…", ExportProcessHistory),
             ]),
             Menu::new("Edit").items([
-                MenuItem::os_action("Cut", text_input::Cut, OsAction::Cut),
-                MenuItem::os_action("Copy", text_input::Copy, OsAction::Copy),
-                MenuItem::os_action("Paste", text_input::Paste, OsAction::Paste),
-                MenuItem::os_action("Select All", text_input::SelectAll, OsAction::SelectAll),
+                MenuItem::os_action("Undo", input::Undo, OsAction::Undo),
+                MenuItem::os_action("Redo", input::Redo, OsAction::Redo),
+                MenuItem::separator(),
+                MenuItem::os_action("Cut", input::Cut, OsAction::Cut),
+                MenuItem::os_action("Copy", input::Copy, OsAction::Copy),
+                MenuItem::os_action("Paste", input::Paste, OsAction::Paste),
+                MenuItem::os_action("Select All", input::SelectAll, OsAction::SelectAll),
             ]),
             Menu::new("View").items(view),
             Menu::new("Process").items([

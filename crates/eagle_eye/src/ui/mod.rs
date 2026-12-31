@@ -16,7 +16,6 @@ mod process_table;
 mod scroller;
 mod termination;
 mod text;
-pub mod text_input;
 mod timeline;
 mod title_bar;
 mod workspace;

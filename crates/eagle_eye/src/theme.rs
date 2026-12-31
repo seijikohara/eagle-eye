@@ -13,7 +13,7 @@ use std::rc::Rc;
 
 use gpui_kit::{
     App, Context, FontFeatures, Global, Hsla, Pixels, Subscription, Window, WindowAppearance,
-    component::{Theme, ThemeConfig, ThemeMode, ThemeSet},
+    component::{Theme, ThemeConfig, ThemeMode, ThemeSet, input::CursorBlink},
     px, rgb,
 };
 
@@ -62,6 +62,8 @@ pub fn apply(appearance: WindowAppearance, cx: &mut App) {
     Theme::update(cx, |theme| {
         theme.light_theme = light;
         theme.dark_theme = dark;
+        // A cursor that blinks would draw the list of processes twice per second.
+        theme.cursor_blink = CursorBlink::steady();
     });
     Theme::change(appearance, None, cx);
 }

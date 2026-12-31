@@ -4,7 +4,7 @@ use gpui_kit::{
     Action, AnyWindowHandle, App, ClipboardItem, Context, Div, FocusHandle, FontWeight, Global,
     IntoElement, KeyBinding, Pixels, Render, Role, ScrollHandle, Size, Stateful, Subscription,
     Task, TitlebarOptions, Window, WindowBounds, WindowOptions, canvas,
-    component::{ActiveTheme as _, Sizable as _, Theme, button::Button},
+    component::{ActiveTheme as _, Sizable as _, Theme, button::Button, input::Copy},
     div, fill, linear_color_stop, linear_gradient, point,
     prelude::*,
     px, size,
@@ -14,10 +14,7 @@ use crate::{
     actions,
     information::{Fact, Group, Information, Readings, Section},
     theme::{CAPTION, NUMERAL_FONT, follow_appearance, tabular_digits},
-    ui::{
-        components::{PANEL_PADDING, controls, window_root},
-        text_input::Copy,
-    },
+    ui::components::{PANEL_PADDING, controls, window_root},
     window_frame::fit,
 };
 
@@ -606,7 +603,9 @@ mod tests {
             Root::new(content, window, cx)
         });
         cx.run_until_parked();
-        assert!(!is_available(&Copy, window, cx));
+        cx.write_to_clipboard(ClipboardItem::new_string("earlier text".to_owned()));
+        cx.simulate_keystrokes(window.into(), "cmd-c");
+        assert_eq!(clipboard(cx).as_deref(), Some("earlier text"));
         assert!(is_available(&CloseWindow, window, cx));
     }
 

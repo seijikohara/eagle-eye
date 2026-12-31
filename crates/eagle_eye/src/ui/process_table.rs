@@ -10,6 +10,7 @@ use gpui_kit::{
     component::{
         ActiveTheme as _, Icon, Selectable as _, Sizable as _, Theme,
         button::{Button, ButtonVariants as _},
+        input::{Input, InputEvent, InputState},
     },
     div,
     prelude::{FluentBuilder, *},
@@ -34,7 +35,6 @@ use crate::{
         },
         termination::confirm_termination,
         text::RecentTexts,
-        text_input::{TextChanged, TextInput},
     },
 };
 
@@ -76,7 +76,7 @@ pub struct ProcessTable {
     pub(super) shows_charts: bool,
     recent_values: Rc<RefCell<RecentTexts>>,
     icons: Entity<AppIcons>,
-    filter: Entity<TextInput>,
+    pub(super) filter: Entity<InputState>,
     focus_handle: FocusHandle,
     scroll: UniformListScrollHandle,
     _subscriptions: [Subscription; 4],
@@ -89,17 +89,19 @@ impl Focusable for ProcessTable {
 }
 
 impl ProcessTable {
-    pub fn new(monitor: Entity<Monitor>, window: &Window, cx: &mut Context<Self>) -> Self {
-        let filter = cx.new(|cx| TextInput::new("Filter processes", "Name, user, PID", cx));
+    pub fn new(monitor: Entity<Monitor>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Name, user, PID"));
         let icons = cx.new(|_| AppIcons::default());
         let inspector = cx.new(|cx| Inspector::new(icons.clone(), cx));
         let subscriptions = [
             cx.observe(&monitor, |this, _, cx| this.refresh(cx)),
             cx.observe(&icons, |_, _, cx| cx.notify()),
-            cx.subscribe(&filter, |this, filter, _: &TextChanged, cx| {
-                this.options.filter = filter.read(cx).text().to_owned();
-                this.scroll.scroll_to_item(0, ScrollStrategy::Top);
-                this.refresh(cx);
+            cx.subscribe(&filter, |this, filter, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.options.filter = filter.read(cx).value().to_string();
+                    this.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                    this.refresh(cx);
+                }
             }),
             cx.subscribe_in(&inspector, window, |this, _, _: &Closed, window, cx| {
                 this.focus_handle.focus(window, cx);
@@ -214,7 +216,7 @@ impl ProcessTable {
     /// Moves the keyboard focus to the filter.
     pub fn focus_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.filter.update(cx, |filter, cx| {
-            filter.focus_handle(cx).focus(window, cx);
+            filter.focus(window, cx);
             filter.select_all(window, cx);
         });
     }
@@ -227,7 +229,7 @@ impl ProcessTable {
         }
         if !self.options.filter.is_empty() {
             self.filter
-                .update(cx, |filter, cx| filter.clear(window, cx));
+                .update(cx, |filter, cx| filter.clean(window, cx));
             return true;
         }
         if self.selected.is_some() {
@@ -321,7 +323,17 @@ impl ProcessTable {
                             .debug_selector(|| "process-filter".to_owned())
                             .min_w_0()
                             .w(FILTER_WIDTH)
-                            .child(self.filter.clone()),
+                            .child(
+                                Input::new(&self.filter)
+                                    .small()
+                                    .aria_label("Filter processes")
+                                    .prefix(
+                                        Icon::new(IconName::Search)
+                                            .small()
+                                            .text_color(theme.muted_foreground),
+                                    )
+                                    .cleanable(true),
+                            ),
                     ),
             )
     }
