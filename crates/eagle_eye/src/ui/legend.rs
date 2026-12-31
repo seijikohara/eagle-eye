@@ -1,9 +1,12 @@
 //! The value and the color of each part of a chart, drawn by one element.
 
-use gpui::{Bounds, Hsla, IntoElement, Pixels, Window, canvas, fill, point, prelude::*, px, size};
+use gpui_kit::{
+    Bounds, Hsla, IntoElement, Pixels, Window, canvas, component::Theme, fill, point, prelude::*,
+    px, size,
+};
 
 use super::text::{Line, TextFormat};
-use crate::{resource::PartValue, theme::Theme};
+use crate::resource::PartValue;
 
 const TEXT_SIZE: Pixels = px(11.5);
 const ROW_HEIGHT: Pixels = px(15.5);
@@ -37,6 +40,10 @@ impl Entry {
     }
 }
 
+/// The parts of a chart with their colors and values.
+///
+/// GPUI Kit creates several elements for each part of a legend. One element for all
+/// parts takes less time in every sample.
 pub struct Legend(Vec<Entry>);
 
 impl Legend {
@@ -114,7 +121,7 @@ impl Legend {
             .iter()
             .map(|entry| entry.left + entry.width())
             .fold(px(0.), Pixels::max);
-        let (label_color, value_color) = (theme.text_muted, theme.text);
+        let (label_color, value_color) = (theme.muted_foreground, theme.foreground);
         canvas(
             |_, _, _| (),
             move |bounds, (), window, _| {
@@ -141,7 +148,7 @@ impl Legend {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{Empty, TestAppContext};
+    use gpui_kit::{Empty, TestAppContext};
 
     use super::*;
 
@@ -161,7 +168,7 @@ mod tests {
         Legend::new(parts, &value(widest), width, window)
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn a_new_digit_does_not_add_a_row(cx: &mut TestAppContext) {
         let (_, cx) = cx.add_window_view(|_, _| Empty);
         cx.update(|window, _| {
@@ -178,7 +185,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn a_narrow_legend_omits_the_common_unit(cx: &mut TestAppContext) {
         let (_, cx) = cx.add_window_view(|_, _| Empty);
         cx.update(|window, _| {

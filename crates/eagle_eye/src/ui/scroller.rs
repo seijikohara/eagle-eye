@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant, SystemTime};
 
-use gpui::{Context, Entity, Pixels, Subscription, Window, px};
+use gpui_kit::{Context, Entity, Pixels, Subscription, Window, px};
 
 use crate::{history::millis, monitor::Monitor, resource::Resource, ui::layout::Layout};
 

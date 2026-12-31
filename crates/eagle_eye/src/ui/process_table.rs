@@ -3,24 +3,32 @@
 use std::{cell::RefCell, ops::Range, rc::Rc};
 
 use eagle_eye_metrics::{ProcessId, ProcessSample, Termination};
-use gpui::{
+use gpui_kit::{
     AnyElement, App, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, FontWeight, Hsla,
     IntoElement, Pixels, Render, Role, ScrollStrategy, Stateful, Subscription,
-    UniformListScrollHandle, Window, canvas, div,
+    UniformListScrollHandle, Window, canvas,
+    component::{
+        ActiveTheme as _, Icon, Selectable as _, Sizable as _, Theme,
+        button::{Button, ButtonVariants as _},
+        empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle},
+        input::{Input, InputEvent, InputState},
+        scroll::ScrollableElement as _,
+    },
+    div,
     prelude::{FluentBuilder, *},
     px, uniform_list,
 };
 
 use crate::{
     actions::{self, ToggleTree},
-    assets::Icon,
+    assets::IconName,
     monitor::Monitor,
     process_list::{Column, Direction, Options, Row, Sort, arrange},
-    theme::{ActiveTheme as _, Theme, tabular_digits},
+    theme::{CAPTION, DrawingColors as _, tabular_digits},
     trends::Trend,
     ui::{
         app_icons::{AppIcons, ProcessIcon},
-        components::{Button, PANEL_PADDING, TITLE_BAND_HEIGHT, control, icon},
+        components::{PANEL_PADDING, control, controls},
         inspector::{Closed, Inspector},
         layout::Layout,
         process_row::{
@@ -29,7 +37,6 @@ use crate::{
         },
         termination::confirm_termination,
         text::RecentTexts,
-        text_input::{TextChanged, TextInput},
     },
 };
 
@@ -58,6 +65,10 @@ const OPTIONAL_COLUMNS: [Column; 9] = [
 ];
 
 /// Shows the processes of the displayed sample.
+///
+/// The table of GPUI Kit takes the left and right arrow keys, which move the marked
+/// time. It also creates an element for each cell, which takes much longer than the
+/// single element that draws a whole row.
 pub struct ProcessTable {
     monitor: Entity<Monitor>,
     options: Options,
@@ -71,7 +82,7 @@ pub struct ProcessTable {
     pub(super) shows_charts: bool,
     recent_values: Rc<RefCell<RecentTexts>>,
     icons: Entity<AppIcons>,
-    filter: Entity<TextInput>,
+    pub(super) filter: Entity<InputState>,
     focus_handle: FocusHandle,
     scroll: UniformListScrollHandle,
     _subscriptions: [Subscription; 4],
@@ -84,17 +95,19 @@ impl Focusable for ProcessTable {
 }
 
 impl ProcessTable {
-    pub fn new(monitor: Entity<Monitor>, window: &Window, cx: &mut Context<Self>) -> Self {
-        let filter = cx.new(|cx| TextInput::new("Filter processes", "Name, user, PID", cx));
+    pub fn new(monitor: Entity<Monitor>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Name, user, PID"));
         let icons = cx.new(|_| AppIcons::default());
         let inspector = cx.new(|cx| Inspector::new(icons.clone(), cx));
         let subscriptions = [
             cx.observe(&monitor, |this, _, cx| this.refresh(cx)),
             cx.observe(&icons, |_, _, cx| cx.notify()),
-            cx.subscribe(&filter, |this, filter, _: &TextChanged, cx| {
-                this.options.filter = filter.read(cx).text().to_owned();
-                this.scroll.scroll_to_item(0, ScrollStrategy::Top);
-                this.refresh(cx);
+            cx.subscribe(&filter, |this, filter, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.options.filter = filter.read(cx).value().to_string();
+                    this.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                    this.refresh(cx);
+                }
             }),
             cx.subscribe_in(&inspector, window, |this, _, _: &Closed, window, cx| {
                 this.focus_handle.focus(window, cx);
@@ -209,7 +222,7 @@ impl ProcessTable {
     /// Moves the keyboard focus to the filter.
     pub fn focus_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.filter.update(cx, |filter, cx| {
-            filter.focus_handle(cx).focus(window, cx);
+            filter.focus(window, cx);
             filter.select_all(window, cx);
         });
     }
@@ -222,7 +235,7 @@ impl ProcessTable {
         }
         if !self.options.filter.is_empty() {
             self.filter
-                .update(cx, |filter, cx| filter.clear(window, cx));
+                .update(cx, |filter, cx| filter.clean(window, cx));
             return true;
         }
         if self.selected.is_some() {
@@ -259,73 +272,34 @@ impl ProcessTable {
         columns
     }
 
-    fn render_toolbar(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let monitor = self.monitor.read(cx);
-        let is_filtered = !self.options.filter.is_empty();
-        let count = if is_filtered {
+    /// Describes how many processes the list shows.
+    fn count(&self, cx: &App) -> String {
+        if !self.options.filter.is_empty() {
             format!("{} of {}", self.rows.len(), self.total)
-        } else if monitor.shows_every_process() {
+        } else if self.monitor.read(cx).shows_every_process() {
             self.total.to_string()
         } else {
             format!("{} busiest", self.total)
-        };
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap_2()
-            .h(TITLE_BAND_HEIGHT)
-            .px(PANEL_PADDING)
-            .child(
-                div()
-                    .debug_selector(|| "process-table-title".to_owned())
-                    .flex_none()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Processes"),
-            )
-            .when(width >= MIN_WIDTH_FOR_COUNT, |this| {
-                this.child(
-                    div()
-                        .flex_none()
-                        .text_color(theme.text_muted)
-                        .font_features(tabular_digits())
-                        .child(count),
-                )
-            })
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .min_w_0()
-                    .ml_auto()
-                    .child(
-                        Button::icon_only(
-                            "tree",
-                            "Show child processes below their parent",
-                            Icon::Tree,
-                        )
-                        .toggled(self.options.is_tree)
-                        .on_click(actions::dispatch(ToggleTree)),
-                    )
-                    .child(
-                        div()
-                            .debug_selector(|| "process-filter".to_owned())
-                            .min_w_0()
-                            .w(FILTER_WIDTH)
-                            .child(self.filter.clone()),
-                    ),
-            )
+        }
     }
 
-    fn render_no_match(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        div()
-            .p(PANEL_PADDING)
-            .text_color(cx.theme().text_muted)
-            .child(format!(
-                "No process matches “{}”. Press Escape to clear the filter.",
-                self.options.filter
-            ))
+    /// Returns the width of the table without the details.
+    fn width(&self, window: &Window, cx: &App) -> Pixels {
+        let panels = self.monitor.read(cx).settings().panels;
+        let layout = Layout::new(window.viewport_size(), panels);
+        match self.selected {
+            Some(_) => layout.process_table_width() - layout.details_width(),
+            None => layout.process_table_width(),
+        }
+    }
+
+    fn render_no_match(&self) -> impl IntoElement + use<> {
+        let title = format!("No process matches “{}”", self.options.filter);
+        Empty::new().header(
+            EmptyHeader::new()
+                .title(EmptyTitle::new().child(title))
+                .description(EmptyDescription::new().child("Press Escape to clear the filter.")),
+        )
     }
 
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -338,15 +312,15 @@ impl ProcessTable {
             .flex_none()
             .h(ROW_HEIGHT)
             .px(PANEL_PADDING)
-            .text_size(px(11.))
+            .text_size(CAPTION)
             .border_b_1()
             .border_color(theme.border)
             .children(self.columns.iter().map(|&placement| {
                 let column = placement.column;
                 let is_sorted = sort.column == column;
                 let direction = match sort.direction {
-                    Direction::Ascending => Icon::ArrowUp,
-                    Direction::Descending => Icon::ArrowDown,
+                    Direction::Ascending => IconName::ArrowUp,
+                    Direction::Descending => IconName::ArrowDown,
                 };
                 let label = match (is_sorted, sort.direction) {
                     (false, _) => format!("Sort by {}", column.label()),
@@ -368,16 +342,20 @@ impl ProcessTable {
                         this.ml(px(-1.)).w(placement.width + px(1.))
                     })
                     .text_color(if is_sorted {
-                        theme.text
+                        theme.foreground
                     } else {
-                        theme.text_muted
+                        theme.muted_foreground
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.options.sort = this.options.sort.toggled(column);
                         this.refresh(cx);
                     }))
                     .when(is_sorted, |this| {
-                        this.child(icon(direction, theme.text_muted))
+                        this.child(
+                            Icon::new(direction)
+                                .small()
+                                .text_color(theme.muted_foreground),
+                        )
                     })
                     .child(column.label())
             }))
@@ -414,7 +392,7 @@ impl ProcessTable {
         let theme = cx.theme();
         let id = row.process.identity.id;
         let is_selected = self.selected == Some(id);
-        let (raised, hover) = (theme.raised, theme.hover);
+        let (raised, hover) = (theme.list_active, theme.list_hover);
         let indent = if self.options.is_tree {
             INDENT * row.depth as f32
         } else {
@@ -485,6 +463,9 @@ impl ProcessTable {
     }
 
     /// Shows a button that hides or shows the children of a process.
+    ///
+    /// A button of GPUI Kit is higher than the text of a row. The keyboard has its
+    /// own commands for the children, so the button needs no keyboard focus.
     fn render_toggle(
         &self,
         index: usize,
@@ -493,9 +474,9 @@ impl ProcessTable {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let (name, label) = if is_expanded {
-            (Icon::ChevronDown, "Hide child processes")
+            (IconName::ChevronDown, "Hide child processes")
         } else {
-            (Icon::ChevronRight, "Show child processes")
+            (IconName::ChevronRight, "Show child processes")
         };
         div()
             .id(("expand", index))
@@ -503,7 +484,11 @@ impl ProcessTable {
             .aria_label(label)
             .aria_expanded(is_expanded)
             .w(TOGGLE_WIDTH)
-            .child(icon(name, cx.theme().text_muted))
+            .child(
+                Icon::new(name)
+                    .small()
+                    .text_color(cx.theme().muted_foreground),
+            )
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
                 this.set_expanded(id, !is_expanded, cx);
@@ -514,9 +499,9 @@ impl ProcessTable {
     /// faint color has too little contrast on the background of the selected row.
     fn quiet_color(&self, row: &Row, theme: &Theme) -> Hsla {
         if self.selected == Some(row.process.identity.id) {
-            theme.text_muted
+            theme.muted_foreground
         } else {
-            theme.text_faint
+            theme.faint()
         }
     }
 
@@ -524,11 +509,11 @@ impl ProcessTable {
         let theme = cx.theme();
         let is_sorted = self.options.sort.column == column;
         let color = match column.value(&row.process) {
-            _ if column == Column::Name => theme.text,
+            _ if column == Column::Name => theme.foreground,
             None if column.is_measurement() => self.quiet_color(row, theme),
             Some(value) if value < column.smallest_shown_value() => self.quiet_color(row, theme),
-            Some(_) if is_sorted => theme.text,
-            _ => theme.text_muted,
+            Some(_) if is_sorted => theme.foreground,
+            _ => theme.muted_foreground,
         };
         Cell {
             text: column.text(&row.process).into(),
@@ -557,50 +542,140 @@ impl ProcessTable {
 
 impl Render for ProcessTable {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let panels = self.monitor.read(cx).settings().panels;
-        let layout = Layout::new(window.viewport_size(), panels);
-        let inspector_width = match self.selected {
-            Some(_) => layout.details_width(),
-            None => px(0.),
-        };
-        let table_width = layout.process_table_width() - inspector_width;
-        let width = table_width - PANEL_PADDING * 2.;
+        let width = self.width(window, cx) - PANEL_PADDING * 2.;
         let columns = self.visible_columns(width);
         self.shows_charts = total_width(&columns, true) <= width;
         self.columns = place(&columns, width, self.shows_charts).into();
         div()
+            .id("processes")
+            .role(Role::Table)
+            .aria_label("Processes")
+            .aria_row_count(self.rows.len())
+            .aria_column_count(columns.len())
             .flex()
             .flex_col()
             .size_full()
-            .child(self.render_toolbar(table_width, cx))
+            .child(self.render_header(cx))
+            .map(|this| {
+                if self.rows.is_empty() && !self.options.filter.is_empty() {
+                    return this.child(self.render_no_match());
+                }
+                let rows = uniform_list(
+                    "process-rows",
+                    self.rows.len(),
+                    cx.processor(|this, range, _, cx| this.render_rows(range, cx)),
+                )
+                .debug_selector(|| "process-rows".to_owned())
+                .size_full()
+                .track_scroll(&self.scroll);
+                this.child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .child(rows)
+                        .vertical_scrollbar(&self.scroll),
+                )
+            })
+    }
+}
+
+/// The title of the list with the controls above it.
+///
+/// The list changes when the pointer enters another row. The controls are a view
+/// next to the list, so they need no new frame then.
+pub struct Toolbar {
+    table: Entity<ProcessTable>,
+    filter: Entity<InputState>,
+    /// The number of processes, as the view shows it.
+    count: String,
+    is_tree: bool,
+    _subscription: Subscription,
+}
+
+impl Toolbar {
+    pub fn new(table: Entity<ProcessTable>, cx: &mut Context<Self>) -> Self {
+        let subscription = cx.observe(&table, |this, table, cx| {
+            let table = table.read(cx);
+            let (count, is_tree) = (table.count(cx), table.options.is_tree);
+            if this.count != count || this.is_tree != is_tree {
+                this.count = count;
+                this.is_tree = is_tree;
+                cx.notify();
+            }
+        });
+        let content = table.read(cx);
+        Self {
+            filter: content.filter.clone(),
+            count: content.count(cx),
+            is_tree: content.options.is_tree,
+            table,
+            _subscription: subscription,
+        }
+    }
+}
+
+impl Render for Toolbar {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let width = self.table.read(cx).width(window, cx);
+        div()
+            .flex()
+            .size_full()
+            .items_center()
+            .gap_2()
+            .px(PANEL_PADDING)
             .child(
                 div()
-                    .id("processes")
-                    .role(Role::Table)
-                    .aria_label("Processes")
-                    .aria_row_count(self.rows.len())
-                    .aria_column_count(columns.len())
+                    .debug_selector(|| "process-table-title".to_owned())
+                    .flex_none()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Processes"),
+            )
+            .when(width >= MIN_WIDTH_FOR_COUNT, |this| {
+                this.child(
+                    div()
+                        .flex_none()
+                        .text_color(theme.muted_foreground)
+                        .font_features(tabular_digits())
+                        .child(self.count.clone()),
+                )
+            })
+            .child(
+                div()
                     .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .child(self.render_header(cx))
-                    .map(|this| {
-                        if self.rows.is_empty() && !self.options.filter.is_empty() {
-                            this.child(self.render_no_match(cx))
-                        } else {
-                            this.child(
-                                uniform_list(
-                                    "process-rows",
-                                    self.rows.len(),
-                                    cx.processor(|this, range, _, cx| this.render_rows(range, cx)),
-                                )
-                                .debug_selector(|| "process-rows".to_owned())
-                                .flex_1()
-                                .track_scroll(&self.scroll),
-                            )
-                        }
-                    }),
+                    .gap_2()
+                    .min_w_0()
+                    .ml_auto()
+                    .child(
+                        controls().child(
+                            Button::new("tree")
+                                .ghost()
+                                .small()
+                                .icon(IconName::ListTree)
+                                .tooltip("Show child processes below their parent")
+                                .selected(self.is_tree)
+                                .toggled(self.is_tree)
+                                .on_click(actions::dispatch(ToggleTree)),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| "process-filter".to_owned())
+                            .min_w_0()
+                            .w(FILTER_WIDTH)
+                            .child(
+                                Input::new(&self.filter)
+                                    .small()
+                                    .aria_label("Filter processes")
+                                    .prefix(
+                                        Icon::new(IconName::Search)
+                                            .small()
+                                            .text_color(theme.muted_foreground),
+                                    )
+                                    .cleanable(true),
+                            ),
+                    ),
             )
     }
 }

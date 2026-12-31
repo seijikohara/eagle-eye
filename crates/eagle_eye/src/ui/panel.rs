@@ -1,22 +1,26 @@
 //! The chart and the readings of one resource.
 
-use gpui::{
+use gpui_kit::{
     App, Bounds, Context, Div, Entity, FontWeight, IntoElement, Pixels, Render, Role, SharedString,
-    Size, StyleRefinement, Subscription, Window, canvas, div, prelude::*, px,
+    Size, StyleRefinement, Subscription, Window, canvas,
+    component::{ActiveTheme as _, Icon, Sizable as _},
+    div,
+    prelude::*,
+    px,
 };
 
 use crate::{
     actions::{self, SortBy},
     alerts::Severity,
-    assets::Icon,
+    assets::IconName,
     facts::{facts, leader, leaders},
     format,
     monitor::Monitor,
     process_list::Column,
     resource::Resource,
-    theme::ActiveTheme as _,
+    theme::DrawingColors as _,
     ui::{
-        components::{PANEL_PADDING, Reading, control, icon, tooltip},
+        components::{PANEL_PADDING, Reading, control, tooltip},
         crosshair::Crosshair,
         fact_list::{FactList, LeaderPlace, MAX_LEADERS},
         layout::Layout,
@@ -214,10 +218,14 @@ impl Readings {
     fn render_name(&self, severity: Option<Severity>, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let name = self.resource.label();
-        let mark = severity.map(|severity| icon(Icon::Warning, theme.severity(severity)));
+        let mark = severity.map(|severity| {
+            Icon::new(IconName::TriangleAlert)
+                .small()
+                .text_color(theme.severity(severity))
+        });
         let column = Column::for_resource(self.resource);
         let hint: SharedString = format!("Sort the processes by {}", column.label()).into();
-        let hover = theme.hover;
+        let hover = theme.list_hover;
         div()
             .flex()
             .flex_none()
@@ -296,7 +304,7 @@ impl Readings {
             } else {
                 px(24.)
             },
-            color: severity.map_or(theme.text, |severity| theme.severity(severity)),
+            color: severity.map_or(theme.foreground, |severity| theme.severity(severity)),
         };
         div()
             .flex()
@@ -400,7 +408,7 @@ impl Render for Readings {
 
 #[cfg(test)]
 mod tests {
-    use gpui::size;
+    use gpui_kit::size;
 
     use super::*;
     use crate::ui::layout::Arrangement;

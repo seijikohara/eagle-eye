@@ -17,6 +17,8 @@ LICENSE_FILE_PREFIXES = ("license", "licence", "copying", "notice", "unlicense")
 # Some packages contain only the path of a license file that is not in the package.
 SHORTEST_LICENSE = 200
 MIT_LICENSE = Path(__file__).parent.parent / "LICENSE"
+APACHE_LICENSE = Path(__file__).parent / "Apache-2.0.txt"
+APACHE_TITLE = "Apache License"
 SEPARATOR = "=" * 80
 
 
@@ -57,13 +59,28 @@ def license_texts(package: dict) -> list[str]:
         if path.is_file() and path.name.lower().startswith(LICENSE_FILE_PREFIXES)
     )
     texts = [path.read_text(encoding="utf-8", errors="replace").strip() for path in files]
-    return [text for text in texts if len(text) >= SHORTEST_LICENSE] or [mit_license(package)]
+    texts = [text for text in texts if len(text) >= SHORTEST_LICENSE]
+    # A package can contain only the license of its images.
+    is_incomplete = package["license"] == "Apache-2.0" and not any(
+        APACHE_TITLE in text for text in texts
+    )
+    if not texts or is_incomplete:
+        texts.append(standard_license(package))
+    return texts
+
+
+def standard_license(package: dict) -> str:
+    """Returns the standard text for a package without a license file."""
+    licenses = re.split(r"[^\w.-]+", package["license"] or "")
+    if "MIT" in licenses:
+        return mit_license(package)
+    if "Apache-2.0" in licenses:
+        return APACHE_LICENSE.read_text(encoding="utf-8").strip("\n")
+    sys.exit(f"error: {package['name']} contains no license text")
 
 
 def mit_license(package: dict) -> str:
-    """Returns the standard MIT text for a package without a license file."""
-    if "MIT" not in re.split(r"[^\w.-]+", package["license"] or ""):
-        sys.exit(f"error: {package['name']} contains no license text")
+    """Returns the MIT license with the names of the authors."""
     names = [author.split("<")[0].strip() for author in package["authors"]]
     holders = ", ".join(names) or f"The {package['name']} contributors"
     lines = MIT_LICENSE.read_text(encoding="utf-8").strip().splitlines()

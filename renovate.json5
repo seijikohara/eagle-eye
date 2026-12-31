@@ -4,13 +4,6 @@
   extends: ["github>seijikohara/renovate-config:default.json5"],
   packageRules: [
     {
-      // gpui and gpui_platform share types, so different versions do not compile together.
-      description: "Update GPUI and its platform crate in one PR",
-      groupName: "gpui",
-      matchManagers: ["cargo"],
-      matchPackageNames: ["gpui", "gpui_platform"],
-    },
-    {
       // The objc2 framework crates share the types of objc2, block2, and dispatch2.
       description: "Update the Objective-C bindings in one PR",
       groupName: "objc2",

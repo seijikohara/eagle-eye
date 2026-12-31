@@ -15,19 +15,18 @@ use std::{
 
 use anyhow::Result;
 use eagle_eye::{
-    actions,
     assets::Assets,
     fixtures,
     monitor::Monitor,
     resource::TimeRange,
     settings::{ChartMotion, LineShape, Settings},
-    theme::Theme,
+    theme,
     ui::Workspace,
     window_frame::{MIN_SIZE, PREFERRED_SIZE},
 };
-use gpui::{
+use gpui_kit::{
     AnyWindowHandle, AppContext as _, HeadlessAppContext, MouseMoveEvent, Pixels, PlatformInput,
-    Point, ScrollDelta, ScrollEvent, Size, point, px, size,
+    Point, ScrollDelta, ScrollEvent, Size, WindowAppearance, base::Root, point, px, size,
 };
 
 /// The number of samples in the history. One hour is the longest history.
@@ -59,13 +58,13 @@ fn main() -> Result<()> {
 /// Prints the frame times for each event. A headless window draws a frame at the
 /// end of each update that changes a view.
 fn measure(size: Size<Pixels>, range: TimeRange, lines: LineShape) -> Result<()> {
-    let text_system = gpui_platform::current_platform(true).text_system();
+    let text_system = gpui_kit::platform::current_platform(true).text_system();
     let mut cx = HeadlessAppContext::with_platform(text_system, Arc::new(Assets), || {
-        gpui_platform::current_headless_renderer()
+        gpui_kit::platform::current_headless_renderer()
     });
     cx.update(|cx| {
-        cx.set_global(Theme::dark());
-        actions::init(cx);
+        eagle_eye::init(cx);
+        theme::apply(WindowAppearance::Dark, cx);
     });
     let snapshot = |seconds| fixtures::busy_snapshot(seconds, SERVICES);
     let monitor = cx.update(|cx| {
@@ -85,7 +84,8 @@ fn measure(size: Size<Pixels>, range: TimeRange, lines: LineShape) -> Result<()>
         });
     });
     let window = cx.open_window(size, |window, cx| {
-        cx.new(|cx| Workspace::new(monitor.clone(), window, cx))
+        let workspace = cx.new(|cx| Workspace::new(monitor.clone(), window, cx));
+        cx.new(|cx| Root::new(workspace, window, cx))
     })?;
     cx.run_until_parked();
 

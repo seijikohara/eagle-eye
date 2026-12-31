@@ -1,6 +1,6 @@
 //! The size of each area of the window.
 
-use gpui::{Bounds, Pixels, Point, Size, point, px, size};
+use gpui_kit::{Bounds, Pixels, Point, Size, point, px, size};
 
 use crate::resource::Resource;
 

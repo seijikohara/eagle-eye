@@ -22,16 +22,16 @@ use eagle_eye::{
     monitor::Monitor,
     process_list::Column,
     settings::{LineShape, Settings},
-    theme::Theme,
+    theme,
     ui::{
         Workspace,
         information::{self, InformationWindow},
     },
     window_frame::{MIN_SIZE, PREFERRED_SIZE},
 };
-use gpui::{
-    Action, AnyWindowHandle, AppContext as _, HeadlessAppContext, Modifiers, Pixels, Point, Size,
-    Task, point, px, size,
+use gpui_kit::{
+    Action, AnyWindowHandle, AppContext as _, HeadlessAppContext, Modifiers, Pixels, Size, Task,
+    WindowAppearance, base::Root, point, px, size, test::TestWindowExt as _,
 };
 use image::{
     DynamicImage,
@@ -49,15 +49,12 @@ const ULTRA_HD: Size<Pixels> = size(px(3_840.), px(2_130.));
 /// A System Information window with a single column.
 const NARROW: Size<Pixels> = size(px(480.), px(736.));
 
-/// The button that shows the settings of the alerts in the smallest window.
-const ALERT_SETTINGS: Point<Pixels> = point(px(738.), px(72.));
-
 /// The number of background services in the additional images.
 const SERVICES: usize = 400;
 
 struct Scene {
     name: &'static str,
-    theme: fn() -> Theme,
+    appearance: WindowAppearance,
     size: Size<Pixels>,
     settings: Settings,
     /// The number of background services in addition to the usual processes.
@@ -65,21 +62,24 @@ struct Scene {
     actions: Vec<Box<dyn Action>>,
     /// A pointer position, as a share of the window size.
     pointer: Option<(f32, f32)>,
-    /// A place that receives a click after the actions.
-    click: Option<Point<Pixels>>,
+    /// Whether the example shows the settings of the alerts after the actions.
+    shows_alert_settings: bool,
+    /// The text that the example types after the actions.
+    text: &'static str,
 }
 
 impl Scene {
-    fn new(name: &'static str, theme: fn() -> Theme) -> Self {
+    fn new(name: &'static str, appearance: WindowAppearance) -> Self {
         Self {
             name,
-            theme,
+            appearance,
             size: PREFERRED_SIZE,
             settings: Settings::default(),
             services: 0,
             actions: Vec::new(),
             pointer: None,
-            click: None,
+            shows_alert_settings: false,
+            text: "",
         }
     }
 }
@@ -92,11 +92,11 @@ fn main() -> Result<()> {
     let directory = Path::new(&directory);
     let is_complete = arguments.any(|argument| argument == "--all");
     let mut scenes = vec![
-        Scene::new("dashboard-dark", Theme::dark),
-        Scene::new("dashboard-light", Theme::light),
+        Scene::new("dashboard-dark", WindowAppearance::Dark),
+        Scene::new("dashboard-light", WindowAppearance::Light),
         Scene {
             pointer: Some((0.3, 0.2)),
-            ..Scene::new("crosshair-dark", Theme::dark)
+            ..Scene::new("crosshair-dark", WindowAppearance::Dark)
         },
         Scene {
             actions: vec![
@@ -105,13 +105,13 @@ fn main() -> Result<()> {
                 Box::new(actions::SelectNext),
                 Box::new(actions::SelectNext),
             ],
-            ..Scene::new("process-dark", Theme::dark)
+            ..Scene::new("process-dark", WindowAppearance::Dark)
         },
         Scene {
             actions: std::iter::repeat_with(|| Box::new(actions::StepBack) as Box<dyn Action>)
                 .take(80)
                 .collect(),
-            ..Scene::new("history-light", Theme::light)
+            ..Scene::new("history-light", WindowAppearance::Light)
         },
     ];
     if is_complete {
@@ -124,30 +124,40 @@ fn main() -> Result<()> {
                 Box::new(actions::ShorterRange),
                 Box::new(actions::ToggleSettings),
             ],
-            ..Scene::new("settings-dark", Theme::dark)
+            ..Scene::new("settings-dark", WindowAppearance::Dark)
         });
         scenes.push(Scene {
             size: MIN_SIZE,
             actions: vec![Box::new(actions::ToggleSettings)],
-            click: Some(ALERT_SETTINGS),
-            ..Scene::new("settings-alerts-light", Theme::light)
+            shows_alert_settings: true,
+            ..Scene::new("settings-alerts-light", WindowAppearance::Light)
         });
         scenes.push(Scene {
             actions: vec![Box::new(actions::ToggleAlerts)],
-            ..Scene::new("alerts-light", Theme::light)
+            ..Scene::new("alerts-light", WindowAppearance::Light)
+        });
+        scenes.push(Scene {
+            actions: vec![Box::new(actions::FindProcess)],
+            text: "a name that no process has",
+            ..Scene::new("no-match-light", WindowAppearance::Light)
         });
         let selection = || -> Vec<Box<dyn Action>> {
             vec![Box::new(actions::ToggleTree), Box::new(actions::SelectNext)]
         };
-        for (name, theme, size, actions) in [
-            ("small-dark", Theme::dark as fn() -> Theme, MIN_SIZE, vec![]),
-            ("full-hd-dark", Theme::dark, FULL_HD, vec![]),
-            ("quad-hd-light", Theme::light, QUAD_HD, vec![]),
-            ("quad-hd-process-dark", Theme::dark, QUAD_HD, selection()),
-            ("ultra-hd-dark", Theme::dark, ULTRA_HD, vec![]),
+        for (name, appearance, size, actions) in [
+            ("small-dark", WindowAppearance::Dark, MIN_SIZE, vec![]),
+            ("full-hd-dark", WindowAppearance::Dark, FULL_HD, vec![]),
+            ("quad-hd-light", WindowAppearance::Light, QUAD_HD, vec![]),
+            (
+                "quad-hd-process-dark",
+                WindowAppearance::Dark,
+                QUAD_HD,
+                selection(),
+            ),
+            ("ultra-hd-dark", WindowAppearance::Dark, ULTRA_HD, vec![]),
             (
                 "ultra-hd-process-light",
-                Theme::light,
+                WindowAppearance::Light,
                 ULTRA_HD,
                 selection(),
             ),
@@ -156,7 +166,7 @@ fn main() -> Result<()> {
                 size,
                 services: SERVICES,
                 actions,
-                ..Scene::new(name, theme)
+                ..Scene::new(name, appearance)
             });
         }
     }
@@ -165,55 +175,58 @@ fn main() -> Result<()> {
     }
     let mut scenes = vec![(
         "information-dark",
-        Theme::dark as fn() -> Theme,
+        WindowAppearance::Dark,
         information::PREFERRED_SIZE,
     )];
     if is_complete {
         scenes.push((
             "information-light",
-            Theme::light,
+            WindowAppearance::Light,
             information::PREFERRED_SIZE,
         ));
-        scenes.push(("information-narrow-dark", Theme::dark, NARROW));
+        scenes.push(("information-narrow-dark", WindowAppearance::Dark, NARROW));
     }
-    for (name, theme, size) in scenes {
-        render_information(name, theme, size, directory)
+    for (name, appearance, size) in scenes {
+        render_information(name, appearance, size, directory)
             .with_context(|| format!("Failed to render {name}"))?;
     }
     Ok(())
 }
 
 /// Creates an app without a display.
-fn app(theme: fn() -> Theme) -> HeadlessAppContext {
-    let text_system = gpui_platform::current_platform(true).text_system();
+fn app() -> HeadlessAppContext {
+    let text_system = gpui_kit::platform::current_platform(true).text_system();
     let mut cx = HeadlessAppContext::with_platform(text_system, Arc::new(Assets), || {
-        gpui_platform::current_headless_renderer()
+        gpui_kit::platform::current_headless_renderer()
     });
     cx.update(|cx| {
-        cx.set_global(theme());
-        actions::init(cx);
+        eagle_eye::init(cx);
+        // The images show the end of each animation.
+        cx.set_reduce_motion(true);
     });
     cx
 }
 
 fn render_information(
     name: &str,
-    theme: fn() -> Theme,
+    appearance: WindowAppearance,
     size: Size<Pixels>,
     directory: &Path,
 ) -> Result<()> {
-    let mut cx = app(theme);
+    let mut cx = app();
     let window = cx.open_window(size, |window, cx| {
-        cx.new(|cx| InformationWindow::new(|_| Task::ready(fixtures::readings()), window, cx))
+        let content =
+            cx.new(|cx| InformationWindow::new(|_| Task::ready(fixtures::readings()), window, cx));
+        cx.new(|cx| Root::new(content, window, cx))
     })?;
     cx.run_until_parked();
     // GPUI announces the appearance of a new window, which replaces the theme.
-    cx.update(|cx| cx.set_global(theme()));
+    cx.update(|cx| theme::apply(appearance, cx));
     save(&mut cx, window.into(), name, directory)
 }
 
 fn render(scene: &Scene, directory: &Path) -> Result<()> {
-    let mut cx = app(scene.theme);
+    let mut cx = app();
     let window = cx.open_window(scene.size, |window, cx| {
         let monitor = cx.new(|_| {
             let snapshots =
@@ -223,11 +236,12 @@ fn render(scene: &Scene, directory: &Path) -> Result<()> {
         monitor.update(cx, |monitor, cx| {
             monitor.change_settings(scene.settings, cx)
         });
-        cx.new(|cx| Workspace::new(monitor, window, cx))
+        let workspace = cx.new(|cx| Workspace::new(monitor, window, cx));
+        cx.new(|cx| Root::new(workspace, window, cx))
     })?;
     cx.run_until_parked();
     // GPUI announces the appearance of a new window, which replaces the theme.
-    cx.update(|cx| cx.set_global((scene.theme)()));
+    cx.update(|cx| theme::apply(scene.appearance, cx));
     for action in &scene.actions {
         cx.update_window(window.into(), |_, window, cx| {
             window.draw(cx).clear(cx);
@@ -235,21 +249,17 @@ fn render(scene: &Scene, directory: &Path) -> Result<()> {
         })?;
         cx.run_until_parked();
     }
-    if let Some(position) = scene.click {
+    if scene.shows_alert_settings {
         cx.update_window(window.into(), |_, window, cx| {
-            window.draw(cx).clear(cx);
-            let press = gpui::MouseDownEvent {
-                position,
-                click_count: 1,
-                ..gpui::MouseDownEvent::default()
-            };
-            let release = gpui::MouseUpEvent {
-                position,
-                click_count: 1,
-                ..gpui::MouseUpEvent::default()
-            };
-            window.dispatch_event(gpui::PlatformInput::MouseDown(press), cx);
-            window.dispatch_event(gpui::PlatformInput::MouseUp(release), cx);
+            window.render_frame(cx);
+            window.within("Section").click(1_usize, cx);
+        })?;
+        cx.run_until_parked();
+    }
+    if !scene.text.is_empty() {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.input(scene.text, cx);
         })?;
         cx.run_until_parked();
     }
@@ -257,12 +267,12 @@ fn render(scene: &Scene, directory: &Path) -> Result<()> {
         cx.update_window(window.into(), |_, window, cx| {
             window.draw(cx).clear(cx);
             let position = point(scene.size.width * x, scene.size.height * y);
-            let event = gpui::MouseMoveEvent {
+            let event = gpui_kit::MouseMoveEvent {
                 position,
                 pressed_button: None,
                 modifiers: Modifiers::default(),
             };
-            window.dispatch_event(gpui::PlatformInput::MouseMove(event), cx);
+            window.dispatch_event(gpui_kit::PlatformInput::MouseMove(event), cx);
         })?;
         cx.run_until_parked();
     }

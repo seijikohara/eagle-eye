@@ -3,10 +3,13 @@
 use std::{ops::Range, rc::Rc, time::SystemTime};
 
 use eagle_eye_metrics::CoreCluster;
-use gpui::{
+use gpui_kit::{
     App, Bounds, Context, Entity, FillOptions, FillRule, Hsla, PathBuilder, PathStyle, Pixels,
-    Point, SharedString, Subscription, TextAlign, Window, canvas, fill, point, prelude::*, px,
-    size,
+    Point, SharedString, Subscription, TextAlign, Window, canvas,
+    component::{ActiveTheme as _, Theme},
+    fill, point,
+    prelude::*,
+    px, size,
 };
 
 use crate::{
@@ -15,7 +18,7 @@ use crate::{
     monitor::Monitor,
     resource::{ChartStyle, Resource, Scale, TimeRange},
     settings::LineShape,
-    theme::{ActiveTheme as _, Theme},
+    theme::DrawingColors as _,
     ui::{scroller::Scroller, text::TextFormat},
 };
 
@@ -173,6 +176,9 @@ fn lane_clusters(resource: Resource, monitor: &Monitor) -> &[CoreCluster] {
 ///
 /// The view is separate from the crosshair. GPUI therefore reuses the drawn
 /// chart while the pointer moves.
+///
+/// The charts of GPUI Kit have no time axis, no areas on both sides of a baseline,
+/// and no line that several charts share.
 pub struct Plot {
     resource: Resource,
     monitor: Entity<Monitor>,
@@ -307,7 +313,8 @@ struct Drawing {
     colors: Vec<Hsla>,
     lane_groups: Vec<LaneGroup>,
     lane_color: Hsla,
-    theme: Theme,
+    grid_color: Hsla,
+    label_color: Hsla,
 }
 
 impl Drawing {
@@ -348,7 +355,8 @@ impl Drawing {
             colors: parts.iter().map(|part| theme.series(part.series)).collect(),
             lane_groups,
             lane_color: theme.resource(resource),
-            theme: theme.clone(),
+            grid_color: theme.chart_grid,
+            label_color: theme.faint(),
         }
     }
 
@@ -361,7 +369,7 @@ impl Drawing {
             areas.chart.origin - point(px(0.), LINE_WIDTH),
             areas.chart.bottom_right() + point(LINE_WIDTH, LINE_WIDTH),
         );
-        window.with_content_mask(Some(gpui::ContentMask { bounds: mask }), |window| {
+        window.with_content_mask(Some(gpui_kit::ContentMask { bounds: mask }), |window| {
             for segment in &self.segments {
                 match self.style {
                     ChartStyle::Stacked => self.paint_stack(segment, areas, time, window),
@@ -385,7 +393,7 @@ impl Drawing {
         {
             let y = self.values.y(value, chart);
             let line = Bounds::new(point(chart.left(), y), size(chart.size.width, px(1.)));
-            window.paint_quad(fill(line, self.theme.grid));
+            window.paint_quad(fill(line, self.grid_color));
             if !areas.has_values || (index == 1 && !has_middle_label) {
                 continue;
             }
@@ -545,7 +553,7 @@ impl Drawing {
                 continue;
             }
             let mark = Bounds::new(point(x, content.bottom()), size(px(1.), px(4.)));
-            window.paint_quad(fill(mark, self.theme.grid));
+            window.paint_quad(fill(mark, self.grid_color));
             self.paint_label(
                 label(system_time(time)).into(),
                 point(x, content.bottom() + px(5.)),
@@ -569,7 +577,7 @@ impl Drawing {
             TextAlign::Left => origin.x,
         };
         let center = origin.y + LABEL_LINE_HEIGHT / 2.;
-        line.paint(left, center, self.theme.text_faint, window);
+        line.paint(left, center, self.label_color, window);
     }
 }
 
