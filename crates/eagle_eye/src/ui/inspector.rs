@@ -3,10 +3,12 @@
 use eagle_eye_metrics::{ProcessDetails, ProcessId, ProcessSample, ProcessState, process_details};
 use gpui_kit::{
     Bounds, Context, Div, Entity, EventEmitter, FontWeight, Hsla, IntoElement, Pixels, Render,
-    Role, SharedString, Subscription, Task, Window, canvas,
+    Role, ScrollHandle, SharedString, Stateful, Subscription, Task, Window, canvas,
     component::{
         ActiveTheme as _, Icon, Sizable as _, Theme,
         button::{Button, ButtonVariants as _},
+        description_list::DescriptionList,
+        scroll::ScrollableElement as _,
     },
     div, fill, img, point,
     prelude::*,
@@ -23,7 +25,7 @@ use crate::{
     trends::RecentUse,
     ui::{
         app_icons::{AppIcons, ProcessIcon},
-        components::{PANEL_PADDING, TITLE_BAND_HEIGHT, controls, fact_row, tooltip},
+        components::{self, PANEL_PADDING, TITLE_BAND_HEIGHT, controls, tooltip},
     },
 };
 
@@ -51,6 +53,7 @@ pub struct Inspector {
     details: Option<ProcessDetails>,
     details_task: Task<()>,
     icons: Entity<AppIcons>,
+    scroll: ScrollHandle,
     _subscription: Subscription,
 }
 
@@ -67,6 +70,7 @@ impl Inspector {
             details_task: Task::ready(()),
             _subscription: cx.observe(&icons, |_, _, cx| cx.notify()),
             icons,
+            scroll: ScrollHandle::new(),
         }
     }
 
@@ -347,11 +351,16 @@ fn paint_chart(
     });
 }
 
-fn render_facts(facts: Vec<(&'static str, String)>, theme: &Theme) -> Div {
-    let rows = facts
-        .into_iter()
-        .map(|(label, value)| fact_row(label, value, LABEL_WIDTH, theme));
-    div().flex().flex_col().gap_1().children(rows)
+/// Shows facts. A long value ends with an ellipsis.
+fn render_facts(facts: Vec<(&'static str, String)>) -> DescriptionList {
+    let facts = facts.into_iter().map(|(label, value)| {
+        let value = div()
+            .truncate()
+            .font_features(tabular_digits())
+            .child(value);
+        (label.into(), value)
+    });
+    components::facts(LABEL_WIDTH, facts)
 }
 
 /// Describes the parent of `process`. The sample can lack the parent.
@@ -476,11 +485,22 @@ impl Render for Inspector {
             .flex_col()
             .size_full()
             .px(PANEL_PADDING)
-            .border_l_1()
-            .border_color(theme.border)
-            .overflow_y_scroll();
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll);
+        let scroll = &self.scroll;
+        let border = theme.border;
+        // The scrollbar covers the panel, so it does not scroll with the content.
+        let with_scrollbar = |panel: Stateful<Div>| {
+            div()
+                .relative()
+                .size_full()
+                .border_l_1()
+                .border_color(border)
+                .child(panel)
+                .vertical_scrollbar(scroll)
+        };
         let Some(process) = &self.process else {
-            return panel.child(render_missing_process(close, theme));
+            return with_scrollbar(panel.child(render_missing_process(close, theme)));
         };
 
         let identity = &process.identity;
@@ -496,10 +516,10 @@ impl Render for Inspector {
             .when(!identity.id.is_kernel(), |this| {
                 this.child(render_buttons())
             })
-            .child(render_facts(self.identity_facts(process), theme))
+            .child(render_facts(self.identity_facts(process)))
             .children(charts.map(|chart| chart.render(theme)))
             .when(!use_facts.is_empty(), |this| {
-                this.child(render_facts(use_facts, theme))
+                this.child(render_facts(use_facts))
             })
             .when(process.usage.is_none(), |this| {
                 this.child(div().text_size(CAPTION).text_color(theme.faint()).child(
@@ -509,7 +529,7 @@ impl Render for Inspector {
             .when_some(self.command(process), |this, command| {
                 this.child(render_command(command.into(), theme))
             });
-        panel.child(title).child(content)
+        with_scrollbar(panel.child(title).child(content))
     }
 }
 

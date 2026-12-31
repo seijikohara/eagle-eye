@@ -207,6 +207,9 @@ mod tests {
     /// The contrast that WCAG 2 requires for the parts of a control and for
     /// graphics.
     const MARK: f32 = 3.;
+    /// The contrast that keeps a selected row visible. The details next to the list
+    /// also show the selection, so the value can be low.
+    const SURFACE: f32 = 1.2;
 
     fn luminance(color: Hsla) -> f32 {
         let Rgba { r, g, b, .. } = color.into();
@@ -234,13 +237,14 @@ mod tests {
                 apply(appearance, cx);
                 let theme = cx.theme();
                 assert_eq!(theme.mode, ThemeMode::from(appearance));
+                // GPUI Kit limits the opacity of the background of a selected row.
+                let selected = theme.background.blend(theme.list_active);
                 let surfaces = [
                     theme.background,
                     theme.title_bar,
                     theme.popover,
                     theme.list_hover,
-                    // Selected rows and buttons
-                    theme.list_active,
+                    selected,
                 ];
                 let on_surfaces = surfaces.into_iter().flat_map(|surface| {
                     [
@@ -249,6 +253,7 @@ mod tests {
                     ]
                 });
                 let others = [
+                    (selected, theme.background, SURFACE),
                     (theme.faint(), theme.background, TEXT),
                     (theme.warning, theme.background, TEXT),
                     (theme.danger, theme.background, TEXT),

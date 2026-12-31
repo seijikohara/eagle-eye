@@ -12,9 +12,9 @@ use std::{
 use gpui_kit::{
     AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable as _,
     InteractiveElement as _, IntoElement, KeyUpEvent, Keystroke, Modifiers, MouseButton,
-    MouseDownEvent, MouseExitEvent, MouseUpEvent, Pixels, Point, Render, TestAppContext,
-    VisualTestContext, Window, WindowHandle, base::Root, component::ActiveTheme as _, point, px,
-    size, test::TestWindowExt as _,
+    MouseDownEvent, MouseExitEvent, MouseUpEvent, Pixels, Point, Render, ScrollDelta, ScrollEvent,
+    TestAppContext, VisualTestContext, Window, WindowHandle, base::Root,
+    component::ActiveTheme as _, point, px, size, test::TestWindowExt as _,
 };
 
 use super::{
@@ -282,6 +282,32 @@ fn the_edit_commands_work_in_the_filter(cx: &mut TestAppContext) {
     assert_eq!(names(&workspace, cx), ["rustc", "rustc"]);
     cx.simulate_keystrokes("cmd-z");
     assert!(names(&workspace, cx).len() > 2);
+}
+
+#[gpui_kit::test]
+fn the_scrollbar_of_the_list_disappears_after_the_scrolling(cx: &mut TestAppContext) {
+    let (_, cx) = open(cx);
+    let requests_frames = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.simulate_next_frame(cx) > 0
+        })
+    };
+    let rows = cx.debug_bounds("process-rows").unwrap();
+    cx.simulate_event(ScrollEvent {
+        position: rows.center(),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-120.))),
+        ..ScrollEvent::default()
+    });
+    let was_active = requests_frames(cx);
+    // The list needs no new frames after the scrollbar disappeared.
+    for _ in 0..10 {
+        cx.executor().advance_clock(Duration::from_secs(1));
+        requests_frames(cx);
+    }
+    assert!(was_active);
+    assert!(!requests_frames(cx));
 }
 
 /// A cursor that blinks would draw the list of processes twice per second.

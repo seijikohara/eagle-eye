@@ -4,7 +4,10 @@ use gpui_kit::{
     Action, AnyWindowHandle, App, ClipboardItem, Context, Div, FocusHandle, FontWeight, Global,
     IntoElement, KeyBinding, Pixels, Render, Role, ScrollHandle, Size, Stateful, Subscription,
     Task, TitlebarOptions, Window, WindowBounds, WindowOptions, canvas,
-    component::{ActiveTheme as _, Sizable as _, Theme, button::Button, input::Copy},
+    component::{
+        ActiveTheme as _, Sizable as _, Theme, button::Button, input::Copy,
+        scroll::ScrollableElement as _,
+    },
     div, fill, linear_color_stop, linear_gradient, point,
     prelude::*,
     px, size,
@@ -14,7 +17,7 @@ use crate::{
     actions,
     information::{Fact, Group, Information, Readings, Section},
     theme::{CAPTION, NUMERAL_FONT, follow_appearance, tabular_digits},
-    ui::components::{PANEL_PADDING, controls, window_root},
+    ui::components::{self, PANEL_PADDING, controls, window_root},
     window_frame::fit,
 };
 
@@ -238,13 +241,20 @@ impl Render for InformationWindow {
                 }))
                 .child(render_header(information, theme))
                 .child(
+                    // The scrollbar covers the facts, so it does not scroll with them.
                     div()
-                        .id("facts")
+                        .relative()
                         .flex_1()
                         .min_h_0()
-                        .overflow_y_scroll()
-                        .track_scroll(&self.scroll_handle)
-                        .child(render_columns(&information.columns, has_columns, theme)),
+                        .child(
+                            div()
+                                .id("facts")
+                                .size_full()
+                                .overflow_y_scroll()
+                                .track_scroll(&self.scroll_handle)
+                                .child(render_columns(&information.columns, has_columns, theme)),
+                        )
+                        .vertical_scrollbar(&self.scroll_handle),
                 )
                 .child(render_fade(self.scroll_handle.clone(), theme)),
             None => content,
@@ -299,6 +309,8 @@ fn render_header(information: &Information, theme: &Theme) -> Div {
 }
 
 /// Fades out the lower edge of the window while the facts continue below it.
+///
+/// GPUI Kit has no such mark, and its scrollbar is visible only during scrolling.
 fn render_fade(scroll_handle: ScrollHandle, theme: &Theme) -> impl IntoElement {
     let background = theme.background;
     canvas(
@@ -382,6 +394,10 @@ fn render_section(section: &Section, theme: &Theme) -> Stateful<Div> {
 
 fn render_group(index: usize, group: &Group, theme: &Theme) -> Stateful<Div> {
     let facts = group.facts.iter().enumerate();
+    let facts = facts.map(|(index, fact)| {
+        let label = fact.label.clone().into();
+        (label, render_value(index, fact, theme))
+    });
     div()
         .id(("group", index))
         .flex()
@@ -391,43 +407,31 @@ fn render_group(index: usize, group: &Group, theme: &Theme) -> Stateful<Div> {
         .when_some(group.name.clone(), |this, name| {
             this.role(Role::Group).aria_label(name.clone()).child(name)
         })
-        .children(facts.map(|(index, fact)| render_fact(index, fact, theme)))
+        .child(components::facts(LABEL_WIDTH, facts))
 }
 
-fn render_fact(index: usize, fact: &Fact, theme: &Theme) -> Stateful<Div> {
+/// Shows the value of a fact. Screen readers also announce its label.
+///
+/// The detail moves to the next line if the first line is too short.
+fn render_value(index: usize, fact: &Fact, theme: &Theme) -> Stateful<Div> {
     div()
         .id(("fact", index))
         .role(Role::ListItem)
         .aria_label(fact.to_string())
         .flex()
-        .gap_3()
-        .child(
+        .flex_wrap()
+        .items_baseline()
+        .gap_x_2()
+        .font_features(tabular_digits())
+        .child(div().max_w_full().child(fact.value.clone()))
+        .children(fact.detail.clone().map(|detail| {
             div()
-                .flex_none()
-                .w(LABEL_WIDTH)
+                .max_w_full()
+                .pb(DETAIL_BASELINE)
+                .text_size(CAPTION)
                 .text_color(theme.muted_foreground)
-                .child(fact.label.clone()),
-        )
-        .child(
-            // The detail moves to the next line if the first line is too short.
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_wrap()
-                .items_baseline()
-                .gap_x_2()
-                .font_features(tabular_digits())
-                .child(div().max_w_full().child(fact.value.clone()))
-                .children(fact.detail.clone().map(|detail| {
-                    div()
-                        .max_w_full()
-                        .pb(DETAIL_BASELINE)
-                        .text_size(CAPTION)
-                        .text_color(theme.muted_foreground)
-                        .child(detail)
-                })),
-        )
+                .child(detail)
+        }))
 }
 
 #[cfg(test)]

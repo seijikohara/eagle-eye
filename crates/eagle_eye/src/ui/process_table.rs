@@ -10,7 +10,9 @@ use gpui_kit::{
     component::{
         ActiveTheme as _, Icon, Selectable as _, Sizable as _, Theme,
         button::{Button, ButtonVariants as _},
+        empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle},
         input::{Input, InputEvent, InputState},
+        scroll::ScrollableElement as _,
     },
     div,
     prelude::{FluentBuilder, *},
@@ -338,14 +340,13 @@ impl ProcessTable {
             )
     }
 
-    fn render_no_match(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        div()
-            .p(PANEL_PADDING)
-            .text_color(cx.theme().muted_foreground)
-            .child(format!(
-                "No process matches “{}”. Press Escape to clear the filter.",
-                self.options.filter
-            ))
+    fn render_no_match(&self) -> impl IntoElement + use<> {
+        let title = format!("No process matches “{}”", self.options.filter);
+        Empty::new().header(
+            EmptyHeader::new()
+                .title(EmptyTitle::new().child(title))
+                .description(EmptyDescription::new().child("Press Escape to clear the filter.")),
+        )
     }
 
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -615,17 +616,23 @@ impl Render for ProcessTable {
                     .child(self.render_header(cx))
                     .map(|this| {
                         if self.rows.is_empty() && !self.options.filter.is_empty() {
-                            this.child(self.render_no_match(cx))
+                            this.child(self.render_no_match())
                         } else {
+                            let rows = uniform_list(
+                                "process-rows",
+                                self.rows.len(),
+                                cx.processor(|this, range, _, cx| this.render_rows(range, cx)),
+                            )
+                            .debug_selector(|| "process-rows".to_owned())
+                            .size_full()
+                            .track_scroll(&self.scroll);
                             this.child(
-                                uniform_list(
-                                    "process-rows",
-                                    self.rows.len(),
-                                    cx.processor(|this, range, _, cx| this.render_rows(range, cx)),
-                                )
-                                .debug_selector(|| "process-rows".to_owned())
-                                .flex_1()
-                                .track_scroll(&self.scroll),
+                                div()
+                                    .relative()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .child(rows)
+                                    .vertical_scrollbar(&self.scroll),
                             )
                         }
                     }),

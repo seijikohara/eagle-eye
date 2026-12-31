@@ -3,7 +3,11 @@
 use gpui_kit::{
     AnyView, App, Div, ElementId, Hsla, MouseButton, Pixels, PromptButton, PromptLevel, Role,
     SharedString, Stateful, Window, canvas,
-    component::{ActiveTheme as _, Theme, tooltip::Tooltip},
+    component::{
+        ActiveTheme as _, Theme,
+        description_list::{DescriptionItem, DescriptionList},
+        tooltip::Tooltip,
+    },
     div,
     prelude::*,
     px, relative,
@@ -11,7 +15,7 @@ use gpui_kit::{
 
 use crate::{
     actions::{About, CloseWindow, Minimize, WINDOW_CONTEXT, Zoom},
-    theme::{BODY, NUMERAL_FONT, tabular_digits},
+    theme::{BODY, NUMERAL_FONT},
     ui::text::TextFormat,
 };
 
@@ -107,31 +111,21 @@ pub fn controls() -> Div {
         .gap_2()
 }
 
-/// Creates a line with a label and its value. A long value ends with an
-/// ellipsis.
-pub fn fact_row(
-    label: impl Into<SharedString>,
-    value: impl Into<SharedString>,
+/// Creates a list of facts. Each fact has a label and an element with its value.
+pub fn facts<V: IntoElement>(
     label_width: Pixels,
-    theme: &Theme,
-) -> Div {
-    div()
-        .flex()
-        .gap_2()
-        .child(
-            div()
-                .flex_none()
-                .w(label_width)
-                .text_color(theme.muted_foreground)
-                .child(label.into()),
-        )
-        .child(
-            div()
-                .flex_1()
-                .truncate()
-                .font_features(tabular_digits())
-                .child(value.into()),
-        )
+    facts: impl IntoIterator<Item = (SharedString, V)>,
+) -> DescriptionList {
+    let facts = facts.into_iter().map(|(label, value)| {
+        // GPUI Kit has its own text size for labels.
+        let label = div().text_size(BODY).child(label).into_any_element();
+        DescriptionItem::new(label).value(value.into_any_element())
+    });
+    DescriptionList::horizontal()
+        .columns(1)
+        .bordered(false)
+        .label_width(label_width)
+        .children(facts)
 }
 
 /// Returns the content for the `tooltip` method of an element, which shows

@@ -64,6 +64,8 @@ struct Scene {
     pointer: Option<(f32, f32)>,
     /// Whether the example shows the settings of the alerts after the actions.
     shows_alert_settings: bool,
+    /// The text that the example types after the actions.
+    text: &'static str,
 }
 
 impl Scene {
@@ -77,6 +79,7 @@ impl Scene {
             actions: Vec::new(),
             pointer: None,
             shows_alert_settings: false,
+            text: "",
         }
     }
 }
@@ -132,6 +135,11 @@ fn main() -> Result<()> {
         scenes.push(Scene {
             actions: vec![Box::new(actions::ToggleAlerts)],
             ..Scene::new("alerts-light", WindowAppearance::Light)
+        });
+        scenes.push(Scene {
+            actions: vec![Box::new(actions::FindProcess)],
+            text: "a name that no process has",
+            ..Scene::new("no-match-light", WindowAppearance::Light)
         });
         let selection = || -> Vec<Box<dyn Action>> {
             vec![Box::new(actions::ToggleTree), Box::new(actions::SelectNext)]
@@ -245,6 +253,13 @@ fn render(scene: &Scene, directory: &Path) -> Result<()> {
         cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);
             window.within("Section").click(1_usize, cx);
+        })?;
+        cx.run_until_parked();
+    }
+    if !scene.text.is_empty() {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.input(scene.text, cx);
         })?;
         cx.run_until_parked();
     }
