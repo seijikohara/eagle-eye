@@ -61,7 +61,8 @@ actions!(
         ToggleSettings,
         /// Returns all borders between the panels to their default positions.
         ResetPanels,
-        /// Returns all settings and borders to their default values.
+        /// Returns the settings of the visible section to their default values.
+        /// The general section also contains the borders.
         RestoreDefaults,
         /// Shows or hides the list of alerts.
         ToggleAlerts,

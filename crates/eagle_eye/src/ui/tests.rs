@@ -33,7 +33,7 @@ use crate::{
     resource::{Resource, TimeRange},
     settings::{
         AlertSettings, BatteryThreshold, BusyTime, ChartMotion, CpuThreshold, GpuThreshold,
-        Settings, UpdateInterval, VolumeThreshold,
+        LineShape, Settings, UpdateInterval, VolumeThreshold,
     },
     theme::{ActiveTheme as _, Theme},
     window_frame::{MIN_SIZE, PREFERRED_SIZE},
@@ -364,25 +364,68 @@ fn a_border_moves_with_the_pointer(cx: &mut TestAppContext) {
     assert_eq!(panels(cx), Arrangement::default());
 }
 
+/// Settings without a default value in either section.
+fn changed_settings() -> Settings {
+    Settings {
+        interval: UpdateInterval::FiveSeconds,
+        motion: ChartMotion::UpTo60Frames,
+        lines: LineShape::Curved,
+        alerts: AlertSettings {
+            switches: [false; Condition::ALL.len()],
+            cpu: CpuThreshold::Low,
+            gpu: GpuThreshold::Low,
+            busy_time: BusyTime::FiveSeconds,
+            volume: VolumeThreshold::FivePercent,
+            battery: BatteryThreshold::FifteenPercent,
+        },
+        panels: Arrangement::default().with(Divider::TopRow, Some(0.5)),
+    }
+}
+
 #[gpui::test]
-fn the_reset_restores_all_settings(cx: &mut TestAppContext) {
+fn the_reset_of_the_panels_keeps_the_settings(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx);
     let monitor = workspace.read_with(cx, |workspace, _| workspace.monitor.clone());
-    let changed = Settings {
-        interval: UpdateInterval::FiveSeconds,
-        panels: Arrangement::default().with(Divider::TopRow, Some(0.5)),
-        ..Settings::default()
-    };
-    let settings = |cx: &VisualTestContext| monitor.read_with(cx, |monitor, _| monitor.settings());
-
+    let changed = changed_settings();
     monitor.update(cx, |monitor, cx| monitor.change_settings(changed, cx));
     cx.dispatch_action(actions::ResetPanels);
-    assert_eq!(settings(cx).panels, Arrangement::default());
-    assert_eq!(settings(cx).interval, UpdateInterval::FiveSeconds);
+    let expected = Settings {
+        panels: Arrangement::default(),
+        ..changed
+    };
+    assert_eq!(
+        monitor.read_with(cx, |monitor, _| monitor.settings()),
+        expected
+    );
+}
+
+#[gpui::test]
+fn the_reset_restores_only_the_visible_section(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    let monitor = workspace.read_with(cx, |workspace, _| workspace.monitor.clone());
+    let settings = |cx: &VisualTestContext| monitor.read_with(cx, |monitor, _| monitor.settings());
+    let changed = changed_settings();
+    let item = show_login_item(FakeLoginItem::new(Status::On), &workspace, cx);
 
     monitor.update(cx, |monitor, cx| monitor.change_settings(changed, cx));
+    click_option(SECTIONS_NAME, 90., cx);
     cx.dispatch_action(actions::RestoreDefaults);
-    assert_eq!(settings(cx), Settings::default());
+    let expected = Settings {
+        alerts: AlertSettings::default(),
+        ..changed
+    };
+    assert_eq!(settings(cx), expected);
+    assert_eq!(item.status(), Status::On);
+
+    monitor.update(cx, |monitor, cx| monitor.change_settings(changed, cx));
+    click_option(SECTIONS_NAME, 12., cx);
+    cx.dispatch_action(actions::RestoreDefaults);
+    let expected = Settings {
+        alerts: changed.alerts,
+        ..Settings::default()
+    };
+    assert_eq!(settings(cx), expected);
+    assert_eq!(item.status(), Status::Off);
 }
 
 #[gpui::test]

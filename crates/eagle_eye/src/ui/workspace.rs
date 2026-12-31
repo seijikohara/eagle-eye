@@ -22,7 +22,7 @@ use crate::{
         panel::Panel,
         process_table::ProcessTable,
         scroller::Scroller,
-        title_bar::{Popover, TitleBar},
+        title_bar::{Popover, SettingsSection, TitleBar},
     },
     window_frame::WindowFrame,
 };
@@ -120,6 +120,31 @@ impl Workspace {
                 monitor.change_settings(Settings { panels, ..settings }, cx);
             }
         });
+    }
+
+    /// Restores the settings of the visible section. The borders belong to the
+    /// general settings.
+    fn restore_defaults(&mut self, cx: &mut Context<Self>) {
+        let section = self.title_bar.read(cx).section;
+        self.monitor.update(cx, |monitor, cx| {
+            let settings = monitor.settings();
+            let defaults = Settings::default();
+            let restored = match section {
+                SettingsSection::General => Settings {
+                    alerts: settings.alerts,
+                    ..defaults
+                },
+                SettingsSection::Alerts => Settings {
+                    alerts: defaults.alerts,
+                    ..settings
+                },
+            };
+            monitor.change_settings(restored, cx);
+        });
+        if section == SettingsSection::General {
+            self.title_bar
+                .update(cx, |title_bar, cx| title_bar.change_login_item(false, cx));
+        }
     }
 
     /// Covers a border with an area that the pointer can grab. The area is
@@ -346,13 +371,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ResetPanels, _, cx| {
                 this.arrange_panels(|_| Arrangement::default(), cx);
             }))
-            .on_action(cx.listener(|this, _: &RestoreDefaults, _, cx| {
-                this.monitor.update(cx, |monitor, cx| {
-                    monitor.change_settings(Settings::default(), cx);
-                });
-                this.title_bar
-                    .update(cx, |title_bar, cx| title_bar.change_login_item(false, cx));
-            }))
+            .on_action(cx.listener(|this, _: &RestoreDefaults, _, cx| this.restore_defaults(cx)))
             .on_drag_move(
                 cx.listener(|this, drag: &DragMoveEvent<Divider>, window, cx| {
                     let divider = *drag.drag(cx);

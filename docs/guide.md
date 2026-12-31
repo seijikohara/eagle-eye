@@ -169,7 +169,8 @@ Drag a border to change the size of the panels next to it.
 | One border | Double-click the border |
 | All borders | **Window** > **Reset Panel Sizes** |
 | The window | **Window** > **Reset Window Size and Position** |
-| All settings and borders | **Restore defaults** in the settings |
+| The settings in **General**, and all borders | **Restore defaults** in the section **General** |
+| The settings in **Alerts** | **Restore defaults** in the section **Alerts** |
 
 ### Settings of the alerts
 
