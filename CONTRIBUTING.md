@@ -41,19 +41,38 @@ The [README](README.md#performance) contains the results of the whole app.
 | `.github/workflows/nightly.yml` | Replaces the nightly build |
 | `.github/workflows/release.yml` | Publishes a release |
 
+## Sign the app with your own certificate
+
+By default, `script/bundle` creates an ad hoc signature.
+macOS cannot recognize two builds with an ad hoc signature as the same app.
+A certificate from your own keychain gives your builds the same identity on your own Mac:
+
+1. Open **Keychain Access**, and select **Keychain Access** > **Certificate Assistant** > **Create a Certificate**.
+2. Enter a name, such as `Eagle Eye Development`.
+3. Select the identity type **Self Signed Root**.
+4. Select the certificate type **Code Signing**.
+5. Run the script with the name of the certificate:
+
+   ```sh
+   CODESIGN_IDENTITY="Eagle Eye Development" script/bundle
+   ```
+
+> [!CAUTION]
+> Never add a certificate or its private key to the repository.
+
 ## Branches
 
-| Branch | Content | A new commit publishes |
+| Branch | Content | Effect of each new commit |
 | --- | --- | --- |
-| `develop` | The latest state. This is the default branch. | The prerelease `nightly`, which replaces the previous one |
-| `main` | The released state | A release with a new tag |
+| `develop` | The latest state. `develop` is the default branch. | A workflow replaces the prerelease `nightly`. |
+| `main` | The released state | A workflow publishes a release with a new tag. |
 
 To submit a change:
 
 1. Create a branch from `develop`.
-2. Use [Conventional Commits](https://www.conventionalcommits.org) for the commit messages.
+2. Write the commit messages in the format of [Conventional Commits](https://www.conventionalcommits.org).
 3. Open a pull request to `develop`.
-4. Merge the pull request with **Squash and merge** or **Rebase and merge** after the check succeeds.
+4. After the check succeeds, merge the pull request with **Squash and merge** or **Rebase and merge**.
 
 ## Publish a release
 
@@ -63,30 +82,41 @@ To submit a change:
    gh pr create --base main --head develop --title "Release" --body ""
    ```
 
-2. Merge the pull request with **Create a merge commit** after the check succeeds.
+2. After the check succeeds, merge the pull request with **Create a merge commit**.
 
 The release workflow then tests the commit, builds the app, and creates the tag and the release.
-The tag has the format `vYYYY.MM.DD-N`, for example `v2026.12.25-1`.
-The date is the date in Japan. `N` counts the releases of that day and starts at 1.
 
-To build the same commit again, run `gh workflow run release.yml --ref main`.
-The new release gets the next number.
+- **Format of the tag:** `vYYYY.MM.DD-N`, for example `v2026.12.28-1`
+- **Date:** The date in Japan at the start of the workflow
+- **Number:** `N` counts the releases of the date and starts at 1.
 
-The [Homebrew tap](https://github.com/seijikohara/homebrew-tap) looks for a new release once a day.
-To update the cask immediately, run `gh workflow run update.yml --repo seijikohara/homebrew-tap`.
-
-If the release workflow fails, no release appears. Correct the cause, and run the workflow again.
-If the nightly workflow fails, the previous nightly build stays available.
+| Situation | Action |
+| --- | --- |
+| You want to build the same commit again. | Run `gh workflow run release.yml --ref main`. The release gets the next number. |
+| You want to update the cask before the daily update of the [Homebrew tap](https://github.com/seijikohara/homebrew-tap). | Run `gh workflow run update.yml --repo seijikohara/homebrew-tap`. |
+| The release workflow fails. | Correct the cause, and run the workflow again. A failed workflow publishes no release. |
+| The nightly workflow fails. | Correct the cause, and run the workflow again. The previous nightly build stays available. |
 
 ## Protected branches and tags
 
 [Rulesets](https://github.com/seijikohara/eagle-eye/rules) protect the branches and the release tags.
-They apply to everyone, including administrators.
+The rules apply to everyone, including administrators.
 
 | Ruleset | Target | Rules |
 | --- | --- | --- |
-| `develop` | `develop` | No deletion and no force push. Changes need a pull request, a successful check, and a linear history. |
-| `main` | `main` | No deletion and no force push. Changes need a pull request, a successful check, and a merge commit. |
-| `release tags` | `v*` | A tag cannot move, and nobody can delete it. |
+| `develop` | `develop` | No deletion and no force push. A change needs a pull request, a successful check, and a linear history. |
+| `main` | `main` | No deletion and no force push. A change needs a pull request, a successful check, and a merge commit. |
+| `release tags` | `v*` | Nobody can move or delete a tag. |
 
-The tag `nightly` has no protection, because it moves with each nightly build.
+The tag `nightly` has no protection, because each nightly build moves the tag.
+
+## Write the documents
+
+The [document standard](https://github.com/seijikohara/homebrew-tap/blob/main/docs/document-standard.md) applies to all apps of the Homebrew tap.
+The most important rules:
+
+- **Sentences:** Write one fact in each sentence, in the active voice, with at most 25 words.
+- **Nouns:** Repeat the noun instead of a demonstrative such as `this` or `those`.
+- **Facts:** State measured values and conditions. Do not state an opinion or a guess.
+- **Form:** Prefer a list or a table to a long explanation.
+- **README:** Describe what the app does for its user. Technical elements belong in `CONTRIBUTING.md`.

@@ -31,13 +31,14 @@ It is a native app, written in Rust. [GPUI](https://gpui.rs) draws the window on
 
 ## Install
 
-You need a Mac with Apple silicon and macOS 13 or later.
-Eagle Eye does not support Macs with an Intel processor.
-Development and tests use macOS 26. Earlier versions are untested.
+| Requirement | Value |
+| --- | --- |
+| Mac | Apple silicon. Eagle Eye does not support an Intel processor. |
+| macOS | 13 or later. Development and tests use macOS 26, and earlier versions are untested. |
 
 ### Install with Homebrew
 
-1. Run this command:
+1. Run the command:
 
    ```sh
    brew install --cask seijikohara/tap/eagle-eye
@@ -45,56 +46,63 @@ Development and tests use macOS 26. Earlier versions are untested.
 
 2. [Approve the app](#approve-the-app).
 
-To update the app, run `brew upgrade --cask eagle-eye`.
-The cask contains a new release within one day.
+| Task | Command |
+| --- | --- |
+| Update the app | `brew upgrade --cask eagle-eye` |
+| Remove the app | `brew uninstall --cask eagle-eye` |
+| Remove the app and your settings | `brew uninstall --zap --cask eagle-eye` |
+| Install the nightly build | `brew install --cask seijikohara/tap/eagle-eye@nightly` |
+| Update the nightly build | `brew upgrade --cask eagle-eye@nightly` |
 
-To remove the app, run `brew uninstall --cask eagle-eye`.
-With the option `--zap`, Homebrew also removes your settings.
-
-For the nightly build, use the cask `seijikohara/tap/eagle-eye@nightly` instead.
-It contains the latest commit of the `develop` branch.
-A nightly build has no version for Homebrew, so `brew upgrade` skips it unless you name the cask.
-You can install only one of the two casks.
+- **Release:** The cask contains a new release within one day.
+- **Nightly build:** The build contains the latest commit of the `develop` branch. `brew upgrade` skips the build unless you name the cask, because the build has no version.
+- **One cask:** You can install only one of the two casks at the same time.
 
 ### Install without Homebrew
 
-1. Download one of these builds:
+1. Download a build:
 
    | Build | Content | Download |
    | --- | --- | --- |
    | Release | The latest release, from the `main` branch | [`EagleEye-arm64.zip`](https://github.com/seijikohara/eagle-eye/releases/latest/download/EagleEye-arm64.zip) |
    | Nightly | The latest commit of the `develop` branch | [`EagleEye-nightly-arm64.zip`](https://github.com/seijikohara/eagle-eye/releases/download/nightly/EagleEye-nightly-arm64.zip) |
 
-2. Open the archive, and move **Eagle Eye** to the **Applications** folder.
-3. [Approve the app](#approve-the-app).
+2. Open the archive.
+3. Move **Eagle Eye** to the **Applications** folder.
+4. [Approve the app](#approve-the-app).
 
-To update the app, repeat these steps. Eagle Eye does not update itself.
+> [!NOTE]
+> Eagle Eye does not update itself. To update the app, repeat the steps.
 
 ### Approve the app
 
-Apple has not notarized Eagle Eye, so macOS blocks the first start.
-Notarization needs a paid Apple Developer account, which this project does not have.
-Approve the app only if you trust this repository:
+macOS blocks the first start of Eagle Eye, because Apple has not notarized the app.
 
-1. Open **Eagle Eye**, and close the warning.
-2. Open **System Settings**, and select **Privacy & Security**.
-3. Scroll down to **Security**, and select **Open Anyway** next to the message about Eagle Eye. The button disappears about one hour after step 1.
-4. Enter your login password.
+- **Reason:** The notarization needs a paid Apple Developer account, which the project does not have.
+- **Repetition:** macOS asks again after each update, because macOS cannot recognize two builds as the same app.
 
-macOS asks again after each update, because it cannot recognize two builds as the same app.
-[Apple describes these steps](https://support.apple.com/en-us/102445) in more detail.
+> [!IMPORTANT]
+> Approve the app only if you trust the repository.
+
+1. Open **Eagle Eye**. macOS shows a warning.
+2. In the warning, select **Done**, not **Move to Trash**.
+3. Open **System Settings** > **Privacy & Security**.
+4. Under **Security**, select **Open Anyway** next to the message about Eagle Eye. The button disappears about one hour after step 1.
+5. Enter your login password.
+
+Apple describes the steps in [Safely open apps on your Mac](https://support.apple.com/en-us/102445).
 
 ### Verify the download
 
 GitHub signs a record of the origin of each build.
-To make sure that this repository produced your download, run this command before you open the archive:
+Before you open the archive, run the command to make sure that the repository produced your download:
 
 ```sh
 gh attestation verify EagleEye-arm64.zip --repo seijikohara/eagle-eye
 ```
 
-For the nightly build, use the name of its archive.
-If the command reports an error, delete the archive and download it again.
+- **Nightly build:** Use the name of the nightly archive, `EagleEye-nightly-arm64.zip`.
+- **Error:** If the command reports an error, delete the archive, and download the archive again.
 
 ## First steps
 
@@ -162,5 +170,5 @@ Four terminal monitors influenced Eagle Eye:
 
 ## License
 
-Eagle Eye uses the [MIT license](LICENSE).
-The app bundle contains the licenses of all dependencies in `Contents/Resources/ThirdPartyLicenses.txt`.
+- **Eagle Eye:** [MIT license](LICENSE)
+- **Dependencies:** The app contains the licenses in `Contents/Resources/ThirdPartyLicenses.txt`.
