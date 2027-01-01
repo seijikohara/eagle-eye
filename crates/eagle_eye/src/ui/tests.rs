@@ -7,9 +7,11 @@ use std::{
     io::{self, Write as _},
     path::PathBuf,
     rc::Rc,
+    sync::Arc,
     time::Duration,
 };
 
+use eagle_eye_metrics::Snapshot;
 use gpui_kit::{
     AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable as _,
     InteractiveElement as _, IntoElement, KeyUpEvent, Keystroke, Modifiers, MouseButton,
@@ -31,7 +33,7 @@ use super::{
 use crate::{
     actions::{self, MenuState},
     alerts::Condition,
-    facts::host_summary,
+    facts::{facts, host_summary, leaders},
     fixtures, format,
     history::{Millis, system_time},
     login_item::{LoginItem as _, Status, fake::FakeLoginItem},
@@ -761,6 +763,96 @@ fn voiceover_reads_the_texts_of_the_popovers(cx: &mut TestAppContext) {
         ],
         cx,
     );
+}
+
+/// Returns the latest sample that the window shows.
+fn shown_snapshot(workspace: &Entity<Workspace>, cx: &VisualTestContext) -> Arc<Snapshot> {
+    workspace.read_with(cx, |workspace, cx| {
+        let snapshot = workspace.monitor.read(cx).snapshot();
+        snapshot.unwrap().clone()
+    })
+}
+
+#[gpui_kit::test]
+fn voiceover_reads_the_values_of_the_visible_rows(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    let tree = accessibility_tree(cx);
+    let nodes = tree["nodes"].as_object().unwrap().values();
+    let described: BTreeMap<_, _> = nodes
+        .filter_map(|node| {
+            let description = node["aria"]["description"].as_str()?;
+            let index = node["aria"]["row_index"].as_u64()? as usize;
+            Some((index, description))
+        })
+        .collect();
+    workspace.read_with(cx, |workspace, cx| {
+        let table = workspace.process_table.read(cx);
+        assert!(!described.is_empty() && described.len() < table.rows.len());
+        for (index, description) in described {
+            let cells: Vec<_> = table
+                .columns
+                .iter()
+                .filter(|placement| placement.column != Column::Name)
+                .map(|placement| {
+                    let column = placement.column;
+                    let value = table.cell(column, &table.rows[index], cx).text;
+                    // The header of the column contains the percent sign of its values.
+                    let (name, unit) = match column.label().strip_suffix(" %") {
+                        Some(name) => (name, "%"),
+                        None => (column.label(), ""),
+                    };
+                    format!("{name} {value}{unit}")
+                })
+                .collect();
+            assert_eq!(description, cells.join(", "));
+        }
+    });
+}
+
+#[gpui_kit::test]
+fn voiceover_reads_the_drawn_readings(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    let snapshot = shown_snapshot(&workspace, cx);
+    let resource = Resource::Cpu;
+    let facts = facts(resource, &snapshot, &fixtures::host());
+    let leaders = leaders(resource, &snapshot, 1);
+    let user = resource.parts()[0];
+    let expected = [
+        format!("{}: {}", facts[0].label, facts[0].value),
+        "Top processes".to_owned(),
+        format!("{}: {}", leaders[0].name, leaders[0].value),
+        format!("User: {}", resource.part_value(user, &snapshot)),
+    ];
+    expect_spoken(&expected.each_ref().map(String::as_str), cx);
+
+    // The smallest panels have a single line for the busiest process.
+    cx.simulate_resize(MIN_SIZE);
+    cx.run_until_parked();
+    let leader = format!("Top, {}: {}", leaders[0].name, leaders[0].value);
+    expect_spoken(&[&leader], cx);
+}
+
+#[gpui_kit::test]
+fn voiceover_reads_the_range_of_each_chart(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    let snapshot = shown_snapshot(&workspace, cx);
+    let tree = accessibility_tree(cx);
+    let nodes = tree["nodes"].as_object().unwrap();
+    for (resource, range) in [
+        (Resource::Cpu, "Up to 100%"),
+        (Resource::Energy, "Up to 20 W"),
+        (
+            Resource::Network,
+            "Received up to 10.0 MB/s, Sent up to 2.50 MB/s",
+        ),
+    ] {
+        let name = format!("{} history", resource.label());
+        let mut charts = nodes.values().filter(|node| node["aria"]["label"] == name);
+        let chart = &charts.next().unwrap()["aria"];
+        assert!(charts.next().is_none());
+        assert_eq!(chart["value"], resource.headline(&snapshot));
+        assert_eq!(chart["description"], range);
+    }
 }
 
 /// VoiceOver treats a text with a new ID as another text, and loses its place.

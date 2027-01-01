@@ -6,7 +6,7 @@ use eagle_eye_metrics::Snapshot;
 use gpui_kit::{
     App, Bounds, Context, CursorStyle, DispatchPhase, Entity, Hitbox, HitboxBehavior, Hsla,
     IntoElement, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    Point, Render, Role, StyleRefinement, Subscription, Window, anchored, canvas,
+    Point, Render, Role, Size, StyleRefinement, Subscription, Window, anchored, canvas,
     component::{ActiveTheme as _, ThemeStyled as _},
     deferred, div, fill, point,
     prelude::*,
@@ -40,6 +40,8 @@ pub struct Timeline {
     monitor: Entity<Monitor>,
     pub(super) crosshair: Entity<Crosshair>,
     plot: Entity<Plot>,
+    /// The size that the panel gives to the chart.
+    pub(super) size: Size<Pixels>,
     /// The upper left corner of the readout in the window.
     readout_origin: Point<Pixels>,
     is_scrubbing: bool,
@@ -69,6 +71,7 @@ impl Timeline {
             plot: cx.new(|cx| Plot::new(resource, monitor.clone(), &scroller, cx)),
             monitor,
             crosshair,
+            size: Size::default(),
             readout_origin: Point::default(),
             is_scrubbing: false,
             _observations: observations,
@@ -342,9 +345,18 @@ fn listen(timeline: &Entity<Timeline>, areas: PlotAreas, hitbox: &Hitbox, window
 }
 
 impl Render for Timeline {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let resource = self.resource;
-        let description = self
+        // The plot keeps the prepared content, and then draws it.
+        let axis = window
+            .is_a11y_active()
+            .then(|| {
+                let size = self.size;
+                self.plot
+                    .update(cx, |plot, cx| plot.axis_description(size, cx))
+            })
+            .flatten();
+        let headline = self
             .monitor
             .read(cx)
             .snapshot()
@@ -354,7 +366,8 @@ impl Render for Timeline {
             .id("timeline")
             .role(Role::Figure)
             .aria_label(format!("{} history", resource.label()))
-            .aria_value(description)
+            .aria_value(headline)
+            .when_some(axis, |this, axis| this.aria_description(axis))
             .relative()
             .size_full()
             // The plot has no accessibility node, so GPUI can always reuse its drawing.

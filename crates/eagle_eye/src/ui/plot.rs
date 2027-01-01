@@ -5,7 +5,7 @@ use std::{ops::Range, rc::Rc, time::SystemTime};
 use eagle_eye_metrics::CoreCluster;
 use gpui_kit::{
     App, Bounds, Context, Entity, FillOptions, FillRule, Hsla, PathBuilder, PathStyle, Pixels,
-    Point, SharedString, Subscription, TextAlign, Window, canvas,
+    Point, SharedString, Size, Subscription, TextAlign, Window, canvas,
     component::{ActiveTheme as _, Theme},
     fill, point,
     prelude::*,
@@ -216,6 +216,24 @@ impl Plot {
         cx.notify();
     }
 
+    /// Describes the upper end of the value axis, or the ends of both directions. It
+    /// is `None` if a chart with the given `size` has no value labels.
+    pub(super) fn axis_description(&mut self, size: Size<Pixels>, cx: &App) -> Option<String> {
+        let (areas, drawing) = self.prepare(Bounds::new(Point::default(), size), cx);
+        let (values, scale) = (drawing.values, drawing.scale);
+        let ends = match drawing.style {
+            ChartStyle::Stacked => format!("Up to {}", scale.axis_label(values.top)),
+            ChartStyle::Mirrored => {
+                let parts = self.resource.parts().iter();
+                let ends = parts.zip([values.top, values.bottom]).map(|(part, value)| {
+                    format!("{} up to {}", part.label, scale.axis_label(value))
+                });
+                ends.collect::<Vec<_>>().join(", ")
+            }
+        };
+        areas.has_values.then_some(ends)
+    }
+
     fn prepare(&mut self, bounds: Bounds<Pixels>, cx: &App) -> (PlotAreas, Rc<Drawing>) {
         let monitor = self.monitor.read(cx);
         let areas = PlotAreas::new(
@@ -404,8 +422,7 @@ impl Drawing {
                 _ => y - LABEL_LINE_HEIGHT,
             };
             self.paint_label(
-                // The direction shows the sign.
-                self.scale.label(value.abs()).into(),
+                self.scale.axis_label(value).into(),
                 point(chart.right() + px(8.), label_y),
                 TextAlign::Left,
                 window,

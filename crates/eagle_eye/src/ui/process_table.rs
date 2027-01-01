@@ -363,14 +363,36 @@ impl ProcessTable {
             }))
     }
 
-    fn render_rows(&mut self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn render_rows(
+        &mut self,
+        range: Range<usize>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         range
             .filter_map(|index| Some((index, self.rows.get(index)?)))
             .map(|(index, row)| {
                 let icon = self.process_icon(&row.process, cx);
-                self.render_row(index, row, icon, cx).into_any_element()
+                let element = self.render_row(index, row, icon, cx);
+                element
+                    .when(window.is_a11y_active(), |this| {
+                        this.aria_description(self.describe(&row.process))
+                    })
+                    .into_any_element()
             })
             .collect()
+    }
+
+    /// Returns the values in a row for VoiceOver, in the order of the columns.
+    fn describe(&self, process: &ProcessSample) -> String {
+        let columns = self.columns.iter().map(|placement| placement.column);
+        let cells = columns
+            // The row has the name of the process as its own name.
+            .filter(|&column| column != Column::Name)
+            .map(|column| (column.name(), column.text_with_unit(process)))
+            .filter(|(_, text)| !text.is_empty())
+            .map(|(name, text)| format!("{name} {text}"));
+        cells.collect::<Vec<_>>().join(", ")
     }
 
     /// Returns the view next to the table, or `None` if no process is selected.
@@ -390,7 +412,7 @@ impl ProcessTable {
         row: &Row,
         icon: ProcessIcon,
         cx: &Context<Self>,
-    ) -> impl IntoElement + use<> {
+    ) -> Stateful<Div> {
         let theme = cx.theme();
         let id = row.process.identity.id;
         let is_selected = self.selected == Some(id);
@@ -565,7 +587,7 @@ impl Render for ProcessTable {
                 let rows = uniform_list(
                     "process-rows",
                     self.rows.len(),
-                    cx.processor(|this, range, _, cx| this.render_rows(range, cx)),
+                    cx.processor(|this, range, window, cx| this.render_rows(range, window, cx)),
                 )
                 .debug_selector(|| "process-rows".to_owned())
                 .size_full()

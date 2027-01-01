@@ -114,6 +114,14 @@ pub fn controls() -> Div {
         .gap_2()
 }
 
+/// Creates an empty element that VoiceOver reads as `text`.
+///
+/// GPUI creates no accessibility node for a text that a view draws directly. The
+/// view places the element above such a text, but only while VoiceOver runs.
+pub fn drawn_text(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Stateful<Div> {
+    div().id(id).role(Role::Label).aria_value(text)
+}
+
 /// Creates a list of facts. Each fact has a label and an element with its value.
 ///
 /// VoiceOver does not read the label on its own. The name of the value must contain

@@ -363,7 +363,7 @@ fn render_facts(facts: Vec<(&'static str, String)>) -> DescriptionList {
         let value = div()
             .id((ElementId::from(label), "fact"))
             .role(Role::Label)
-            .aria_label(format!("{label}: {value}"))
+            .aria_value(format!("{label}: {value}"))
             .truncate()
             .font_features(tabular_digits())
             .child(value);
@@ -515,30 +515,33 @@ impl Render for Inspector {
         let identity = &process.identity;
         let charts = charts(process, &self.recent_use).into_iter();
         let use_facts = self.use_facts(process);
+        let restriction = "macOS shows the other readings of this process only to administrators.";
         let title = render_title(identity.name.clone(), process_icon, close, theme);
-        let content =
-            div()
-                .flex()
-                .flex_col()
-                .flex_none()
-                .gap_3()
-                .pb_4()
-                .when(!identity.id.is_kernel(), |this| {
-                    this.child(render_buttons())
-                })
-                .child(render_facts(self.identity_facts(process)))
-                .children(charts.map(|chart| chart.render(theme)))
-                .when(!use_facts.is_empty(), |this| {
-                    this.child(render_facts(use_facts))
-                })
-                .when(process.usage.is_none(), |this| {
-                    this.child(div().text_size(CAPTION).text_color(theme.faint()).child(text!(
-                    "macOS shows the other readings of this process only to administrators."
-                )))
-                })
-                .when_some(self.command(process), |this, command| {
-                    this.child(render_command(command.into(), theme))
-                });
+        let content = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap_3()
+            .pb_4()
+            .when(!identity.id.is_kernel(), |this| {
+                this.child(render_buttons())
+            })
+            .child(render_facts(self.identity_facts(process)))
+            .children(charts.map(|chart| chart.render(theme)))
+            .when(!use_facts.is_empty(), |this| {
+                this.child(render_facts(use_facts))
+            })
+            .when(process.usage.is_none(), |this| {
+                this.child(
+                    div()
+                        .text_size(CAPTION)
+                        .text_color(theme.faint())
+                        .child(text!(restriction)),
+                )
+            })
+            .when_some(self.command(process), |this, command| {
+                this.child(render_command(command.into(), theme))
+            });
         with_scrollbar(panel.child(title).child(content))
     }
 }
