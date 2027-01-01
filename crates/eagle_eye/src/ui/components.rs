@@ -115,6 +115,9 @@ pub fn controls() -> Div {
 }
 
 /// Creates a list of facts. Each fact has a label and an element with its value.
+///
+/// VoiceOver does not read the label on its own. The name of the value must contain
+/// the label.
 pub fn facts<V: IntoElement>(
     label_width: Pixels,
     facts: impl IntoIterator<Item = (SharedString, V)>,

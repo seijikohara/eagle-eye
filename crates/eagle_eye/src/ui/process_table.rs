@@ -16,7 +16,7 @@ use gpui_kit::{
     },
     div,
     prelude::{FluentBuilder, *},
-    px, uniform_list,
+    px, text, uniform_list,
 };
 
 use crate::{
@@ -273,7 +273,7 @@ impl ProcessTable {
     }
 
     /// Describes how many processes the list shows.
-    fn count(&self, cx: &App) -> String {
+    pub(super) fn count(&self, cx: &App) -> String {
         if !self.options.filter.is_empty() {
             format!("{} of {}", self.rows.len(), self.total)
         } else if self.monitor.read(cx).shows_every_process() {
@@ -297,8 +297,10 @@ impl ProcessTable {
         let title = format!("No process matches “{}”", self.options.filter);
         Empty::new().header(
             EmptyHeader::new()
-                .title(EmptyTitle::new().child(title))
-                .description(EmptyDescription::new().child("Press Escape to clear the filter.")),
+                .title(EmptyTitle::new().child(text!(title)))
+                .description(
+                    EmptyDescription::new().child(text!("Press Escape to clear the filter.")),
+                ),
         )
     }
 
@@ -630,7 +632,7 @@ impl Render for Toolbar {
                     .debug_selector(|| "process-table-title".to_owned())
                     .flex_none()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Processes"),
+                    .child(text!("Processes")),
             )
             .when(width >= MIN_WIDTH_FOR_COUNT, |this| {
                 this.child(
@@ -638,7 +640,7 @@ impl Render for Toolbar {
                         .flex_none()
                         .text_color(theme.muted_foreground)
                         .font_features(tabular_digits())
-                        .child(self.count.clone()),
+                        .child(text!(self.count.clone())),
                 )
             })
             .child(

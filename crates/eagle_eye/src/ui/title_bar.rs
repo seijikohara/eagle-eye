@@ -4,8 +4,8 @@ use std::rc::Rc;
 
 use eagle_eye_metrics::HostInfo;
 use gpui_kit::{
-    Anchor, App, Context, Div, Entity, FontWeight, Hsla, IntoElement, KeyDownEvent, Pixels, Render,
-    Role, SharedString, Stateful, Subscription, TestSupportExt as _, Window,
+    Anchor, App, Context, Div, ElementId, Entity, FontWeight, Hsla, IntoElement, KeyDownEvent,
+    Pixels, Render, Role, SharedString, Stateful, Subscription, TestSupportExt as _, Text, Window,
     base::actions::Confirm,
     component::{
         ActiveTheme as _, Icon, Sizable as _, TitleBar as KitTitleBar,
@@ -19,7 +19,7 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    px,
+    px, text,
 };
 
 use crate::{
@@ -246,14 +246,14 @@ impl TitleBar {
                 div()
                     .flex_none()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(host.chip.clone()),
+                    .child(text!(host.chip.clone())),
             )
             .child(
                 div()
                     .truncate()
                     .text_size(CAPTION)
                     .text_color(theme.muted_foreground)
-                    .child(host_summary(host)),
+                    .child(text!(host_summary(host))),
             )
     }
 
@@ -346,12 +346,9 @@ impl TitleBar {
                     settings.lines = lines;
                 }),
             ))
-            .child(
-                div()
-                    .text_size(CAPTION)
-                    .text_color(muted)
-                    .child("More frames, shorter intervals, and curves use more energy."),
-            )
+            .child(div().text_size(CAPTION).text_color(muted).child(text!(
+                "More frames, shorter intervals, and curves use more energy."
+            )))
             .child(Separator::horizontal())
             .child(self.render_login_item(cx))
     }
@@ -488,11 +485,10 @@ impl TitleBar {
                 this.child(
                     Empty::new().header(
                         EmptyHeader::new()
-                            .title(EmptyTitle::new().child("No alerts"))
-                            .description(
-                                EmptyDescription::new()
-                                    .child("Eagle Eye found no unusual condition since its start."),
-                            ),
+                            .title(EmptyTitle::new().child(text!("No alerts")))
+                            .description(EmptyDescription::new().child(text!(
+                                "Eagle Eye found no unusual condition since its start."
+                            ))),
                     ),
                 )
             })
@@ -599,6 +595,9 @@ fn index_of<T: PartialEq>(options: &[T], selected: T) -> usize {
 }
 
 /// Creates a line with the options for the limit of an alert.
+///
+/// VoiceOver reads `name` as the name of the options, so the text has no node of its
+/// own.
 fn limit_row(name: &'static str, options: Stateful<Div>, text_color: Hsla) -> Div {
     div()
         .flex()
@@ -614,8 +613,15 @@ fn setting(
     name: &'static str,
     explanation: Option<(SharedString, Hsla)>,
     control: impl IntoElement,
-) -> Div {
+) -> Stateful<Div> {
+    // The control has the same name. An explanation before the control needs the name
+    // for its context.
+    let title = match explanation {
+        Some(_) => text!(name),
+        None => Text::new_inaccessible(name.into()),
+    };
     div()
+        .id((ElementId::from(name), "setting"))
         .flex()
         .items_start()
         .justify_between()
@@ -627,12 +633,13 @@ fn setting(
                 .flex_1()
                 .min_w_0()
                 .gap_0p5()
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
-                .children(
-                    explanation.map(|(text, color)| {
-                        div().text_size(CAPTION).text_color(color).child(text)
-                    }),
-                ),
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                .children(explanation.map(|(text, color)| {
+                    div()
+                        .text_size(CAPTION)
+                        .text_color(color)
+                        .child(text!(text))
+                })),
         )
         .child(div().flex_none().child(control))
 }
@@ -687,7 +694,10 @@ impl Render for TitleBar {
                         .flex_none()
                         .text_color(theme.muted_foreground)
                         .font_features(tabular_digits())
-                        .child(format!("Paused at {}", format::clock(system_time(time)))),
+                        .child(text!(format!(
+                            "Paused at {}",
+                            format::clock(system_time(time))
+                        ))),
                 )
             })
             .child(controls)

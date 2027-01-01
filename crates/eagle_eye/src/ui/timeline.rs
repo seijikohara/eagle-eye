@@ -4,13 +4,13 @@ use std::{mem, sync::Arc};
 
 use eagle_eye_metrics::Snapshot;
 use gpui_kit::{
-    App, Bounds, Context, CursorStyle, DispatchPhase, Entity, Hitbox, HitboxBehavior, IntoElement,
-    MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
-    Render, Role, StyleRefinement, Subscription, Window, anchored, canvas,
+    App, Bounds, Context, CursorStyle, DispatchPhase, Entity, Hitbox, HitboxBehavior, Hsla,
+    IntoElement, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    Point, Render, Role, StyleRefinement, Subscription, Window, anchored, canvas,
     component::{ActiveTheme as _, ThemeStyled as _},
     deferred, div, fill, point,
     prelude::*,
-    px, size,
+    px, size, text,
 };
 
 use crate::{
@@ -182,8 +182,9 @@ impl Timeline {
             .marked_sample(cx)
             .filter(|(mark, ..)| mark.source == resource)?;
         let theme = cx.theme();
-        let row = |swatch: Option<gpui_kit::Hsla>, label: String, value: String| {
+        let row = |id: &'static str, swatch: Option<Hsla>, label: String, value: String| {
             div()
+                .id(id)
                 .flex()
                 .items_center()
                 .gap_1p5()
@@ -195,12 +196,13 @@ impl Timeline {
                         .flex_1()
                         .truncate()
                         .text_color(theme.muted_foreground)
-                        .child(label),
+                        .child(text!(label)),
                 )
-                .child(div().flex_none().child(value))
+                .child(div().flex_none().child(text!(value)))
         };
         let parts = resource.parts().iter().map(|&part| {
             row(
+                part.label,
                 Some(theme.series(part.series)),
                 part.label.to_owned(),
                 resource.part_value(part, &snapshot).to_string(),
@@ -219,12 +221,12 @@ impl Timeline {
             .child(
                 div()
                     .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                    .child(format::clock(system_time(time))),
+                    .child(text!(format::clock(system_time(time)))),
             )
             .children(parts)
             .when_some(leader(resource, &snapshot), |this, leader| {
                 this.child(div().h(px(1.)).my_0p5().bg(theme.border))
-                    .child(row(None, leader.name, leader.value))
+                    .child(row("leader", None, leader.name, leader.value))
             });
         // A panel can be narrower than the readout. The readout therefore
         // covers the neighbors, but it never leaves the window.
