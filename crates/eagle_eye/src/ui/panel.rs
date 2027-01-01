@@ -180,6 +180,7 @@ impl Render for Panel {
             move |_, window, cx| {
                 // The readings come first, so the space for the chart is known.
                 let space = readings.read(cx).chart_space;
+                timeline.update(cx, |timeline, _| timeline.size = space.size);
                 let mut chart = timeline.into_any_element();
                 chart.prepaint_as_root(space.origin, space.size.into(), window, cx);
                 chart
@@ -255,12 +256,12 @@ impl Readings {
     }
 
     /// Returns the name of the panel for screen readers.
-    fn announcement(&self, severity: Option<Severity>) -> String {
-        let name = self.resource.label();
+    fn announcement(&self, severity: Option<Severity>, cx: &App) -> String {
+        let reading = format!("{}: {}", self.resource.label(), self.headline(cx));
         match severity {
-            Some(Severity::Critical) => format!("{name}, critical"),
-            Some(Severity::Warning) => format!("{name}, warning"),
-            None => name.to_owned(),
+            Some(Severity::Critical) => format!("{reading}, critical"),
+            Some(Severity::Warning) => format!("{reading}, warning"),
+            None => reading,
         }
     }
 
@@ -324,10 +325,11 @@ impl Readings {
     }
 
     /// Shows the busiest process on the right side of the header.
-    fn render_header_leader(&self, cx: &App) -> impl IntoElement {
+    fn render_header_leader(&self, window: &Window, cx: &App) -> impl IntoElement {
         let snapshot = self.monitor.read(cx).snapshot();
         let leader = snapshot.and_then(|snapshot| leader(self.resource, snapshot));
-        let line = FactList::single_line(leader).render(cx.theme().resource(self.resource));
+        let color = cx.theme().resource(self.resource);
+        let line = FactList::single_line(leader).render(color, window);
         div()
             .flex_1()
             .min_w_0()
@@ -365,20 +367,19 @@ impl Render for Readings {
         let mut legend_row = None;
         if let Some(legend) = self.legend(legend_width, window, cx) {
             if arrangement.has_header_legend {
-                header = header.child(legend.render(theme));
+                header = header.child(legend.render(theme, window));
             } else if let Some(height) = chart_height_below_legend(body_height, legend.height()) {
                 chart_height = height;
-                legend_row = Some(legend.render(theme));
+                legend_row = Some(legend.render(theme, window));
             }
         }
         if arrangement.readings == ReadingsPlace::Header {
-            header = header.child(self.render_header_leader(cx));
+            header = header.child(self.render_header_leader(window, cx));
         }
         let panel = div()
             .id("panel")
             .role(Role::Group)
-            .aria_label(self.announcement(severity))
-            .aria_value(self.headline(cx))
+            .aria_label(self.announcement(severity, cx))
             .size_full()
             .flex()
             .flex_col()
@@ -399,12 +400,17 @@ impl Render for Readings {
                         .min_h_0()
                         .gap(FACTS_GAP)
                         .child(chart_space)
-                        .child(div().flex_none().w(FACTS_WIDTH).child(list.render(color))),
+                        .child(
+                            div()
+                                .flex_none()
+                                .w(FACTS_WIDTH)
+                                .child(list.render(color, window)),
+                        ),
                 )
             }
             ReadingsPlace::BelowChart(place) => {
                 let list = self.fact_list(place, body_height * FACTS_SHARE, cx);
-                panel.child(chart_space).child(list.render(color))
+                panel.child(chart_space).child(list.render(color, window))
             }
             ReadingsPlace::Header | ReadingsPlace::Hidden => {
                 panel.gap(HEADER_GAP / 2.).child(chart_space)
