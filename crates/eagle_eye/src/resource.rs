@@ -67,7 +67,12 @@ impl Scale {
         bounds.map(|bound| self.upper_bound(bound.max(smallest)))
     }
 
-    /// Formats a value on the axis.
+    /// Formats a value on the axis. The direction shows the sign.
+    pub fn axis_label(self, value: f32) -> String {
+        self.label(value.abs())
+    }
+
+    /// Formats a value.
     pub fn label(self, value: f32) -> String {
         match self {
             Self::Share => format::percent(value),

@@ -1,11 +1,11 @@
 //! The readings beside or below a chart, drawn by one element.
 
 use gpui_kit::{
-    App, Bounds, Corners, Hsla, IntoElement, Pixels, Window, canvas, component::ActiveTheme as _,
-    fill, point, prelude::*, px, size,
+    App, Bounds, Corners, Div, Hsla, IntoElement, Pixels, Window, canvas,
+    component::ActiveTheme as _, div, fill, point, prelude::*, px, size,
 };
 
-use super::text::TextFormat;
+use super::{components::drawn_text, text::TextFormat};
 use crate::{
     facts::{Fact, Leader},
     theme::DrawingColors as _,
@@ -45,6 +45,11 @@ const COLUMN_GAP: Pixels = px(20.);
 /// enough for the usual readings, so the charts above the columns of two panels
 /// have the same height. A Mac without a battery has fewer readings.
 const COLUMNS_HEIGHT: Pixels = px(144.);
+
+/// The title of the line that names the busiest process.
+const LINE_TITLE: &str = "Top";
+/// The heading of the list of the busiest processes.
+const LIST_HEADING: &str = "Top processes";
 
 /// The place of the busiest processes in relation to the readings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -151,15 +156,60 @@ impl FactList {
     }
 
     /// Shows the readings below each other. The bars have the given `color`.
-    pub fn render(self, color: Hsla) -> impl IntoElement {
+    pub fn render(self, color: Hsla, window: &Window) -> impl IntoElement + use<> {
         let height = self.height;
-        canvas(
+        let names = window.is_a11y_active().then(|| self.render_names());
+        let drawing = canvas(
             |_, _, _| (),
             move |bounds, (), window, cx| self.paint(bounds, color, window, cx),
-        )
-        .flex_none()
-        .w_full()
-        .h(height)
+        );
+        div()
+            .relative()
+            .flex_none()
+            .w_full()
+            .h(height)
+            .child(drawing.size_full())
+            .children(names)
+    }
+
+    /// Creates an element with the name for VoiceOver above each line.
+    fn render_names(&self) -> Div {
+        let facts = self.facts.iter().enumerate().map(|(index, fact)| {
+            let loads: Vec<_> = core_labels(&fact.cores).collect();
+            drawn_text(("fact", index), fact.to_string())
+                .when(!loads.is_empty(), |this| {
+                    this.aria_description(loads.join(", "))
+                })
+                .flex_none()
+                .h(fact_height(fact))
+        });
+        let facts = div().flex().flex_col().gap(GAP).children(facts);
+        let leaders = self.leaders.iter().enumerate().map(|(index, leader)| {
+            let (text, height) = match self.form {
+                LeaderForm::Line => (format!("{LINE_TITLE}, {leader}"), LINE_HEIGHT),
+                LeaderForm::List(_) => (leader.to_string(), LEADER_PITCH),
+            };
+            drawn_text(("leader", index), text).flex_none().h(height)
+        });
+        let has_heading = matches!(self.form, LeaderForm::List(_)) && !self.leaders.is_empty();
+        let heading = has_heading.then(|| {
+            drawn_text("leaders", LIST_HEADING)
+                .flex_none()
+                .h(LINE_HEIGHT)
+        });
+        let leaders = div().flex().flex_col().children(heading).children(leaders);
+        let names = div().absolute().inset_0().flex();
+        match self.place {
+            LeaderPlace::Below => names
+                .flex_col()
+                .gap(GAP)
+                .when(!self.facts.is_empty(), |this| this.child(facts))
+                .child(leaders),
+            LeaderPlace::Beside => names
+                .gap(COLUMN_GAP)
+                .child(facts.flex_1().min_w_0())
+                .child(leaders.flex_1().min_w_0()),
+        }
     }
 
     fn paint(self, bounds: Bounds<Pixels>, color: Hsla, window: &mut Window, cx: &mut App) {
@@ -256,12 +306,13 @@ impl Painter {
             let height = CORE_BAR_HEIGHT * load.clamp(0., 1.);
             let bar = Bounds::new(point(left, bottom - height), size(width, height));
             window.paint_quad(fill(bar, self.color));
-            if cores.len() <= MAX_LABELED_CORES {
-                let label = labels.shape(format!("{:.0}", load * 100.), window);
-                let left = left + (width - label.width()) / 2.;
-                let center = bottom + CORE_LABEL_HEIGHT / 2.;
-                label.paint_in_layer(left, center, self.faint_color, window);
-            }
+        }
+        for (index, label) in core_labels(cores).enumerate() {
+            let label = labels.shape(label, window);
+            let left = area.left() + (width + CORE_GAP) * index as f32;
+            let left = left + (width - label.width()) / 2.;
+            let center = bottom + CORE_LABEL_HEIGHT / 2.;
+            label.paint_in_layer(left, center, self.faint_color, window);
         }
     }
 
@@ -271,7 +322,7 @@ impl Painter {
             return;
         };
         let center = area.top() + LINE_HEIGHT / 2.;
-        let title = self.values.shape("Top", window);
+        let title = self.values.shape(LINE_TITLE, window);
         title.paint_in_layer(area.left(), center, self.faint_color, window);
         let left = area.left() + title.width() + LEADER_GAP;
         self.paint_leader(leader, left, area.right(), center, window);
@@ -283,7 +334,7 @@ impl Painter {
             return;
         }
         let format = self.text.clone().size(DETAIL_SIZE);
-        let heading = format.shape("Top processes", window);
+        let heading = format.shape(LIST_HEADING, window);
         let center = area.top() + LINE_HEIGHT / 2.;
         heading.paint_in_layer(area.left(), center, self.faint_color, window);
         let mut center = area.top() + LINE_HEIGHT + LEADER_PITCH / 2.;
@@ -308,6 +359,17 @@ impl Painter {
         let name = self.values.shape_within(width, leader.name, window);
         name.paint_in_layer(left, center, self.muted_color, window);
     }
+}
+
+/// Returns the number below each core bar. Many bars have no numbers.
+fn core_labels(cores: &[f32]) -> impl Iterator<Item = String> {
+    let count = if cores.len() <= MAX_LABELED_CORES {
+        cores.len()
+    } else {
+        0
+    };
+    let cores = cores[..count].iter();
+    cores.map(|load| format!("{:.0}", load * 100.))
 }
 
 /// Returns the height of the core bars with their labels.

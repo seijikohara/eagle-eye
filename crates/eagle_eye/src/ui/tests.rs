@@ -2,13 +2,16 @@
 
 use std::{
     cell::Cell,
+    collections::BTreeMap,
     fs,
     io::{self, Write as _},
     path::PathBuf,
     rc::Rc,
+    sync::Arc,
     time::Duration,
 };
 
+use eagle_eye_metrics::Snapshot;
 use gpui_kit::{
     AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable as _,
     InteractiveElement as _, IntoElement, KeyUpEvent, Keystroke, Modifiers, MouseButton,
@@ -30,8 +33,9 @@ use super::{
 use crate::{
     actions::{self, MenuState},
     alerts::Condition,
-    fixtures,
-    history::Millis,
+    facts::{facts, host_summary, leaders},
+    fixtures, format,
+    history::{Millis, system_time},
     login_item::{LoginItem as _, Status, fake::FakeLoginItem},
     monitor::Monitor,
     process_list::Column,
@@ -661,14 +665,235 @@ fn voiceover_keeps_the_parts_that_did_not_change(cx: &mut TestAppContext) {
     ];
     for change in changes {
         workspace.update(cx, change);
-        let tree = cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
-            window.debug_a11y_tree_json().unwrap()
-        });
+        let tree = accessibility_tree(cx).to_string();
         for part in parts {
             assert!(tree.contains(part), "the tree does not contain {part}");
         }
     }
+}
+
+/// Draws a frame, and returns its accessibility tree.
+fn accessibility_tree(cx: &mut VisualTestContext) -> serde_json::Value {
+    cx.simulate_accessibility_activation();
+    let tree = cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        window.debug_a11y_tree_json().unwrap()
+    });
+    serde_json::from_str(&tree).unwrap()
+}
+
+/// Returns the names, the values, and the descriptions that VoiceOver reads.
+///
+/// VoiceOver reads the value of a text. It does not read the value of a group.
+fn spoken(cx: &mut VisualTestContext) -> Vec<String> {
+    let tree = accessibility_tree(cx);
+    let nodes = tree["nodes"].as_object().unwrap().values();
+    nodes
+        .map(|node| &node["aria"])
+        .flat_map(|aria| {
+            let value = aria["value"].as_str().filter(|_| aria["role"] == "Label");
+            [aria["label"].as_str(), value, aria["description"].as_str()]
+        })
+        .flatten()
+        .map(str::to_owned)
+        .collect()
+}
+
+fn expect_spoken(texts: &[&str], cx: &mut VisualTestContext) {
+    let spoken = spoken(cx);
+    for text in texts {
+        assert!(
+            spoken.iter().any(|spoken| spoken == text),
+            "VoiceOver does not read {text:?}: {spoken:#?}"
+        );
+    }
+}
+
+#[gpui_kit::test]
+fn voiceover_reads_the_texts_of_the_window(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    let host = fixtures::host();
+    let count = workspace.read_with(cx, |workspace, cx| {
+        workspace.process_table.read(cx).count(cx)
+    });
+    expect_spoken(&[&host.chip, &host_summary(&host), &count], cx);
+
+    cx.simulate_mouse_move(cpu_chart(300.), None, Modifiers::default());
+    expect_spoken(&["User", "System"], cx);
+    cx.simulate_click(cpu_chart(300.), Modifiers::default());
+    let time = system_time(pinned_time(&workspace, cx).unwrap());
+    expect_spoken(&[&format!("Paused at {}", format::clock(time))], cx);
+
+    cx.simulate_keystrokes("cmd-f x y z");
+    expect_spoken(
+        &[
+            "No process matches “xyz”",
+            "Press Escape to clear the filter.",
+        ],
+        cx,
+    );
+}
+
+#[gpui_kit::test]
+fn voiceover_reads_the_texts_of_the_popovers(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    cx.simulate_keystrokes("cmd-,");
+    expect_spoken(
+        &[
+            "A short interval shows changes sooner.",
+            "More frames, shorter intervals, and curves use more energy.",
+            "macOS starts Eagle Eye when you log in.",
+        ],
+        cx,
+    );
+    click_section(SettingsSection::Alerts, cx);
+    expect_spoken(
+        &["A high CPU or GPU load must last for the busy time before an alert starts."],
+        cx,
+    );
+    // A switch without an explanation has the only node with the name.
+    let name = Condition::MemoryPressure.label();
+    let names = spoken(cx).into_iter().filter(|text| text == name);
+    assert_eq!(names.count(), 1);
+
+    workspace.update(cx, |workspace, cx| {
+        workspace.title_bar.update(cx, |title_bar, cx| {
+            title_bar.popover = Some(Popover::Alerts);
+            cx.notify();
+        });
+    });
+    expect_spoken(
+        &[
+            "No alerts",
+            "Eagle Eye found no unusual condition since its start.",
+        ],
+        cx,
+    );
+}
+
+/// Returns the latest sample that the window shows.
+fn shown_snapshot(workspace: &Entity<Workspace>, cx: &VisualTestContext) -> Arc<Snapshot> {
+    workspace.read_with(cx, |workspace, cx| {
+        let snapshot = workspace.monitor.read(cx).snapshot();
+        snapshot.unwrap().clone()
+    })
+}
+
+#[gpui_kit::test]
+fn voiceover_reads_the_values_of_the_visible_rows(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    let tree = accessibility_tree(cx);
+    let nodes = tree["nodes"].as_object().unwrap().values();
+    let described: BTreeMap<_, _> = nodes
+        .filter_map(|node| {
+            let description = node["aria"]["description"].as_str()?;
+            let index = node["aria"]["row_index"].as_u64()? as usize;
+            Some((index, description))
+        })
+        .collect();
+    workspace.read_with(cx, |workspace, cx| {
+        let table = workspace.process_table.read(cx);
+        assert!(!described.is_empty() && described.len() < table.rows.len());
+        for (index, description) in described {
+            let cells: Vec<_> = table
+                .columns
+                .iter()
+                .filter(|placement| placement.column != Column::Name)
+                .map(|placement| {
+                    let column = placement.column;
+                    let value = table.cell(column, &table.rows[index], cx).text;
+                    // The header of the column contains the percent sign of its values.
+                    let (name, unit) = match column.label().strip_suffix(" %") {
+                        Some(name) => (name, "%"),
+                        None => (column.label(), ""),
+                    };
+                    format!("{name} {value}{unit}")
+                })
+                .collect();
+            assert_eq!(description, cells.join(", "));
+        }
+    });
+}
+
+#[gpui_kit::test]
+fn voiceover_reads_the_drawn_readings(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    let snapshot = shown_snapshot(&workspace, cx);
+    let resource = Resource::Cpu;
+    let facts = facts(resource, &snapshot, &fixtures::host());
+    let leaders = leaders(resource, &snapshot, 1);
+    let user = resource.parts()[0];
+    let expected = [
+        format!("{}: {}", facts[0].label, facts[0].value),
+        "Top processes".to_owned(),
+        format!("{}: {}", leaders[0].name, leaders[0].value),
+        format!("User: {}", resource.part_value(user, &snapshot)),
+    ];
+    expect_spoken(&expected.each_ref().map(String::as_str), cx);
+
+    // The smallest panels have a single line for the busiest process.
+    cx.simulate_resize(MIN_SIZE);
+    cx.run_until_parked();
+    let leader = format!("Top, {}: {}", leaders[0].name, leaders[0].value);
+    expect_spoken(&[&leader], cx);
+}
+
+#[gpui_kit::test]
+fn voiceover_reads_the_axes_of_each_chart(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    let snapshot = shown_snapshot(&workspace, cx);
+    let tree = accessibility_tree(cx);
+    let nodes = tree["nodes"].as_object().unwrap();
+    for (resource, range) in [
+        (
+            Resource::Cpu,
+            "Time range: 5 min. Up to 100%. Cores: Performance, Efficiency",
+        ),
+        // This chart has no space for a time axis.
+        (Resource::Energy, "Up to 20 W"),
+        (
+            Resource::Network,
+            "Time range: 5 min. Received up to 10.0 MB/s, Sent up to 2.50 MB/s",
+        ),
+    ] {
+        let name = format!("{} history", resource.label());
+        let mut charts = nodes.values().filter(|node| node["aria"]["label"] == name);
+        let chart = &charts.next().unwrap()["aria"];
+        assert!(charts.next().is_none());
+        assert_eq!(chart["description"], range);
+        let panel = format!("{}: {}", resource.label(), resource.headline(&snapshot));
+        expect_spoken(&[&panel], cx);
+    }
+}
+
+/// VoiceOver treats a text with a new ID as another text, and loses its place.
+#[gpui_kit::test]
+fn voiceover_keeps_the_details_while_their_values_change(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    cx.simulate_keystrokes("down");
+    let process = names(&workspace, cx).remove(0);
+    let pid = selected_pid(&workspace, cx).unwrap();
+    expect_spoken(&[&process, &format!("PID: {pid}")], cx);
+
+    let details = |cx: &mut VisualTestContext| {
+        let tree = accessibility_tree(cx);
+        let nodes = tree["nodes"].as_object().unwrap().values();
+        let nodes = nodes.filter(|node| {
+            let view = node["view"].as_str();
+            view.is_some_and(|view| view.ends_with("Inspector"))
+        });
+        let texts = nodes.map(|node| (node["accesskit_id"].to_string(), node["aria"].to_string()));
+        texts.collect::<BTreeMap<_, _>>()
+    };
+    let before = details(cx);
+    let monitor = workspace.read_with(cx, |workspace, _| workspace.monitor.clone());
+    monitor.update(cx, |monitor, cx| {
+        monitor.record(fixtures::snapshot(SECONDS + 20), cx);
+    });
+    cx.run_until_parked();
+    let after = details(cx);
+    assert_ne!(before, after);
+    assert!(before.keys().eq(after.keys()));
 }
 
 /// A new frame of the title bar costs energy every second.

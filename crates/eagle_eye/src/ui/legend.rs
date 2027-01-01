@@ -1,11 +1,14 @@
 //! The value and the color of each part of a chart, drawn by one element.
 
 use gpui_kit::{
-    Bounds, Hsla, IntoElement, Pixels, Window, canvas, component::Theme, fill, point, prelude::*,
-    px, size,
+    Bounds, Hsla, IntoElement, Pixels, SharedString, Window, canvas, component::Theme, div, fill,
+    point, prelude::*, px, size,
 };
 
-use super::text::{Line, TextFormat};
+use super::{
+    components::drawn_text,
+    text::{Line, TextFormat},
+};
 use crate::resource::PartValue;
 
 const TEXT_SIZE: Pixels = px(11.5);
@@ -28,6 +31,8 @@ pub struct Part {
 /// A part and its place in the legend.
 struct Entry {
     color: Hsla,
+    /// The label and the value as text.
+    text: [SharedString; 2],
     label: Line,
     value: Line,
     left: Pixels,
@@ -86,10 +91,13 @@ impl Legend {
         let (mut left, mut widest_left) = (px(0.), px(0.));
         let mut row = 0;
         let entries = parts.iter().map(|part| {
+            let text = [part.label.into(), text(&part.value).into()];
+            let [label, value] = text.clone();
             let mut entry = Entry {
                 color: part.color,
-                label: format.shape(part.label, window),
-                value: format.shape(text(&part.value), window),
+                text,
+                label: format.shape(label, window),
+                value: format.shape(value, window),
                 left,
                 row,
             };
@@ -114,15 +122,31 @@ impl Legend {
         ROW_HEIGHT * self.rows() as f32
     }
 
-    pub fn render(self, theme: &Theme) -> impl IntoElement + use<> {
+    /// Creates an element with the name for VoiceOver above each part.
+    fn render_names(&self) -> impl Iterator<Item = impl IntoElement + use<>> {
+        self.0.iter().enumerate().map(|(index, entry)| {
+            let [label, value] = &entry.text;
+            drawn_text(("part", index), format!("{label}: {value}"))
+                .absolute()
+                .left(entry.left)
+                .top(ROW_HEIGHT * entry.row as f32)
+                .w(entry.width())
+                .h(ROW_HEIGHT)
+        })
+    }
+
+    pub fn render(self, theme: &Theme, window: &Window) -> impl IntoElement + use<> {
         let height = self.height();
         let width = self
             .0
             .iter()
             .map(|entry| entry.left + entry.width())
             .fold(px(0.), Pixels::max);
+        let names = window
+            .is_a11y_active()
+            .then(|| self.render_names().collect::<Vec<_>>());
         let (label_color, value_color) = (theme.muted_foreground, theme.foreground);
-        canvas(
+        let drawing = canvas(
             |_, _, _| (),
             move |bounds, (), window, _| {
                 for entry in self.0 {
@@ -139,10 +163,14 @@ impl Legend {
                     entry.value.paint(left, center, value_color, window);
                 }
             },
-        )
-        .flex_none()
-        .w(width)
-        .h(height)
+        );
+        div()
+            .relative()
+            .flex_none()
+            .w(width)
+            .h(height)
+            .child(drawing.size_full())
+            .children(names.into_iter().flatten())
     }
 }
 

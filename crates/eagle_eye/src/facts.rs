@@ -1,6 +1,6 @@
 //! Readings that accompany the chart of a resource.
 
-use std::time::SystemTime;
+use std::{fmt, time::SystemTime};
 
 use eagle_eye_metrics::{
     CpuLoad, HostInfo, MemoryPressure, ProcessSample, Snapshot, ThermalPressure,
@@ -49,12 +49,28 @@ impl Fact {
     }
 }
 
+impl fmt::Display for Fact {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}: {}", self.label, self.value)?;
+        match &self.detail {
+            Some(detail) => write!(formatter, ", {detail}"),
+            None => Ok(()),
+        }
+    }
+}
+
 /// One of the processes that use a resource most.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Leader {
     pub name: String,
     /// The use of the resource with its unit.
     pub value: String,
+}
+
+impl fmt::Display for Leader {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}: {}", self.name, self.value)
+    }
 }
 
 /// Returns the process with the highest use of `resource`, or `None` if no

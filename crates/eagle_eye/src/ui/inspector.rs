@@ -2,8 +2,8 @@
 
 use eagle_eye_metrics::{ProcessDetails, ProcessId, ProcessSample, ProcessState, process_details};
 use gpui_kit::{
-    Bounds, Context, Div, Entity, EventEmitter, FontWeight, Hsla, IntoElement, Pixels, Render,
-    Role, ScrollHandle, SharedString, Stateful, Subscription, Task, Window, canvas,
+    Bounds, Context, Div, ElementId, Entity, EventEmitter, FontWeight, Hsla, IntoElement, Pixels,
+    Render, Role, ScrollHandle, SharedString, Stateful, Subscription, Task, Window, canvas,
     component::{
         ActiveTheme as _, Icon, Sizable as _, Theme,
         button::{Button, ButtonVariants as _},
@@ -12,7 +12,7 @@ use gpui_kit::{
     },
     div, fill, img, point,
     prelude::*,
-    px,
+    px, text,
 };
 
 use crate::{
@@ -206,7 +206,7 @@ struct Chart {
 }
 
 impl Chart {
-    fn render(self, theme: &Theme) -> Div {
+    fn render(self, theme: &Theme) -> Stateful<Div> {
         let Self { shares, .. } = self;
         let (color, grid) = (theme.resource(self.resource), theme.chart_grid);
         let value_color = if self.is_zero {
@@ -215,6 +215,9 @@ impl Chart {
             theme.foreground
         };
         div()
+            .id((ElementId::from(self.label), "chart"))
+            .role(Role::Figure)
+            .aria_label(format!("{}: {}", self.label, self.value))
             .flex()
             .flex_col()
             .gap_1()
@@ -351,10 +354,15 @@ fn paint_chart(
     });
 }
 
-/// Shows facts. A long value ends with an ellipsis.
+/// Shows facts with different labels. A long value ends with an ellipsis.
+///
+/// VoiceOver reads the label together with the complete value.
 fn render_facts(facts: Vec<(&'static str, String)>) -> DescriptionList {
     let facts = facts.into_iter().map(|(label, value)| {
         let value = div()
+            .id((ElementId::from(label), "fact"))
+            .role(Role::Label)
+            .aria_value(format!("{label}: {value}"))
             .truncate()
             .font_features(tabular_digits())
             .child(value);
@@ -401,7 +409,10 @@ fn render_title(name: String, process_icon: Option<ProcessIcon>, close: Div, the
         .children(process_icon.map(|icon| render_icon(&icon, theme)))
         .child(
             div()
+                .id("title")
                 .debug_selector(|| "process-details-title".to_owned())
+                .role(Role::Heading)
+                .aria_label(name.clone())
                 .flex_1()
                 .min_w_0()
                 .text_size(TITLE)
@@ -427,7 +438,7 @@ fn render_missing_process(close: Div, theme: &Theme) -> Div {
                 .min_w_0()
                 .pt_1()
                 .text_color(theme.muted_foreground)
-                .child(message),
+                .child(text!(message)),
         )
         .child(close)
 }
@@ -457,7 +468,7 @@ fn render_command(command: SharedString, theme: &Theme) -> impl IntoElement {
         .text_color(theme.muted_foreground)
         .line_clamp(6)
         .text_ellipsis()
-        .child(command.clone())
+        .child(text!(command.clone()))
         .tooltip(tooltip(command))
 }
 
@@ -503,6 +514,7 @@ impl Render for Inspector {
         let identity = &process.identity;
         let charts = charts(process, &self.recent_use).into_iter();
         let use_facts = self.use_facts(process);
+        let restriction = "macOS shows the other readings of this process only to administrators.";
         let title = render_title(identity.name.clone(), process_icon, close, theme);
         let content = div()
             .flex()
@@ -519,9 +531,12 @@ impl Render for Inspector {
                 this.child(render_facts(use_facts))
             })
             .when(process.usage.is_none(), |this| {
-                this.child(div().text_size(CAPTION).text_color(theme.faint()).child(
-                    "macOS shows the other readings of this process only to administrators.",
-                ))
+                this.child(
+                    div()
+                        .text_size(CAPTION)
+                        .text_color(theme.faint())
+                        .child(text!(restriction)),
+                )
             })
             .when_some(self.command(process), |this, command| {
                 this.child(render_command(command.into(), theme))

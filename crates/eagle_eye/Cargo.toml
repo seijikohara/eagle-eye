@@ -37,6 +37,7 @@ serde_json.workspace = true
 anyhow.workspace = true
 gpui-kit = { workspace = true, features = ["test-support"] }
 image = { workspace = true, features = ["png"] }
+tempfile.workspace = true
 
 [[example]]
 name = "frame_cost"

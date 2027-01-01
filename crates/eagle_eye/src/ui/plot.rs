@@ -5,7 +5,7 @@ use std::{ops::Range, rc::Rc, time::SystemTime};
 use eagle_eye_metrics::CoreCluster;
 use gpui_kit::{
     App, Bounds, Context, Entity, FillOptions, FillRule, Hsla, PathBuilder, PathStyle, Pixels,
-    Point, SharedString, Subscription, TextAlign, Window, canvas,
+    Point, SharedString, Size, Subscription, TextAlign, Window, canvas,
     component::{ActiveTheme as _, Theme},
     fill, point,
     prelude::*,
@@ -216,6 +216,38 @@ impl Plot {
         cx.notify();
     }
 
+    /// Describes the texts that the chart draws: the length of the time axis, the ends of
+    /// the value axis, and the types of the cores. It is `None` if a chart with the given
+    /// `size` draws no texts.
+    pub(super) fn axis_description(&mut self, size: Size<Pixels>, cx: &App) -> Option<String> {
+        let (areas, drawing) = self.prepare(Bounds::new(Point::default(), size), cx);
+        let (values, scale) = (drawing.values, drawing.scale);
+        let ends = match drawing.style {
+            ChartStyle::Stacked => format!("Up to {}", scale.axis_label(values.top)),
+            ChartStyle::Mirrored => {
+                let parts = self.resource.parts().iter();
+                let ends = parts.zip([values.top, values.bottom]).map(|(part, value)| {
+                    format!("{} up to {}", part.label, scale.axis_label(value))
+                });
+                ends.collect::<Vec<_>>().join(", ")
+            }
+        };
+        let range = format!("Time range: {}", drawing.range.label());
+        let has_cores = areas.has_values && areas.lanes.size.height > px(0.);
+        let cores = drawing.lane_groups.iter().map(|group| group.label.as_ref());
+        let cores = format!("Cores: {}", cores.collect::<Vec<_>>().join(", "));
+        let texts = [
+            (areas.has_times, range),
+            (areas.has_values, ends),
+            (has_cores, cores),
+        ];
+        let texts = texts
+            .into_iter()
+            .filter_map(|(is_drawn, text)| is_drawn.then_some(text));
+        let texts: Vec<String> = texts.collect();
+        (!texts.is_empty()).then(|| texts.join(". "))
+    }
+
     fn prepare(&mut self, bounds: Bounds<Pixels>, cx: &App) -> (PlotAreas, Rc<Drawing>) {
         let monitor = self.monitor.read(cx);
         let areas = PlotAreas::new(
@@ -404,8 +436,7 @@ impl Drawing {
                 _ => y - LABEL_LINE_HEIGHT,
             };
             self.paint_label(
-                // The direction shows the sign.
-                self.scale.label(value.abs()).into(),
+                self.scale.axis_label(value).into(),
                 point(chart.right() + px(8.), label_y),
                 TextAlign::Left,
                 window,
