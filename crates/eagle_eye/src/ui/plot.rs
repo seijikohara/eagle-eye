@@ -216,8 +216,9 @@ impl Plot {
         cx.notify();
     }
 
-    /// Describes the upper end of the value axis, or the ends of both directions. It
-    /// is `None` if a chart with the given `size` has no value labels.
+    /// Describes the texts that the chart draws: the length of the time axis, the ends of
+    /// the value axis, and the types of the cores. It is `None` if a chart with the given
+    /// `size` draws no texts.
     pub(super) fn axis_description(&mut self, size: Size<Pixels>, cx: &App) -> Option<String> {
         let (areas, drawing) = self.prepare(Bounds::new(Point::default(), size), cx);
         let (values, scale) = (drawing.values, drawing.scale);
@@ -231,7 +232,20 @@ impl Plot {
                 ends.collect::<Vec<_>>().join(", ")
             }
         };
-        areas.has_values.then_some(ends)
+        let range = format!("Time range: {}", drawing.range.label());
+        let has_cores = areas.has_values && areas.lanes.size.height > px(0.);
+        let cores = drawing.lane_groups.iter().map(|group| group.label.as_ref());
+        let cores = format!("Cores: {}", cores.collect::<Vec<_>>().join(", "));
+        let texts = [
+            (areas.has_times, range),
+            (areas.has_values, ends),
+            (has_cores, cores),
+        ];
+        let texts = texts
+            .into_iter()
+            .filter_map(|(is_drawn, text)| is_drawn.then_some(text));
+        let texts: Vec<String> = texts.collect();
+        (!texts.is_empty()).then(|| texts.join(". "))
     }
 
     fn prepare(&mut self, bounds: Bounds<Pixels>, cx: &App) -> (PlotAreas, Rc<Drawing>) {

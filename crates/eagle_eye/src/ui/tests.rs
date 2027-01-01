@@ -839,17 +839,21 @@ fn voiceover_reads_the_drawn_readings(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn voiceover_reads_the_range_of_each_chart(cx: &mut TestAppContext) {
+fn voiceover_reads_the_axes_of_each_chart(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx);
     let snapshot = shown_snapshot(&workspace, cx);
     let tree = accessibility_tree(cx);
     let nodes = tree["nodes"].as_object().unwrap();
     for (resource, range) in [
-        (Resource::Cpu, "Up to 100%"),
+        (
+            Resource::Cpu,
+            "Time range: 5 min. Up to 100%. Cores: Performance, Efficiency",
+        ),
+        // This chart has no space for a time axis.
         (Resource::Energy, "Up to 20 W"),
         (
             Resource::Network,
-            "Received up to 10.0 MB/s, Sent up to 2.50 MB/s",
+            "Time range: 5 min. Received up to 10.0 MB/s, Sent up to 2.50 MB/s",
         ),
     ] {
         let name = format!("{} history", resource.label());
