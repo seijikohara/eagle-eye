@@ -683,11 +683,17 @@ fn accessibility_tree(cx: &mut VisualTestContext) -> serde_json::Value {
 }
 
 /// Returns the names, the values, and the descriptions that VoiceOver reads.
+///
+/// VoiceOver reads the value of a text. It does not read the value of a group.
 fn spoken(cx: &mut VisualTestContext) -> Vec<String> {
     let tree = accessibility_tree(cx);
     let nodes = tree["nodes"].as_object().unwrap().values();
     nodes
-        .flat_map(|node| ["label", "value", "description"].map(|key| node["aria"][key].as_str()))
+        .map(|node| &node["aria"])
+        .flat_map(|aria| {
+            let value = aria["value"].as_str().filter(|_| aria["role"] == "Label");
+            [aria["label"].as_str(), value, aria["description"].as_str()]
+        })
         .flatten()
         .map(str::to_owned)
         .collect()
@@ -850,8 +856,9 @@ fn voiceover_reads_the_range_of_each_chart(cx: &mut TestAppContext) {
         let mut charts = nodes.values().filter(|node| node["aria"]["label"] == name);
         let chart = &charts.next().unwrap()["aria"];
         assert!(charts.next().is_none());
-        assert_eq!(chart["value"], resource.headline(&snapshot));
         assert_eq!(chart["description"], range);
+        let panel = format!("{}: {}", resource.label(), resource.headline(&snapshot));
+        expect_spoken(&[&panel], cx);
     }
 }
 

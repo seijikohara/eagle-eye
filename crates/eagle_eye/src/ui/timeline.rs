@@ -356,17 +356,10 @@ impl Render for Timeline {
                     .update(cx, |plot, cx| plot.axis_description(size, cx))
             })
             .flatten();
-        let headline = self
-            .monitor
-            .read(cx)
-            .snapshot()
-            .map(|snapshot| resource.headline(snapshot))
-            .unwrap_or_default();
         div()
             .id("timeline")
             .role(Role::Figure)
             .aria_label(format!("{} history", resource.label()))
-            .aria_value(headline)
             .when_some(axis, |this, axis| this.aria_description(axis))
             .relative()
             .size_full()

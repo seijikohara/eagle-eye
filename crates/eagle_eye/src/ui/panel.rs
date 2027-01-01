@@ -256,12 +256,12 @@ impl Readings {
     }
 
     /// Returns the name of the panel for screen readers.
-    fn announcement(&self, severity: Option<Severity>) -> String {
-        let name = self.resource.label();
+    fn announcement(&self, severity: Option<Severity>, cx: &App) -> String {
+        let reading = format!("{}: {}", self.resource.label(), self.headline(cx));
         match severity {
-            Some(Severity::Critical) => format!("{name}, critical"),
-            Some(Severity::Warning) => format!("{name}, warning"),
-            None => name.to_owned(),
+            Some(Severity::Critical) => format!("{reading}, critical"),
+            Some(Severity::Warning) => format!("{reading}, warning"),
+            None => reading,
         }
     }
 
@@ -379,8 +379,7 @@ impl Render for Readings {
         let panel = div()
             .id("panel")
             .role(Role::Group)
-            .aria_label(self.announcement(severity))
-            .aria_value(self.headline(cx))
+            .aria_label(self.announcement(severity, cx))
             .size_full()
             .flex()
             .flex_col()
